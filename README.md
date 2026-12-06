@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <em>版本：2.2.3</em>
+  <em>版本：2.3.0</em>
 </p>
 
 <p align="center">
