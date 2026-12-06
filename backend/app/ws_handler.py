@@ -118,6 +118,16 @@ from .ws_auth import reject_unauthorized
 logger = logging.getLogger(__name__)
 
 
+def _content_has_text(content: object) -> bool:
+    """True when a chat_response content array carries at least one spoken line."""
+    if not isinstance(content, list):
+        return False
+    return any(
+        isinstance(element, dict) and str(element.get("text") or "").strip()
+        for element in content
+    )
+
+
 def _wake_qq(state: AppState) -> None:
     inbox = state.qq_inbox
     if inbox is None:
@@ -217,7 +227,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
     async def send(payload: dict[str, Any]) -> None:
         msg_type = payload.get("type")
         if msg_type == TYPE_CHAT_RESPONSE:
-            if str(payload.get("content") or "").strip():
+            if _content_has_text(payload.get("content")):
                 turn_buffer.note_arona_spoke()
                 if state.life is not None:
                     state.life.note_arona_spoke()

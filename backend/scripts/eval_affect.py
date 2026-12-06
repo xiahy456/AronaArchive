@@ -539,7 +539,7 @@ async def _plan_draft(
         return "", f"planner_exception:{exc}"
     if card is None:
         return "", "planner_failed"
-    return (card.draft or "").strip(), None
+    return card.text, None
 
 
 async def run_eval(

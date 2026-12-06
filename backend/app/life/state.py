@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Arona's private inner state — not relationship climate, not arona_emotion."""
+"""Arona's private inner state — not relationship climate, not a draft face."""
 
 from __future__ import annotations
 

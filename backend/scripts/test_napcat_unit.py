@@ -11,6 +11,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -22,20 +23,30 @@ from app.channel import (  # noqa: E402
     method_label,
     resolve_outbound_method,
 )
-from app.config import NapcatConfig, load_config  # noqa: E402
+from app.config import AppConfig, ModelConfig, NapcatConfig, load_config  # noqa: E402
 from app.conversation import ConversationManager, DialogueEntry, _format_transcript  # noqa: E402
+from app.draft import (  # noqa: E402
+    DraftItem,
+    delivers,
+    parse_draft,
+    stored_content,
+    text_item,
+    text_items,
+)
 from app.life.impulse import _speak_impulse  # noqa: E402
 from app.life.state import Impulse, InnerState  # noqa: E402
 from app.napcat import (  # noqa: E402
+    EMOJI_GAP_RANGE_SEC,
     NapcatLink,
     QqPipeline,
     SendOutcome,
     build_send_private,
+    clause_gap_sec,
     private_text_from_event,
     split_qq_clauses,
+    sticker_gap_sec,
 )
-from app.napcat.link import EMOJI_GAP_SEC, clause_gap_sec  # noqa: E402
-from app.orchestrator import ChatPlan  # noqa: E402
+from app.orchestrator import ChatPlan, Orchestrator  # noqa: E402
 from app.emoji_catalog import load_emoji_catalog, lookup_emoji, sticker_from_row  # noqa: E402
 from app.planner.prompts import (  # noqa: E402
     PLANNER_SYSTEM_BASE,
@@ -176,11 +187,11 @@ def test_prompt_method() -> None:
     if "[面对面交流]" in plain.split("【老师本轮消息】", 1)[1]:
         _fail("system instructions must not be labeled as a teacher channel")
     card = parse_and_gate_intent(
-        '{"draft":"在的","reply_ok":true,"method":"message","arona_emotion":"smile"}'
+        '{"draft":[{"text":"在的"}],"method":"message"}'
     )
     if card is None or card.method != "message":
         _fail(f"method parse {card}")
-    blank = parse_and_gate_intent('{"draft":"在的","reply_ok":true,"method":"qq"}')
+    blank = parse_and_gate_intent('{"draft":[{"text":"在的"}],"method":"qq"}')
     if blank is None or blank.method != "":
         _fail("illegal method must stay empty for the caller to default")
     legacy = _format_transcript([{"role": "user", "content": "早"}])
@@ -208,8 +219,14 @@ class _Ws:
 def test_clause_gap() -> None:
     if clause_gap_sec("") != 0.0:
         _fail("empty next clause gap is 0")
-    if EMOJI_GAP_SEC != 0.5:
-        _fail(f"emoji gap {EMOJI_GAP_SEC}")
+    if EMOJI_GAP_RANGE_SEC != (1.0, 2.5):
+        _fail(f"emoji gap band {EMOJI_GAP_RANGE_SEC}")
+    for _ in range(40):
+        gap = sticker_gap_sec()
+        if gap < 1.0 - 1e-9 or gap > 2.5 + 1e-9:
+            _fail(f"sticker gap {gap} outside [1.0, 2.5]")
+        if round(gap, 2) != gap:
+            _fail(f"sticker gap {gap} must have at most two decimals")
     sample = "今天想做什么？"
     n = len(sample)
     lo, hi = 0.1 * n, 0.5 * n
@@ -226,19 +243,25 @@ async def test_link_send() -> None:
     link = NapcatLink("42", gap_sec=0)
     ws = _Ws()
     await link.bind(ws)  # type: ignore[arg-type]
-    ok = await link.send_text("欢迎回来老师！今天想做什么？")
+    ok = await link.send_items(
+        [text_item("欢迎回来老师！"), text_item("今天想做什么？")]
+    )
     if not ok.completed or ok.interrupted or len(ws.frames) != 2:
         _fail(f"expected two frames, got {ws.frames} outcome={ok}")
-    if ok.sent != ("欢迎回来老师！", "今天想做什么？") or ok.remainder:
+    if [item.value for item in ok.sent] != ["欢迎回来老师！", "今天想做什么？"]:
         _fail(f"outcome {ok}")
+    if ok.remainder:
+        _fail(f"completed send must not keep a remainder {ok.remainder}")
     if ws.frames[0]["params"]["message"][0]["data"]["text"] != "欢迎回来老师！":
         _fail("first clause")
     if ws.frames[1]["params"]["message"][0]["data"]["text"] != "今天想做什么？":
         _fail("second clause")
     down = NapcatLink("42", gap_sec=0)
-    missed = await down.send_text("在吗")
-    if missed.completed or missed.sent or missed.remainder != "在吗":
-        _fail(f"disconnected link must keep the clause, got {missed}")
+    missed = await down.send_items(text_items("在吗"))
+    if missed.completed or missed.sent:
+        _fail(f"disconnected link must not send, got {missed}")
+    if [item.value for item in missed.remainder] != ["在吗"]:
+        _fail(f"disconnected link must keep the items, got {missed}")
     print("link send ok")
 
 
@@ -338,12 +361,17 @@ async def test_offline_impulse() -> None:
 class _FastLink:
     def __init__(self) -> None:
         self.connected = True
-        self.texts: list[str] = []
+        self.items: list[DraftItem] = []
 
-    async def send_text(self, text: str, *, emoji: object | None = None, interrupt: object = None):
-        del emoji, interrupt
-        self.texts.append(text)
-        return SendOutcome(tuple(split_qq_clauses(text)), "", True, False)
+    async def send_items(self, items, *, interrupt=None):
+        del interrupt
+        sent = [
+            DraftItem("text", item.value.strip())
+            for item in items
+            if item.kind == "text" and item.value.strip()
+        ]
+        self.items.extend(sent)
+        return SendOutcome(tuple(sent), (), True, False)
 
 
 class _PlanOrch:
@@ -370,7 +398,7 @@ class _PlanOrch:
             session_id="qq",
             user_text=str(kwargs.get("content") or ""),
             action="speak",
-            text=text,
+            items=[text_item(clause) for clause in split_qq_clauses(text)],
             method="message",
             emotion="normal",
             context_used="planner",
@@ -425,14 +453,18 @@ async def test_send_interrupt_keeps_remainder() -> None:
 
     stopper = asyncio.create_task(_stop())
     try:
-        outcome = await link.send_text("你好呀。我还在。", interrupt=interrupt)
+        outcome = await link.send_items(
+            [text_item("你好呀"), text_item("我还在")], interrupt=interrupt
+        )
         await stopper
     finally:
         linkmod.clause_gap_sec = original
     if not outcome.interrupted or outcome.completed:
         _fail(f"interrupt outcome {outcome}")
-    if outcome.sent != ("你好呀",) or outcome.remainder != "我还在":
-        _fail(f"split remainder {outcome}")
+    if [item.value for item in outcome.sent] != ["你好呀"]:
+        _fail(f"sent items {outcome.sent}")
+    if [item.value for item in outcome.remainder] != ["我还在"]:
+        _fail(f"split remainder {outcome.remainder}")
     if len(ws.frames) != 1:
         _fail(f"stopped send should keep one frame, got {ws.frames}")
     print("send interrupt ok")
@@ -452,13 +484,13 @@ async def test_quiet_batches_then_delivers() -> None:
         ctx = orch.prepares[0]["turn_context"]
         if orch.prepares[0]["content"] != "第一句\n第二句" or ctx.inputs != ("第一句", "第二句"):
             _fail(f"batched input {orch.prepares[0]!r}")
-        if orch.commits or link.texts:
+        if orch.commits or link.items:
             _fail("delivered before the long quiet")
         await _wait_for(lambda: len(orch.commits) == 1, "commit did not happen")
     finally:
         await pipe.close()
-    if link.texts != ["在的"]:
-        _fail(f"sent {link.texts}")
+    if [item.value for item in link.items] != ["在的"]:
+        _fail(f"sent {link.items}")
     commit = orch.commits[0]
     if not commit["delivered"] or commit["spoken"] != "在的":
         _fail(f"commit {commit}")
@@ -482,7 +514,7 @@ async def test_slow_draft_waits_for_text() -> None:
         await pipe.push("在吗", message_id="1")
         await _wait_for(lambda: bool(orch.prepares), "prepare did not start")
         await asyncio.sleep(0.12)
-        if link.texts or orch.commits:
+        if link.items or orch.commits:
             _fail("must not send before the draft exists")
         gate.set()
         await _wait_for(lambda: bool(orch.commits), "commit after slow draft")
@@ -659,31 +691,38 @@ def test_emoji_catalog() -> None:
     if "必须从下列英文值中原样选一个" not in PLANNER_SYSTEM_BASE:
         _fail("direct emotion whitelist must stay")
     kept = parse_and_gate_intent(
-        '{"draft":"好耶","reply_ok":true,"method":"message",'
-        '"arona_emotion":"4b9ca94171d02f28e7829afa28709c45"}'
+        '{"draft":[{"text":"好耶"},{"emotion":"4b9ca94171d02f28e7829afa28709c45"}],'
+        '"method":"message"}'
     )
-    if kept is None or kept.arona_emotion != "4b9ca94171d02f28e7829afa28709c45":
-        _fail(f"message keeps emoji id {kept}")
+    if kept is None or not kept.speaks:
+        _fail(f"message keeps text items {kept}")
+    faces = [item.value for item in kept.items if item.kind == "emotion"]
+    if faces != ["4b9ca94171d02f28e7829afa28709c45"]:
+        _fail(f"message keeps emoji id {faces}")
+    if kept.text != "好耶\n（表情包：抽到了）":
+        _fail(f"message stored content {kept.text!r}")
     illegal = parse_and_gate_intent(
-        '{"draft":"好耶","reply_ok":true,"method":"message","arona_emotion":"SMILE"}'
+        '{"draft":[{"text":"好耶"},{"emotion":"SMILE"}],"method":"message"}'
     )
-    if illegal is None or illegal.arona_emotion != "SMILE":
-        _fail(f"message must not fold unknown faces {illegal}")
+    if illegal is None or any(item.kind == "emotion" for item in illegal.items):
+        _fail(f"message must drop unknown faces {illegal.items if illegal else None}")
     blank = parse_and_gate_intent(
-        '{"draft":"好耶","reply_ok":true,"method":"message","arona_emotion":""}'
+        '{"draft":[{"text":"好耶"},{"emotion":""}],"method":"message"}'
     )
-    if blank is None or blank.arona_emotion != "":
-        _fail(f"empty message emotion stays empty {blank}")
+    if blank is None or any(item.kind == "emotion" for item in blank.items):
+        _fail(f"empty message emotion must drop {blank.items if blank else None}")
     direct = parse_and_gate_intent(
-        '{"draft":"好","reply_ok":true,"method":"direct","arona_emotion":"SMILE"}'
+        '{"draft":[{"emotion":"SMILE"},{"text":"好"}],"method":"direct"}'
     )
-    if direct is None or direct.arona_emotion != "smile":
-        _fail(f"direct still normalizes {direct}")
+    if direct is None or direct.items[0].value != "smile":
+        _fail(f"direct still normalizes {direct.items if direct else None}")
     unknown = parse_and_gate_intent(
-        '{"draft":"好","reply_ok":true,"method":"direct","arona_emotion":"not-a-face"}'
+        '{"draft":[{"emotion":"not-a-face"},{"text":"好"}],"method":"direct"}'
     )
-    if unknown is None or unknown.arona_emotion != "normal":
-        _fail(f"direct unknown becomes normal {unknown}")
+    if unknown is None or unknown.items[0].value != "normal":
+        _fail(f"direct unknown becomes normal {unknown.items if unknown else None}")
+    if unknown is None or unknown.text != "好":
+        _fail(f"direct storage drops faces {unknown.text if unknown else None}")
     print("emoji catalog ok")
 
 
@@ -694,7 +733,13 @@ async def test_emoji_send() -> None:
     link = NapcatLink("42", gap_sec=0)
     ws = _Ws()
     await link.bind(ws)  # type: ignore[arg-type]
-    ok = await link.send_text("欢迎回来老师！今天想做什么？", emoji=sticker)
+    ok = await link.send_items(
+        [
+            text_item("欢迎回来老师！"),
+            text_item("今天想做什么？"),
+            DraftItem("emotion", sticker.emoji_id),
+        ]
+    )
     if not ok.completed or len(ws.frames) != 3:
         _fail(f"expected two texts then mface, got {ws.frames} outcome={ok}")
     if ws.frames[0]["params"]["message"][0]["type"] != "text":
@@ -714,10 +759,87 @@ async def test_emoji_send() -> None:
     alone = NapcatLink("42", gap_sec=0)
     sink = _Ws()
     await alone.bind(sink)  # type: ignore[arg-type]
-    blank = await alone.send_text("   ", emoji=sticker)
-    if blank.completed or sink.frames:
-        _fail("no text clause must not send a sticker alone")
+    blank = await alone.send_items([DraftItem("emotion", sticker.emoji_id)])
+    if not blank.completed or len(sink.frames) != 1:
+        _fail("emotion-only draft must send the sticker alone")
+    if sink.frames[0]["params"]["message"][0]["type"] != "mface":
+        _fail(f"emotion-only frame {sink.frames}")
+    unknown = NapcatLink("42", gap_sec=0)
+    quiet = _Ws()
+    await unknown.bind(quiet)  # type: ignore[arg-type]
+    skipped = await unknown.send_items([DraftItem("emotion", "not-an-emoji")])
+    if skipped.completed or skipped.sent or quiet.frames:
+        _fail("unknown emoji id must not send anything")
     print("emoji send ok")
+
+
+async def test_emotion_only_message_delivers() -> None:
+    """A message draft with only a sticker is deliverable, not silence."""
+    sticker_id = "94c8ffa6977fd17e8b180b312cdddc28"
+    if lookup_emoji(sticker_id) is None:
+        _fail("missing sample sticker")
+    card = parse_and_gate_intent(
+        '{"draft":[{"emotion":"%s"}],"followup_ok":true,'
+        '"user_act":"depart","method":"message"}' % sticker_id
+    )
+    if card is None or card.speaks:
+        _fail(f"emotion-only message card should parse as non-speaking: {card}")
+    if not delivers(card.items, method="message"):
+        _fail("message channel must deliver a lone sticker")
+    planner = MagicMock()
+    planner.enabled = True
+    planner.plan = AsyncMock(return_value=card)
+    conversations = MagicMock()
+    conversations.get_history.return_value = []
+    conversations.get_planner_history.return_value = []
+    conversations.planner_history_hours = 6.0
+    conversations.turn_count.return_value = 0
+    conversations.extract_window_turn_count.return_value = 0
+    link = MagicMock()
+    link.connected = True
+    link.send_items = AsyncMock(
+        return_value=SendOutcome((DraftItem("emotion", sticker_id),), (), True, False)
+    )
+    orch = Orchestrator(
+        AppConfig(model=ModelConfig(enabled=False)),
+        model=MagicMock(),
+        conversations=conversations,
+        memory_store=MagicMock(),
+        extractor=MagicMock(),
+        knowledge=MagicMock(),
+        planner=planner,
+    )
+    orch.napcat = link
+    sent: list[dict] = []
+
+    async def send(payload: dict) -> None:
+        sent.append(payload)
+
+    ok = await orch.handle_chat(
+        session_id="s1",
+        content="晚安",
+        options={"use_rag": False, "use_memory": False},
+        send=send,
+        inbound_method="message",
+        client_online=False,
+    )
+    if not ok:
+        _fail("handle_chat should return True")
+    link.send_items.assert_awaited_once()
+    delivered = link.send_items.await_args.args[0]
+    if [item.wire() for item in delivered] != [{"emotion": sticker_id}]:
+        _fail(f"expected the lone sticker, got {delivered!r}")
+    assistant_rows = [
+        call
+        for call in conversations.append.call_args_list
+        if call.args[1] == "assistant"
+    ]
+    if len(assistant_rows) != 1 or assistant_rows[0].args[2] != "（表情包：抱抱）":
+        _fail(
+            "assistant history should record the sticker line: "
+            f"{conversations.append.call_args_list}"
+        )
+    print("emotion-only message deliver ok")
 
 
 def test_qq_images() -> None:
@@ -1014,6 +1136,7 @@ def main() -> None:
     test_config()
     asyncio.run(test_link_send())
     asyncio.run(test_emoji_send())
+    asyncio.run(test_emotion_only_message_delivers())
     asyncio.run(test_get_file_roundtrip())
     asyncio.run(test_offline_impulse())
     asyncio.run(test_send_interrupt_keeps_remainder())

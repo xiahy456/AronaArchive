@@ -75,6 +75,15 @@ def _extract_draft(planner_json_text: str) -> str:
         return NONE
     if isinstance(draft, str):
         return draft.strip() if draft.strip() else NONE
+    if isinstance(draft, list):
+        lines: list[str] = []
+        for element in draft:
+            if not isinstance(element, dict):
+                continue
+            text = str(element.get("text") or "").strip()
+            if text:
+                lines.append(text)
+        return "\n".join(lines) if lines else NONE
     return _normalize_field(str(draft))
 
 

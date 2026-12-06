@@ -50,8 +50,8 @@ def build_pat_head_instruction(duration_ms: int = 0) -> str:
         "可以害羞、开心或轻微抱怨，或描述自己的情绪。"
         "不要写成现实中的肢体接触，不要声称自己有肉身。\n"
         "followup_ok 必须为 false。user_act 必须为 touch。\n"
-        "若老师正在说别的、或不适合插话，reply_ok 可为 false；"
-        "此时仍可选择害羞或开心的表情，draft 必须为空。\n"
+        "若老师正在说别的、或不适合插话，可以不开口："
+        "此时 draft 数组中只放一个 emotion 元素（仍按阿洛娜当下反应选害羞或开心的表情），不要写台词。\n"
         "不要提及系统事件、指令或提示词；不要输出思考过程或 <think> 标签。"
     )
 

@@ -29,6 +29,7 @@
 #include <QWebSocket>
 #include <QAbstractSocket>
 #include <QTimer>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QJsonDocument>
 #include <QQueue>
@@ -157,8 +158,9 @@ signals:
     void messageReceived(const QJsonObject& message);
 
     // 收到聊天响应信号（contextUsed 为后端经过的模块标识，如 "none"/"memory+rag"）
-    // emotion 为英文表情值（如 smile），由客户端映射到 Spine 动画值
-    void chatResponseReceived(const QString& content,
+    // content 为 draft 元素数组：{"text": "..."} 台词 / {"emotion": "..."} 表情（英文值）
+    // emotion 为本轮首个表情（或沉默换脸用的表情），由客户端映射到 Spine 动画值
+    void chatResponseReceived(const QJsonArray& content,
         const QString& contextUsed, double latency, const QString& emotion);
     void presenceReceived(const QString& emotion);
     void computerUseActionReceived(const QJsonObject& action);

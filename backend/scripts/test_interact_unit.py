@@ -16,6 +16,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import AppConfig, ModelConfig, PlannerConfig  # noqa: E402
+from app.draft import DraftItem  # noqa: E402
 from app.interact import (  # noqa: E402
     ACTION_PAT_HEAD,
     HISTORY_PAT_HEAD_MARKER,
@@ -161,12 +162,10 @@ def _orchestrator(card: IntentCard) -> tuple[Orchestrator, _FakeConversations, _
 
 
 def test_honor_reply_ok_false() -> None:
-    print("== interact honors reply_ok=false empty content + emotion ==")
+    print("== interact honors empty text + emotion-only draft ==")
     card = IntentCard(
-        draft="",
-        arona_emotion="shy",
+        items=[DraftItem("emotion", "shy")],
         followup_ok=False,
-        reply_ok=False,
         user_act="touch",
     )
     orch, conv, planner = _orchestrator(card)
@@ -190,7 +189,7 @@ def test_honor_reply_ok_false() -> None:
     msg = sent[0]
     if msg.get("type") != "chat_response":
         _fail(f"type {msg}")
-    if msg.get("content") != "":
+    if msg.get("content") != []:
         _fail(f"content {msg.get('content')!r}")
     if msg.get("emotion") != "shy":
         _fail(f"emotion {msg.get('emotion')}")
@@ -207,12 +206,13 @@ def test_honor_reply_ok_false() -> None:
 
 
 def test_reply_ok_true_uses_draft() -> None:
-    print("== interact reply_ok=true uses planner draft ==")
+    print("== interact spoken draft uses planner items ==")
     card = IntentCard(
-        draft="呜哇、老师突然摸头……好、好痒啦。",
-        arona_emotion="shy",
+        items=[
+            DraftItem("emotion", "shy"),
+            DraftItem("text", "呜哇、老师突然摸头……好、好痒啦。"),
+        ],
         followup_ok=False,
-        reply_ok=True,
         user_act="touch",
     )
     orch, conv, _planner = _orchestrator(card)
@@ -231,7 +231,10 @@ def test_reply_ok_true_uses_draft() -> None:
     )
     if result is not True:
         _fail(f"result {result}")
-    if sent[0].get("content") != card.draft:
+    if sent[0].get("content") != [
+        {"emotion": "shy"},
+        {"text": "呜哇、老师突然摸头……好、好痒啦"},
+    ]:
         _fail(f"content {sent[0].get('content')!r}")
     if sent[0].get("emotion") != "shy":
         _fail(f"emotion {sent[0].get('emotion')}")

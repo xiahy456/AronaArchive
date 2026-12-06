@@ -97,10 +97,10 @@ async def amain() -> int:
             failed += 1
             continue
 
-        draft = card.to_renderer_draft()
+        draft = card.text
         payload = {
             "draft": draft,
-            "arona_emotion": card.arona_emotion,
+            "emotion": card.emotion,
             "followup_ok": card.followup_ok,
         }
         print("intent:", json.dumps(payload, ensure_ascii=False))
@@ -123,8 +123,11 @@ async def amain() -> int:
 
         reply = ""
         if model is not None:
-            messages = build_renderer_messages(config, draft=draft)
-            reply = await asyncio.to_thread(model.generate, messages, config)
+            for item in card.items:
+                if item.kind != "text":
+                    continue
+                messages = build_renderer_messages(config, draft=item.value)
+                reply += await asyncio.to_thread(model.generate, messages, config)
             print("reply:", reply)
             if turn.get("forbid_reply_greeting"):
                 if any(w in reply[:12] for w in ("早上好", "下午好", "晚上好", "晚安")):

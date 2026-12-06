@@ -23,7 +23,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
 
@@ -50,10 +50,18 @@ def should_record_history_marker(marker: str) -> bool:
         return False
     return True
 
-from .emoji_catalog import lookup_emoji
 from .channel import format_channels, resolve_outbound_method
 from .config import AppConfig
 from .conversation import ConversationManager
+from .draft import (
+    DraftItem,
+    delivers,
+    has_text,
+    join_texts,
+    split_qq_clauses,
+    stored_content,
+    text_item,
+)
 from .image_input import ImagePayload
 from .interact import HISTORY_PAT_HEAD_MARKER, resolve_interact_action
 from .knowledge import KnowledgeRetriever
@@ -133,7 +141,7 @@ class ChatPlan:
     session_id: str
     user_text: str
     action: ChatAction
-    text: str = ""
+    items: list[DraftItem] = field(default_factory=list)
     emotion: str = DEFAULT_EMOTION
     method: str = ""
     context_used: str = "none"
@@ -144,6 +152,11 @@ class ChatPlan:
     client_online: bool = True
     started_at: float = 0.0
     skip_reason: str = ""
+
+    @property
+    def text(self) -> str:
+        """Dialogue-log form of the items on the outbound method."""
+        return stored_content(self.items, method=self.method or self.inbound_method or "direct")
 
 
 class Orchestrator:
@@ -377,7 +390,7 @@ class Orchestrator:
     async def _deliver_spoken(
         self,
         *,
-        text: str,
+        items: list[DraftItem],
         emotion: str,
         method: str,
         send: SendFn,
@@ -387,10 +400,9 @@ class Orchestrator:
         client_online: bool,
         emit_emotion: bool,
     ) -> bool:
-        """Push one spoken line. False leaves the assistant line unstored."""
-        spoken = (text or "").strip()
+        """Push one spoken draft. False leaves the assistant line unstored."""
         payload = msg_chat_response(
-            text,
+            items,
             context_used=context_used,
             latency=round(latency, 4),
             emotion=emotion,
@@ -398,12 +410,13 @@ class Orchestrator:
         if method == "message":
             link = getattr(self, "napcat", None)
             ok = False
-            if link is None or not getattr(link, "connected", False) or not spoken:
+            if link is None or not getattr(link, "connected", False):
                 logger.info("outbound undelivered method=message reason=napcat_down")
+            elif not items:
+                logger.info("outbound undelivered method=message reason=empty_items")
             else:
-                emoji = lookup_emoji(emotion)
-                outcome = await link.send_text(spoken, emoji=emoji)
-                ok = outcome.completed if hasattr(outcome, "completed") else bool(outcome)
+                outcome = await link.send_items(items)
+                ok = outcome.completed
                 if not ok:
                     logger.info(
                         "outbound undelivered method=message reason=send_failed"
@@ -687,9 +700,18 @@ class Orchestrator:
                         client_online=client_online,
                         turn_context=turn_context,
                     )
-                emotion = intent.arona_emotion
+                emotion = intent.emotion
                 self._merge_decision_into_intent(intent, decision)
-                if not intent.reply_ok:
+                # Silence is per-channel: message can deliver a lone QQ
+                # sticker, direct cannot say anything without a spoken line.
+                outbound_preview = resolve_outbound_method(
+                    intent.method,
+                    inbound=inbound_method,
+                    proactive=False,
+                    client_online=client_online,
+                )
+                if not delivers(intent.items, method=outbound_preview):
+                    reason = "emotion_only" if intent.items else "empty_draft"
                     return self._chat_plan(
                         session_id=session_id,
                         user_text=user_text,
@@ -702,10 +724,10 @@ class Orchestrator:
                         decision=decision,
                         context_used="silence",
                         latency=time.perf_counter() - start,
-                        skip_reason="reply_ok_false",
+                        skip_reason=reason,
                     )
 
-        full, context_used = await self._compose_reply(
+        items, context_used = await self._compose_reply(
             session_id=session_id,
             intent=intent,
             user_text=user_text,
@@ -720,7 +742,7 @@ class Orchestrator:
             turn_context=turn_context,
         )
         latency = time.perf_counter() - start
-        if full is None:
+        if items is None:
             logger.warning(
                 "chat cannot generate session=%s reason=renderer_disabled_planner_miss",
                 session_id,
@@ -748,7 +770,7 @@ class Orchestrator:
             session_id=session_id,
             user_text=user_text,
             action="speak",
-            text=full,
+            items=items,
             emotion=emotion,
             method=method,
             started_at=start,
@@ -812,17 +834,17 @@ class Orchestrator:
                 time.perf_counter() - t0,
             )
 
-        draft = ""
+        items: list[DraftItem] = []
         emotion = CRISIS_FALLBACK_EMOTION
         context_used = "crisis_fallback"
-        if intent is not None:
-            spoken = intent.to_renderer_draft()
-            if spoken and intent.reply_ok:
-                draft = spoken
-                emotion = intent.arona_emotion
-                context_used = "crisis_planner"
-        if not draft:
-            draft = crisis_fallback_reply()
+        if intent is not None and intent.speaks:
+            items = list(intent.items)
+            emotion = intent.emotion
+            context_used = "crisis_planner"
+        if not items:
+            items = [
+                text_item(clause) for clause in split_qq_clauses(crisis_fallback_reply())
+            ]
             emotion = CRISIS_FALLBACK_EMOTION
             context_used = "crisis_fallback"
         method = self._resolve_outbound(
@@ -835,7 +857,7 @@ class Orchestrator:
             session_id=session_id,
             user_text=user_text,
             action="crisis",
-            text=draft,
+            items=items,
             emotion=emotion,
             method=method,
             context_used=context_used,
@@ -855,7 +877,7 @@ class Orchestrator:
         started_at: float,
         inbound_method: str,
         client_online: bool,
-        text: str = "",
+        items: list[DraftItem] | None = None,
         emotion: str = DEFAULT_EMOTION,
         method: str = "",
         context_used: str = "none",
@@ -868,7 +890,7 @@ class Orchestrator:
             session_id=session_id,
             user_text=user_text,
             action=action,
-            text=text,
+            items=list(items or []),
             emotion=emotion,
             method=method,
             context_used=context_used,
@@ -977,7 +999,7 @@ class Orchestrator:
                 return True
             if plan.action in {"silence", "refuse"}:
                 if inbound_method != "message":
-                    if plan.intent is not None and not plan.intent.reply_ok:
+                    if plan.intent is not None and not plan.intent.speaks:
                         life_action = resolve_life_action(plan.intent)
                     else:
                         life_action = "continue_activity"
@@ -1007,7 +1029,7 @@ class Orchestrator:
                 return False
             _seal()
             delivered = await self._deliver_spoken(
-                text=plan.text,
+                items=plan.items,
                 emotion=plan.emotion,
                 method=plan.method,
                 send=send,
@@ -1438,12 +1460,12 @@ class Orchestrator:
                 time.perf_counter() - t0,
             )
             if intent is not None and (
-                care_planner_declined(kind, reply_ok=intent.reply_ok)
-                or (kind == "thought" and not intent.reply_ok)
+                care_planner_declined(kind, spoke=intent.speaks)
+                or (kind == "thought" and not intent.speaks)
             ):
                 self.stats["planner_hits"] += 1
                 logger.info(
-                    "initiate declined session=%s kind=%s reason=reply_ok_false",
+                    "initiate declined session=%s kind=%s reason=empty_draft",
                     session_id,
                     kind,
                 )
@@ -1452,10 +1474,10 @@ class Orchestrator:
             if (
                 kind == "interact"
                 and intent is not None
-                and not intent.reply_ok
+                and not intent.speaks
             ):
                 self.stats["planner_hits"] += 1
-                emotion = intent.arona_emotion
+                emotion = intent.emotion
                 action = resolve_life_action(intent)
                 self._emit_life_action(on_life_action, action, emotion)
                 if not client_online:
@@ -1486,21 +1508,22 @@ class Orchestrator:
                 )
                 reset_trace()
                 return "sent"
-            if intent is not None and not intent.reply_ok:
-                if not intent.to_renderer_draft():
+            if intent is not None:
+                # Same per-channel silence rule as prepare_chat: a lone
+                # sticker still delivers on message, never on direct.
+                outbound_preview = resolve_outbound_method(
+                    intent.method,
+                    inbound=inbound_method,
+                    proactive=True,
+                    client_online=client_online,
+                )
+                if not delivers(intent.items, method=outbound_preview):
                     logger.info(
-                        "initiate reply_ok=false empty draft treated as miss "
-                        "session=%s kind=%s",
+                        "initiate empty draft treated as miss session=%s kind=%s",
                         session_id,
                         kind,
                     )
                     intent = None
-                else:
-                    logger.info(
-                        "initiate ignoring reply_ok=false session=%s kind=%s",
-                        session_id,
-                        kind,
-                    )
             if intent is None:
                 self.stats["planner_fallbacks"] += 1
                 logger.info(
@@ -1508,10 +1531,10 @@ class Orchestrator:
                 )
             else:
                 self.stats["planner_hits"] += 1
-                emotion = intent.arona_emotion
+                emotion = intent.emotion
                 self._merge_decision_into_intent(intent, decision)
 
-        full, context_used = await self._compose_reply(
+        items, context_used = await self._compose_reply(
             session_id=session_id,
             intent=intent,
             user_text=motive if motive else user_text,
@@ -1525,19 +1548,20 @@ class Orchestrator:
             memory_block=memory_block,
         )
         latency = time.perf_counter() - start
-        if not (full or "").strip():
+        if not items:
             logger.warning(
                 "initiate empty response session=%s kind=%s", session_id, kind
             )
             reset_trace()
             return "failed"
 
-        if kind == "continue" and too_similar(continue_previous or "", full):
+        spoken_line = join_texts(items)
+        if kind == "continue" and too_similar(continue_previous or "", spoken_line):
             logger.info(
                 "continue discarded session=%s reason=too_similar previous=%r cont=%r",
                 session_id,
                 continue_previous,
-                full,
+                spoken_line,
             )
             reset_trace()
             return "failed"
@@ -1549,7 +1573,7 @@ class Orchestrator:
             client_online=client_online,
         )
         delivered = await self._deliver_spoken(
-            text=full,
+            items=items,
             emotion=emotion,
             method=method,
             send=send,
@@ -1570,8 +1594,9 @@ class Orchestrator:
             return "deferred"
 
         self._record_initiate_user(session_id, history_marker)
-        self.conversations.append(session_id, "assistant", full, method=method)
-        self.last_initiate_text = full
+        stored = stored_content(items, method=method)
+        self.conversations.append(session_id, "assistant", stored, method=method)
+        self.last_initiate_text = stored
 
         if self.relationship is not None and self.config.proactive.relationship.enabled:
             used_climate = (
@@ -1610,7 +1635,7 @@ class Orchestrator:
             context_used,
             emotion,
             time.perf_counter() - start,
-            full,
+            stored,
         )
         return "sent"
 
@@ -1630,11 +1655,11 @@ class Orchestrator:
         memory_block: str = "",
         inbound_method: str = "direct",
         turn_context: TurnContext | None = None,
-    ) -> tuple[str | None, str]:
-        """Build the spoken line: renderer GGUF, local GGUF fallback, or planner draft.
+    ) -> tuple[list[DraftItem] | None, str]:
+        """Build the spoken items: renderer per sentence, local GGUF, or planner draft.
 
-        Returns (text, context_used). text is None when the renderer is off and
-        planner produced no intent.
+        Returns (items, context_used). items is None when the renderer is off
+        and the planner produced no intent.
         """
         parts = list(context_parts)
         renderer_on = self.config.model.enabled
@@ -1651,57 +1676,82 @@ class Orchestrator:
                     kind_suffix,
                 )
                 return None, context_used
-            full = intent.to_renderer_draft()
+            items = list(intent.items)
             if kind is None:
                 logger.info(
-                    "prompt built session=%s mode=draft messages=0 system_chars=0 "
+                    "prompt built session=%s mode=draft items=%d "
                     "context=%s emotion=%s",
                     session_id,
+                    len(items),
                     context_used,
                     emotion,
                 )
             else:
                 logger.info(
                     "initiate prompt built session=%s kind=%s mode=draft "
-                    "context=%s emotion=%s",
+                    "items=%d context=%s emotion=%s",
                     session_id,
                     kind,
+                    len(items),
                     context_used,
                     emotion,
                 )
-            return full, context_used
+            return items, context_used
 
         if intent is not None:
-            messages = build_renderer_messages(
-                self.config,
-                draft=intent.to_renderer_draft(),
-            )
-            parts.append("renderer")
-            mode = "renderer"
-        else:
-            messages = build_messages(
-                self.config,
-                user_text=fold_turn_context(user_text, turn_context),
-                history=history,
-                memories=memories,
-                knowledge=knowledge,
-                extra_system=extra_system,
-                memory_block=memory_block,
-                state_block=self._resident_state_block(),
-                summary_block=self._summary_block(),
-                teacher_method=None if kind is not None else inbound_method,
-            )
-            mode = "local"
+            items = list(intent.items)
+            if has_text(items):
+                items = await self._render_draft_items(session_id, items)
+                parts.append("renderer")
+                mode = "renderer"
+            else:
+                # A lone sticker / face-only draft has nothing to rewrite.
+                mode = "draft"
+            context_used = "+".join(parts) if parts else "none"
+            sentences = sum(1 for item in items if item.kind == "text")
+            if kind is None:
+                logger.info(
+                    "prompt built session=%s mode=%s sentences=%d "
+                    "context=%s emotion=%s",
+                    session_id,
+                    mode,
+                    sentences,
+                    context_used,
+                    emotion,
+                )
+            else:
+                logger.info(
+                    "initiate prompt built session=%s kind=%s mode=%s "
+                    "sentences=%d context=%s emotion=%s",
+                    session_id,
+                    kind,
+                    mode,
+                    sentences,
+                    context_used,
+                    emotion,
+                )
+            return items, context_used
 
+        messages = build_messages(
+            self.config,
+            user_text=fold_turn_context(user_text, turn_context),
+            history=history,
+            memories=memories,
+            knowledge=knowledge,
+            extra_system=extra_system,
+            memory_block=memory_block,
+            state_block=self._resident_state_block(),
+            summary_block=self._summary_block(),
+            teacher_method=None if kind is not None else inbound_method,
+        )
         update_trace(renderer_prompt=messages)
         context_used = "+".join(parts) if parts else "none"
         system_chars = len(messages[0]["content"]) if messages else 0
         if kind is None:
             logger.info(
-                "prompt built session=%s mode=%s messages=%d system_chars=%d "
+                "prompt built session=%s mode=local messages=%d system_chars=%d "
                 "context=%s emotion=%s",
                 session_id,
-                mode,
                 len(messages),
                 system_chars,
                 context_used,
@@ -1710,10 +1760,9 @@ class Orchestrator:
             logger.info("llm generate start session=%s mode=sync", session_id)
         else:
             logger.info(
-                "initiate prompt built session=%s kind=%s mode=%s context=%s emotion=%s",
+                "initiate prompt built session=%s kind=%s mode=local context=%s emotion=%s",
                 session_id,
                 kind,
-                mode,
                 context_used,
                 emotion,
             )
@@ -1739,7 +1788,45 @@ class Orchestrator:
                 full,
             )
         update_trace(renderer_text=full)
-        return full, context_used
+        items = [text_item(clause) for clause in split_qq_clauses(full)]
+        return items, context_used
+
+    async def _render_draft_items(
+        self,
+        session_id: str,
+        source: list[DraftItem],
+    ) -> list[DraftItem]:
+        """Rewrite every spoken sentence through the renderer; faces pass through."""
+        out: list[DraftItem] = []
+        prompts: list[list[dict[str, str]]] = []
+        rewritten: list[str] = []
+        t0 = time.perf_counter()
+        for item in source:
+            if item.kind != "text":
+                out.append(item)
+                continue
+            messages = build_renderer_messages(self.config, draft=item.value)
+            prompts.append(messages)
+            text = (
+                await asyncio.to_thread(self.model.generate, messages, self.config)
+            ).strip()
+            if not text:
+                logger.warning(
+                    "renderer empty sentence session=%s draft=%r; keeping draft",
+                    session_id,
+                    item.value,
+                )
+                text = item.value
+            out.append(text_item(text))
+            rewritten.append(out[-1].value)
+        update_trace(renderer_prompt=prompts, renderer_text="\n".join(rewritten))
+        logger.info(
+            "llm generate done session=%s mode=renderer sentences=%d latency=%.3fs",
+            session_id,
+            len(rewritten),
+            time.perf_counter() - t0,
+        )
+        return out
 
     def _preview_user_relationship(self, user_text: str) -> Decision | None:
         if self.relationship is None or not self.config.proactive.relationship.enabled:
@@ -1863,7 +1950,7 @@ class Orchestrator:
     ) -> None:
         """Relationship climate already reaches Planner via climate_block.
 
-        V2.4: do not mutate draft from Decision card fields (must_not/stance/tone).
+        V2.5: do not mutate the draft items from Decision card fields.
         """
         _ = intent, decision
         return
@@ -1884,7 +1971,7 @@ class Orchestrator:
         qq_parts: list[dict[str, str]] | None = None,
         intent: IntentCard | None = None,
     ) -> None:
-        action = "silence" if reason == "reply_ok_false" else (
+        action = "silence" if reason in {"empty_draft", "emotion_only"} else (
             decision.action if decision is not None else "silence"
         )
         if action not in {"silence", "refuse"}:

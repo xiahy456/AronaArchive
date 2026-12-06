@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .draft import DraftItem, text_items, to_wire
+
 
 # Client -> server
 TYPE_CHAT = "chat"
@@ -64,8 +66,28 @@ def msg_error(code: str, message: str) -> dict[str, Any]:
     return {"type": TYPE_ERROR, "code": code, "message": message}
 
 
+def _content_wire(content: object) -> list[dict[str, str]]:
+    """chat_response content as the draft wire array.
+
+    A plain string wraps into one text item ("" -> empty array) so single-line
+    fallbacks need no conversion; DraftItem lists are wired element by element;
+    dict lists (already wire form) pass through unchanged.
+    """
+    if isinstance(content, str):
+        return to_wire(text_items(content))
+    if not isinstance(content, list):
+        return []
+    wire: list[dict[str, str]] = []
+    for element in content:
+        if isinstance(element, DraftItem):
+            wire.append(element.wire())
+        elif isinstance(element, dict):
+            wire.append(element)
+    return wire
+
+
 def msg_chat_response(
-    content: str,
+    content: object,
     *,
     context_used: str = "none",
     latency: float = 0.0,
@@ -73,7 +95,7 @@ def msg_chat_response(
 ) -> dict[str, Any]:
     return {
         "type": TYPE_CHAT_RESPONSE,
-        "content": content,
+        "content": _content_wire(content),
         "context_used": context_used,
         "latency": latency,
         "emotion": emotion,

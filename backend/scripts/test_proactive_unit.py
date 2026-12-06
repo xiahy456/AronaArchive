@@ -16,6 +16,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import CareConfig, load_config  # noqa: E402
+from app.draft import DraftItem  # noqa: E402
 from app.memory.store import MemoryStore  # noqa: E402
 from app.planner.schema import parse_and_gate_intent  # noqa: E402
 from app.proactive.care import (  # noqa: E402
@@ -243,17 +244,17 @@ def test_care_window_once_per_day() -> None:
     if "更短" not in text or HISTORY_CARE_MARKER != "【提醒】":
         _fail("cling care should be shorter")
     breakfast_text = build_care_instruction("breakfast")
-    if "已吃早饭" not in breakfast_text or "reply_ok 必须 false" not in breakfast_text:
+    if "已吃早饭" not in breakfast_text or "draft 必须是空数组" not in breakfast_text:
         _fail("breakfast instruction should gate on already-addressed meal")
     if "正在聊" not in breakfast_text or "还在想" not in breakfast_text:
         _fail("breakfast instruction should ban citing the current topic")
     lunch_text = build_care_instruction("lunch")
-    if "已吃午饭" not in lunch_text or "reply_ok 必须 false" not in lunch_text:
+    if "已吃午饭" not in lunch_text or "draft 必须是空数组" not in lunch_text:
         _fail("lunch instruction should gate on already-addressed meal")
     if "正在聊" not in lunch_text or "还在想" not in lunch_text:
         _fail("lunch instruction should ban citing the current topic")
     dinner_text = build_care_instruction("dinner")
-    if "已吃晚饭" not in dinner_text or "reply_ok 必须 false" not in dinner_text:
+    if "已吃晚饭" not in dinner_text or "draft 必须是空数组" not in dinner_text:
         _fail("dinner instruction should gate on already-addressed meal")
     if "正在聊" not in dinner_text or "还在想" not in dinner_text:
         _fail("dinner instruction should ban citing the current topic")
@@ -266,28 +267,28 @@ def test_care_window_once_per_day() -> None:
 
 
 def test_care_planner_declined() -> None:
-    print("== care planner declined is care kinds reply_ok=false only ==")
-    if not care_planner_declined("breakfast", reply_ok=False):
-        _fail("breakfast reply_ok=false should decline")
-    if not care_planner_declined("lunch", reply_ok=False):
-        _fail("lunch reply_ok=false should decline")
-    if not care_planner_declined("dinner", reply_ok=False):
-        _fail("dinner reply_ok=false should decline")
-    if not care_planner_declined("sleep", reply_ok=False):
-        _fail("sleep reply_ok=false should decline")
-    if care_planner_declined("breakfast", reply_ok=True):
-        _fail("breakfast reply_ok=true should not decline")
-    if care_planner_declined("lunch", reply_ok=True):
-        _fail("lunch reply_ok=true should not decline")
-    if care_planner_declined("dinner", reply_ok=True):
-        _fail("dinner reply_ok=true should not decline")
-    if care_planner_declined("idle", reply_ok=False):
+    print("== care planner declined is care kinds silence only ==")
+    if not care_planner_declined("breakfast", spoke=False):
+        _fail("breakfast silence should decline")
+    if not care_planner_declined("lunch", spoke=False):
+        _fail("lunch silence should decline")
+    if not care_planner_declined("dinner", spoke=False):
+        _fail("dinner silence should decline")
+    if not care_planner_declined("sleep", spoke=False):
+        _fail("sleep silence should decline")
+    if care_planner_declined("breakfast", spoke=True):
+        _fail("breakfast speaking should not decline")
+    if care_planner_declined("lunch", spoke=True):
+        _fail("lunch speaking should not decline")
+    if care_planner_declined("dinner", spoke=True):
+        _fail("dinner speaking should not decline")
+    if care_planner_declined("idle", spoke=False):
         _fail("idle must not use care decline")
-    if care_planner_declined("welcome", reply_ok=False):
+    if care_planner_declined("welcome", spoke=False):
         _fail("welcome must not use care decline")
-    if care_planner_declined("festival", reply_ok=False):
+    if care_planner_declined("festival", spoke=False):
         _fail("festival must not use care decline")
-    if care_planner_declined("mood_followup", reply_ok=False):
+    if care_planner_declined("mood_followup", spoke=False):
         _fail("mood_followup must not use care decline")
     print("  ok")
 
@@ -1743,24 +1744,27 @@ def test_followup_ok_default_and_gate() -> None:
     if legacy is not None:
         _fail("legacy card without draft must fail gate")
 
-    raw = '{"draft":"老师好，今天也请多指教。","arona_emotion":"smile"}'
+    raw = '{"draft":[{"text":"老师好，今天也请多指教。"}]}'
     card = parse_and_gate_intent(raw)
     if card is None:
         _fail("card should parse")
     if card.followup_ok:
         _fail("followup_ok should default false")
-    if "followup_ok" in card.to_renderer_dict():
-        _fail("followup_ok must not go to renderer")
-    if card.to_renderer_draft() != "老师好，今天也请多指教。":
-        _fail(f"unexpected draft: {card.to_renderer_draft()!r}")
+    if card.text != "老师好，今天也请多指教":
+        _fail(f"unexpected draft: {card.text!r}")
+    if not card.speaks:
+        _fail("one text item must speak")
 
     raw_ok = (
-        '{"draft":"光环是阿洛娜身份的一部分，我可以慢慢讲给老师听。",'
-        '"arona_emotion":"smile","followup_ok":true}'
+        '{"draft":[{"text":"光环是阿洛娜身份的一部分，我可以慢慢讲给老师听。"}],'
+        '"followup_ok":true}'
     )
     gated = parse_and_gate_intent(raw_ok)
     if gated is None or not gated.followup_ok:
         _fail("followup_ok true should survive parse")
+    silent_ok = parse_and_gate_intent('{"draft":[],"followup_ok":true}')
+    if silent_ok is None or silent_ok.followup_ok:
+        _fail("followup_ok must fold false on an empty draft")
     print("  ok")
 
 
@@ -1792,11 +1796,11 @@ def test_continue_renderer_split_and_skip() -> None:
         _fail("continue instruction must forbid re-asking answered questions")
 
     draft = "那明天要不要一起去买草莓牛奶？"
-    card = IntentCard(draft=draft, arona_emotion="smile", followup_ok=False)
+    card = IntentCard(items=[DraftItem("text", draft)], followup_ok=False)
     cfg = load_config()
     msgs = build_renderer_messages(
         cfg,
-        draft=card.to_renderer_draft(),
+        draft=card.items[0].value,
         history=history,
         max_history_turns=2,
     )
@@ -1818,6 +1822,8 @@ def test_continue_renderer_split_and_skip() -> None:
 
     if not should_skip_continue("老师今天过得真好！还去了哪里呢？"):
         _fail("two-sentence first reply should skip continue")
+    if not should_skip_continue("老师今天过得真好\n还去了哪里呢"):
+        _fail("newline-separated clauses should skip continue")
     if should_skip_continue("老师今天过得真好！"):
         _fail("one-sentence first reply should still allow continue")
     if should_skip_continue(""):

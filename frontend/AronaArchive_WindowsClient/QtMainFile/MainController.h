@@ -25,7 +25,9 @@
 
 #include <QByteArray>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QList>
+#include <QVector>
 #include <QObject>
 #include <QString>
 #include <QMessageBox>
@@ -50,7 +52,15 @@ public:
 	MainController(MainWidget* mainWidget, TTSManager* ttsManager, AudioRecorder* audioRecorder, TencentSpeechRecognizer* speechRecognizer, WebSocketController* webSocketController, UserInputWidget* userInputWidget);
 	~MainController();
 
-	// 执行输出（按 40 字拆句后排队 TTS；字幕按句上屏；合成可与上一条播放重叠）
+	// 一个 draft 输出元素：台词或表情切换（emotion 在其下一个 text 输出时生效）
+	struct SpeechItem {
+		bool isText = true;
+		QString value;
+	};
+
+	// 执行输出：按元素顺序 emotion 切表情、text 拆句排队 TTS；字幕按句上屏；合成可与上一条播放重叠
+	void executeOutputItems(const QVector<SpeechItem>& items);
+	// 单句便捷入口（调试播报 / 本地提示）：等价于一个 text 元素
 	void executeOutput(const QString& text);
 	// 开始持续聆听
 	void startAudioProcessing();
@@ -93,7 +103,7 @@ private slots:
 	void onPcmFrame(const QByteArray& frame);
 	// WebSocket 相关槽函数
 	void onWebSocketConnected(const QString& sessionId);
-    void onWebSocketChatResponse(const QString& content, const QString& contextUsed, double latency, const QString& emotion);
+    void onWebSocketChatResponse(const QJsonArray& content, const QString& contextUsed, double latency, const QString& emotion);
     void onWebSocketPresence(const QString& emotion);
     void onWebSocketError(WebSocketController::ErrorCode code, const QString& message);
 	void onWebSocketStateChanged(WebSocketController::ConnectionState state);

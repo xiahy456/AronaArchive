@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""One live Napcat socket. Outbound clauses are serialized and spaced."""
+"""One live Napcat socket. Outbound draft items are serialized and spaced."""
 
 from __future__ import annotations
 
@@ -29,20 +29,22 @@ from typing import Any
 
 from fastapi import WebSocket
 
+from ..draft import DraftItem
+from ..emoji_catalog import lookup_emoji
 from .protocol import build_send_mface, build_send_private
-from .split import split_qq_clauses
 
 logger = logging.getLogger(__name__)
 
-EMOJI_GAP_SEC = 0.5
+# Wait band before a QQ sticker, in seconds.
+EMOJI_GAP_RANGE_SEC = (1.0, 2.5)
 
 
 @dataclass(frozen=True)
 class SendOutcome:
-    """What a clause stream managed to put on the wire."""
+    """What an item stream managed to put on the wire."""
 
-    sent: tuple[str, ...]
-    remainder: str
+    sent: tuple[DraftItem, ...]
+    remainder: tuple[DraftItem, ...]
     completed: bool
     interrupted: bool = False
 
@@ -53,6 +55,27 @@ def clause_gap_sec(next_text: str) -> float:
     if n <= 0:
         return 0.0
     return round(random.uniform(0.1 * n, 0.5 * n), 2)
+
+
+def sticker_gap_sec() -> float:
+    """Seconds to wait before a QQ sticker, from the configured band."""
+    return round(random.uniform(*EMOJI_GAP_RANGE_SEC), 2)
+
+
+def _deliverable_items(items: list[DraftItem]) -> list[DraftItem]:
+    """Text items keep their words; emotion items must be known stickers."""
+    out: list[DraftItem] = []
+    for item in items:
+        if item.kind == "text":
+            if item.value.strip():
+                out.append(DraftItem("text", item.value.strip()))
+        elif lookup_emoji(item.value) is not None:
+            out.append(item)
+        else:
+            logger.info(
+                "qq emotion skipped reason=unknown_emoji_id value=%s", item.value
+            )
+    return out
 
 
 def _sticker_frame(user_qq_id: str, emoji: object) -> dict | None:
@@ -165,52 +188,58 @@ class NapcatLink:
             return True
         return False
 
-    async def send_text(
+    async def send_items(
         self,
-        text: str,
+        items: list[DraftItem],
         *,
-        emoji: object | None = None,
         interrupt: asyncio.Event | None = None,
     ) -> SendOutcome:
-        """Send clauses in order. A raised interrupt keeps the unsent tail."""
-        clauses = split_qq_clauses(text)
-        if not clauses or not self.user_qq_id:
-            return SendOutcome((), "", False, False)
-        sent: list[str] = []
+        """Send draft items in order. A raised interrupt keeps the unsent tail."""
+        queue = _deliverable_items(items)
+        if not queue or not self.user_qq_id:
+            return SendOutcome((), tuple(queue), False, False)
+        sent: list[DraftItem] = []
         async with self._send_lock:
             ws = self._ws
             if ws is None:
-                return SendOutcome((), "\n".join(clauses), False, False)
+                return SendOutcome((), tuple(queue), False, False)
 
             def _stop(index: int, *, interrupted: bool) -> SendOutcome:
                 return SendOutcome(
                     tuple(sent),
-                    "\n".join(clauses[index:]),
+                    tuple(queue[index:]),
                     False,
                     interrupted,
                 )
 
-            for index, clause in enumerate(clauses):
+            for index, item in enumerate(queue):
                 if interrupt is not None and interrupt.is_set():
                     return _stop(index, interrupted=True)
                 if index and self._gaps_enabled:
-                    if not await self._wait_gap(clause_gap_sec(clause), interrupt):
+                    gap = (
+                        sticker_gap_sec()
+                        if item.kind == "emotion"
+                        else clause_gap_sec(item.value)
+                    )
+                    if not await self._wait_gap(gap, interrupt):
                         return _stop(index, interrupted=True)
-                frame = build_send_private(self.user_qq_id, clause)
+                if item.kind == "emotion":
+                    sticker = lookup_emoji(item.value)
+                    if sticker is None:
+                        continue
+                    frame = _sticker_frame(self.user_qq_id, sticker)
+                    if frame is None:
+                        logger.info(
+                            "qq emotion undelivered reason=incomplete_sticker value=%s",
+                            item.value,
+                        )
+                        continue
+                else:
+                    frame = build_send_private(self.user_qq_id, item.value)
                 if not await self._send_frame(ws, frame):
                     return _stop(index, interrupted=False)
-                sent.append(clause)
-            if emoji is None:
-                return SendOutcome(tuple(sent), "", True, False)
-            if self._gaps_enabled and not await self._wait_gap(EMOJI_GAP_SEC, interrupt):
-                # Text is already out. The new message must be answered separately.
-                return SendOutcome(tuple(sent), "", False, True)
-            sticker = _sticker_frame(self.user_qq_id, emoji)
-            if sticker is None:
-                return SendOutcome(tuple(sent), "", True, False)
-            if not await self._send_frame(ws, sticker):
-                logger.info("napcat emoji undelivered after text")
-            return SendOutcome(tuple(sent), "", True, False)
+                sent.append(item)
+            return SendOutcome(tuple(sent), (), True, False)
 
     async def _send_frame(self, ws: WebSocket, frame: dict) -> bool:
         if self._ws is not ws:

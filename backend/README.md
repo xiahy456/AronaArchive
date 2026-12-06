@@ -10,7 +10,7 @@
 | 模块            | 路径                                       | 功能描述                                                      |
 | ------------- | ---------------------------------------- | --------------------------------------------------------- |
 | **服务入口**      | `app/main.py`                            | FastAPI 应用、健康检查、WebSocket 路由；启动时加载关系引擎                    |
-| **对话编排**      | `app/orchestrator.py`                    | 老师输入先快照内状态再进循环；关系决策 → Planner（含【阿洛娜此刻】）或本地 → 循环认 `life_action` → 生成 / 空 ack |
+| **对话编排**      | `app/orchestrator.py`                    | 老师输入先快照内状态再进循环；关系决策 → Planner（含【阿洛娜此刻】）或本地 → 循环动作由 draft 推导 → 生成 / 空 ack |
 | **关系气候**      | `app/relationship/`                      | 信任/依赖/张力状态、事件 Δ 表、规则分类、气候分区与行动策略、JSON 落盘                  |
 | **生命循环**      | `app/life/`                              | 阿洛娜内状态、自己的一天、匣外瞥屏与可打断的电脑操作；墙钟 tick 无冲动只换脸 |
 | **主动事件**      | `app/proactive/`                         | 上线欢迎、空闲轻搭话、吃饭与睡觉照料、goal 回访、节日问候、同轮补充；连接表 + 调度落盘           |
@@ -120,7 +120,7 @@ python scripts/test_skip_ack.py            # 沉默/拒绝仍发空 chat_respons
 python scripts/test_welcome_unit.py        # 欢迎时段与指令（不加载 GGUF）
 python scripts/test_proactive_unit.py      # 冲动入队 / 听写不冻结 / 空闲照料回访闸门（不加载 GGUF）
 python scripts/test_image_input_unit.py   # 截图解析 / 日志脱敏 / logs 目录保留最近 8 张
-python scripts/test_interact_unit.py       # 非对话 interact 白名单 / 摸头指令 / touch Δ / reply_ok
+python scripts/test_interact_unit.py       # 非对话 interact 白名单 / 摸头指令 / touch Δ / 沉默 draft
 python scripts/test_affect_unit.py         # 情感质量评测夹具 / 规则 / judge 解析（不调 API）
 python scripts/eval_affect.py              # Planner 草稿情感质量：empathy / sycophancy / repair / boundary（需 planner Key；不达阈值非 0）
 python scripts/eval_affect.py --json-out logs/affect_eval.json
@@ -149,11 +149,11 @@ python scripts/eval_affect.py --json-out logs/affect_eval.json
   → 规则分类 user_act
   → 查表 Δ 更新信任 / 依赖 / 张力
   → 气候分区 + 姿态（action / stance / must_not）
-  → silence / refuse：不调 Planner；提交 life_action=continue_activity；发空 content 的 chat_response
+  → silence / refuse：不调 Planner；提交 life_action=continue_activity；发空数组 content 的 chat_response
   → speak：本轮 query embedding 只算一次 → 记忆/知识检索（知识近义命中可复用）
        → Planner（用户栏【阿洛娜此刻】在【老师本轮消息】之前）或本地
-       → reply_ok=false：提交 continue_activity 或 emotion_only，发空 chat_response
-       → reply_ok=true：Renderer（复用 system 前缀 KV）→ 非空 chat_response（life_action=speak）
+       → draft 为空数组：提交 continue_activity 或 emotion_only，发空 chat_response
+       → draft 含 text：Renderer 逐句改写（每句一次调用，复用 system 前缀 KV）→ 非空数组 chat_response
   → 规则为 other 且 Planner 给出非 other（且非 crisis / touch）时，按 Planner 的 user_act 补一次用户 Δ
   → 回写阿洛娜自身行动（followed_up / gave_space / teased / greeted）
 ```
@@ -190,9 +190,9 @@ Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/
                 │
                 ▼
      Planner prompt  (planner/prompts.py + client.py)
-                │  JSON draft
+                │  JSON draft（元素数组）
                 ▼
-     Renderer prompt (prompt.py + renderer_*_v24.txt)
+     Renderer prompt (prompt.py + renderer_*_v24.txt，逐句调用)
 ```
 
 
@@ -200,6 +200,27 @@ Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/
 ### Planner prompt
 
 结构固定为两条 message：`system` 由 `select_planner_system()` 按 `model.enabled` 选择，`user = climate +【当前时间】+【老师当前情况】+【老师近况】+ 记忆 + 知识 + 历史 +「老师本轮消息」+ 收尾句`。
+
+Planner 只输出一个 JSON 对象（V2.5 草案）：
+
+```json
+{
+  "draft": [
+    {"emotion": "smile"},
+    {"text": "老师，欢迎回来～"},
+    {"text": "这一路折腾这么久，总算是到家啦"},
+    {"emotion": "94c8ffa6977fd17e8b180b312cdddc28"},
+    {"text": "老师想要先休息休息，还是有什么事情要做呢？"}
+  ],
+  "followup_ok": false,
+  "user_act": "self_disclose",
+  "method": "message"
+}
+```
+
+- `draft` 是按语义分好句的元素数组：`{"text": ...}` 是一句台词（句尾 `。` `.` `，` `,` 已去除），`{"emotion": ...}` 是一次表情切换。空数组即本轮沉默。
+- `method=direct` 时 emotion 从 Spine 英文白名单选（`app/emotions.py`），第一个元素应是 emotion；`method=message` 时 emotion 填 QQ 表情包 `emoji_id`（对照 `data/knowledge/emoji/arona_emoji.json` 的 description），text 与 emotion 无数量与顺序要求，也可只发表情包。
+- 旧的 `arona_emotion` / `reply_ok` / `life_action` 字段已删除：是否开口由 draft 是否为空决定，`emotion_only` / `continue_activity` 由后端从 draft 推导。
 
 
 | 部件                                     | 位置                                                   |
@@ -214,7 +235,7 @@ Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/
 | user 模板 `build_planner_user_message()` | `[app/planner/prompts.py](app/planner/prompts.py)`   |
 
 
-`FIXED_MUST_NOT` 仍在 `prompts.py`，V2.4 **不再注入**。
+`FIXED_MUST_NOT` 仍在 `prompts.py`，V2.4 之后 **不再注入**。
 
 `build_planner_user_message()` 按顺序拼：可选 `climate_block` → `【当前时间】`（与记忆抽取同一格式，如 `2026年8月24日 星期一 10:14`）→ `【老师当前情况】`（全部当前状态句，无标签）→ `【老师近况】` → `【长期记忆】` → `【相关知识】` → `【近期对话】` → `【阿洛娜的记忆】` → `【老师本轮消息】` → 收尾。思考请求在 `【当前时间】` 后同样放全部状态句。`【近期对话】` 每条带本地年月日时分秒（如 `[2026年8月24日 10:14:05] 老师：…`），缺时间戳的旧消息仍按 `老师：` / `阿洛娜：` 原样输出。情景与情绪记忆按 key 冷却，默认 1 小时内不重复注入（`memory.inject_cooldown_sec`）；事实、目标、状态不冷却。抽取侧检索不受冷却影响。
 
@@ -247,15 +268,16 @@ Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/
 
 ### Renderer prompt
 
-结构也是两条 message，**不拼接 yaml 人设、不带历史**：`system = RENDERER_SYSTEM`，`user = 【意图草稿】 + draft + RENDERER_USER_TAIL`。
+结构也是两条 message，**不拼接 yaml 人设、不带历史**：`system = RENDERER_SYSTEM`，`user = 【意图草稿】 + 一句草稿 + RENDERER_USER_TAIL`。V2.5 起 Renderer **逐句改写**：`draft` 数组的每个 text 元素单独调用一次 Renderer，emotion 元素原样透传；单句生成失败时保留该句原稿。
 
 
 | 部件                               | 加载 / 组装                             | 源                                                |
 | -------------------------------- | ----------------------------------- | ------------------------------------------------ |
-| `RENDERER_SYSTEM`                | `[app/prompt.py](app/prompt.py)` 常量 | 代码内编码                                            |
-| `RENDERER_USER_TAIL`             | `[app/prompt.py](app/prompt.py)` 常量 | 代码内编码                                            |
+| `RENDERER_SYSTEM`                | `[app/prompt.py](app/prompt.py)` 常量 | 代码内编码（单句改写版）                                  |
+| `RENDERER_USER_TAIL`             | `[app/prompt.py](app/prompt.py)` 常量 | 代码内编码（单句改写版）                                  |
 | user 包装 `format_renderer_user()` | `[app/prompt.py](app/prompt.py)`    | `【意图草稿】` + tail                                  |
-| draft 内容                         | `IntentCard.to_renderer_draft()`    | `[app/planner/schema.py](app/planner/schema.py)` |
+| 单句草稿                            | `intent.items` 中的 text 元素            | `[app/planner/schema.py](app/planner/schema.py)` |
+| 逐句改写循环                         | `Orchestrator._render_draft_items()` | `[app/orchestrator.py](app/orchestrator.py)`   |
 
 
 后端不读取 `llm/aronaLM/finetune/prompts/`；该目录只给微调数据管线使用。
@@ -272,7 +294,7 @@ Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/
 | 记忆 / 知识 / 历史 / user_text | 运行时拼进 system / user                                                                            |
 
 
-`handle_initiate` 在 planner 失败时，系统 instruction 会直接当 `user_text` 送给本地模型。早/午/晚饭与睡觉照料若 Planner 判 `reply_ok=false`（老师已交代过该话题）则不回落、不发送，并把当天该项标为已处理。
+`handle_initiate` 在 planner 失败时，系统 instruction 会直接当 `user_text` 送给本地模型。早/午/晚饭与睡觉照料若 Planner 判沉默（draft 为空数组，老师已交代过该话题）则不回落、不发送，并把当天该项标为已处理。
 
 ### 不进这条链路
 
@@ -354,7 +376,7 @@ WebSocket 连接并发送 `connected` 后，若 `proactive.welcome.enabled` 为�
 | 节日问候    | 公历节假日 / 农历年表 / 老师生日                 | 当天第一次上线欢迎直接换成祝福，整天只说一次；凌晨/深夜先祝福再跟一句休息提醒；tick 仅在欢迎没说过时兜底；`depart` 时 tick 不说、欢迎仍可换；历史 `【节日】`；回写 `greeted`               |
 | 空闲轻搭话   | 老师安静 15 分钟；两次搭话间隔默认 30 分钟；每天最多 3 次  | 欢迎/照料之后只需再等 `after_sec`，不占用搭话冷却；深夜/凌晨不闲聊；上一轮是 `depart` 不闲聊；仅 `secure_play` / `steady` 可开口；历史 `【搭话】`；不检索记忆             |
 | goal 回访 | 老师安静 5 分钟后；不重要的 goal 每条冷却 6 小时、每天最多 1 次；content 日期为当天、未来 36 小时内、或过期未超过 36 小时则视为重要，绕过 6 小时与每日上限，改走 30 分钟短间隔；任意两次回访（含不同 key）至少间隔 30 分钟；老师应过后当天不再提同一条（记忆仍保留）；带钟点且照料覆盖不到的事项可在约定前 `due_soon_sec`（默认 1 小时）再轻轻提一次；睡觉/早午晚饭类到点交给照料 | 扫记忆 `category=goal`，重要优先，否则轻轻提起最久未回访的一条；不催、不盘问、不编造进展；老师说「先别提」等则 mute 上一条 7 天；休息时段 / `depart` 不回访；气候闸与空闲相同；历史 `【回访】`；直接注入该条记忆 |
-| 早饭照料    | 06:30–08:00，每天一次                    | 短提醒吃早饭，不催；`cling_risk` 更短；可检索作息记忆；欢迎（及任何已写入 `last_proactive_at` 的主动开口）之后再等 `idle.after_sec`；窗口内等待时不改发搭话或回访；Planner 见老师已交代过当前这餐则当天不再提醒（`reply_ok=false` 不回落本地）；Planner 不可用时仍会提醒 |
+| 早饭照料    | 06:30–08:00，每天一次                    | 短提醒吃早饭，不催；`cling_risk` 更短；可检索作息记忆；欢迎（及任何已写入 `last_proactive_at` 的主动开口）之后再等 `idle.after_sec`；窗口内等待时不改发搭话或回访；Planner 见老师已交代过当前这餐则当天不再提醒（draft 为空数组，不回落本地）；Planner 不可用时仍会提醒 |
 | 午饭照料    | 11:30–13:00，每天一次                    | 短提醒吃饭，不催；闸门与间隔同早饭照料 |
 | 晚饭照料    | 17:30–19:00，每天一次                    | 短提醒吃晚饭，不催；闸门与间隔同早饭照料 |
 | 睡觉照料    | 23:00–23:20，每天一次                    | 提醒休息；允许在休息时段触发；历史 `【提醒】`；与午饭相同，相对欢迎再等 `idle.after_sec`；节日欢迎里的休息补发仍同一轮发出、不等间隔；Planner 见老师已交代过今晚休息则当天不再提醒；Planner 不可用时仍会提醒 |
@@ -870,7 +892,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 ## 协议摘要
 
-连接后服务端发送 `{"type":"connected","session_id":"..."}`，随即再推一条当前在场：`{"type":"presence","emotion":"...","activity":"..."}`（无台词、无 TTS；`emotion` 为 `arona_emotion` 白名单英文值；`activity` 仅调试，客户端不要用它切 Track 0）。生命循环在内状态映射的表情变化时继续推 `presence`。听写中也会收到；正在生成台词时推迟，生成结束后补发。`emotion_only`（沉默只换脸）会覆盖推一条 `presence`，不经过空 `chat_response.emotion`。
+连接后服务端发送 `{"type":"connected","session_id":"..."}`，随即再推一条当前在场：`{"type":"presence","emotion":"...","activity":"..."}`（无台词、无 TTS；`emotion` 为 Spine 表情白名单英文值；`activity` 仅调试，客户端不要用它切 Track 0）。生命循环在内状态映射的表情变化时继续推 `presence`。听写中也会收到；正在生成台词时推迟，生成结束后补发。`emotion_only`（沉默只换脸）会覆盖推一条 `presence`，不经过空 `chat_response.emotion`。
 
 低频瞥屏：服务端 `{"type":"glance_request","request_id":"..."}`，客户端回 `{"type":"glance_frame","request_id":"...","image":{"mime":"image/jpeg","data":"..."}}`。看不清可以不带 `image`。这不是电脑操作动作环。
 
@@ -886,10 +908,36 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 {"type":"interact","action":"pat_head","duration_ms":2400}
 ```
 
-正常回复：`{"type":"chat_response","content":"...","emotion":"...","context_used":"...","latency":...}`。
+正常回复（V2.5）：`{"type":"chat_response","content":[{"text":"老师，欢迎回来～"},{"emotion":"smile"},{"text":"今天想做什么？"}],"emotion":"smile","context_used":"...","latency":...}`。
 
-`interact` 的回复同样是 `chat_response`，`context_used` 含 `interact+pat_head`；Planner 标 `reply_ok=false` 时 `content` 为空且带 `silence`，但 `emotion` 仍可用于换脸。对话进行中到达的 `interact` 会被丢弃；`interact` 生成中到达的 `chat` 会取消前者。
+`content` 是 draft 元素数组，按先后顺序表达这一次回复：
 
-连接后若欢迎开启，服务端会再推一条 `chat_response`（`context_used` 含 `welcome`，节日当天首次则为 `festival`；凌晨/深夜节日可能再跟一条 `sleep`）。空闲搭话 / 照料 / goal 回访同样推 `chat_response`（`context_used` 含 `idle` / `breakfast` / `lunch` / `dinner` / `sleep` / `goal`）。Planner 标 `followup_ok` 时，同一轮用户消息后可能再跟一条 `chat_response`（`context_used` 含 `continue`）。关系层决定沉默或 Planner 标 `reply_ok=false` 时仍发 `chat_response`，但 `content` 为空、`context_used` 为 `silence` / `refuse`，前端保持安静并解除等待。
+| 元素 | direct（面对面） | message（QQ，仅服务端使用，不下发客户端） |
+| --- | --- | --- |
+| `{"text": "..."}` | 一句台词：客户端按序显示并 TTS（仍按 40 字上限拆 TTS 分块） | 一条 QQ 私聊文本消息，间隔沿用按字数 0.1n–0.5n 秒 |
+| `{"emotion": "..."}` | Spine 表情英文值；在下一个 text 输出时切脸 | QQ 表情包 emoji_id；发表情包前随机等 1.0–2.5 秒 |
+
+- 客户端收到后先按第一个 emotion 元素切脸，再逐句 TTS；后续 emotion 在其下一个 text 播报时生效。
+- 只含 emotion、不含 text 的 draft：message 通道是合法回复，QQ 端真的发出一个表情包；direct 通道等价于 `emotion_only` 换脸（空 `chat_response` + `presence`）。
+- 顶层 `emotion` 字段保留：表示本轮首个表情；沉默 / interact 的空回复也靠它换脸。
+- `content` 为空数组 `[]` 即本轮沉默。`context_used` 为 `silence` / `refuse` 时前端保持安静并解除等待。
+- 沉默换脸（`emotion_only`）走 `presence` + 空 `chat_response`，不经过 `content`。
+
+`interact` 的回复同样是 `chat_response`，`context_used` 含 `interact+pat_head`；Planner 判沉默（draft 只含一个 emotion 或为空）时 `content` 为空数组且带 `silence`，但 `emotion` 仍可用于换脸。对话进行中到达的 `interact` 会被丢弃；`interact` 生成中到达的 `chat` 会取消前者。
+
+连接后若欢迎开启，服务端会再推一条 `chat_response`（`context_used` 含 `welcome`，节日当天首次则为 `festival`；凌晨/深夜节日可能再跟一条 `sleep`）。空闲搭话 / 照料 / goal 回访同样推 `chat_response`（`context_used` 含 `idle` / `breakfast` / `lunch` / `dinner` / `sleep` / `goal`）。Planner 标 `followup_ok` 时，同一轮用户消息后可能再跟一条 `chat_response`（`context_used` 含 `continue`）。关系层决定沉默或 Planner draft 为空时仍发 `chat_response`，但 `content` 为空数组、`context_used` 为 `silence` / `refuse`，前端保持安静并解除等待。
 
 若 `content` 被判定为 ASR 脏文本，仍返回 `chat_response`，但 `context_used` 为 `"asr_filter"`，且不会进入双模型链路。
+
+### QQ 落库与提示形态
+
+阿洛娜发出的消息按 `stored_content()`（`[app/draft.py](app/draft.py)`）写入对话记录：各分句与表情之间用 `\n` 分隔；direct 不记表情；message 在表情位置记 `（表情包：description）`（description 来自 `data/knowledge/emoji/arona_emoji.json`），例如：
+
+```text
+老师，欢迎回来～
+这一路折腾这么久，总算是到家啦
+（表情包：抱抱）
+老师想要先休息休息，还是有什么事情要做呢？
+```
+
+记忆抽取、`【近期对话】`、同轮补充等所有下游读的都是这份落库文本，不需要感知元素数组。

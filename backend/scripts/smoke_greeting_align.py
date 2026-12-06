@@ -90,12 +90,12 @@ async def amain() -> int:
             continue
 
         payload = {
-            "draft": card.to_renderer_draft(),
-            "arona_emotion": card.arona_emotion,
+            "draft": card.text,
+            "emotion": card.emotion,
             "followup_ok": card.followup_ok,
         }
         print("intent:", json.dumps(payload, ensure_ascii=False))
-        draft = card.to_renderer_draft()
+        draft = card.text
 
         for needle in case["must_contain"]:
             if needle not in draft:
@@ -107,8 +107,12 @@ async def amain() -> int:
                 failed += 1
 
         if model is not None:
-            messages = build_renderer_messages(config, draft=draft)
-            reply = await asyncio.to_thread(model.generate, messages, config)
+            reply = ""
+            for item in card.items:
+                if item.kind != "text":
+                    continue
+                messages = build_renderer_messages(config, draft=item.value)
+                reply += await asyncio.to_thread(model.generate, messages, config)
             print("reply:", reply)
             for needle in case["must_contain"]:
                 if needle not in reply:

@@ -18,6 +18,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import AppConfig  # noqa: E402
+from app.draft import DraftItem  # noqa: E402
 from app.image_input import redact_image_fields  # noqa: E402
 from app.logging_utils import (  # noqa: E402
     begin_trace,
@@ -29,6 +30,7 @@ from app.logging_utils import (  # noqa: E402
     update_trace,
 )
 from app.orchestrator import Orchestrator  # noqa: E402
+from app.napcat.link import SendOutcome  # noqa: E402
 from app.planner.schema import IntentCard  # noqa: E402
 from app.relationship.engine import RelationshipEngine, RelationshipSettings  # noqa: E402
 from app.relationship.policy import Decision  # noqa: E402
@@ -49,9 +51,11 @@ class _CaptureHandler(logging.Handler):
 
 
 def _orchestrator() -> Orchestrator:
+    model = MagicMock()
+    model.generate.return_value = "在的，老师。"
     orch = Orchestrator(
         AppConfig(),
-        model=MagicMock(),
+        model=model,
         conversations=MagicMock(),
         memory_store=MagicMock(),
         extractor=MagicMock(),
@@ -302,7 +306,9 @@ def test_qq_deliver_spoken_emits_interactive_log() -> None:
     orch = _orchestrator()
     link = MagicMock()
     link.connected = True
-    link.send_text = AsyncMock(return_value=True)
+    link.send_items = AsyncMock(
+        return_value=SendOutcome((), (), True, False)
+    )
     orch.napcat = link
 
     handler = _CaptureHandler()
@@ -315,7 +321,7 @@ def test_qq_deliver_spoken_emits_interactive_log() -> None:
     async def _run() -> tuple[bool, object]:
         _seed_qq_trace()
         ok = await orch._deliver_spoken(
-            text="在的，老师。",
+            items=[DraftItem("text", "在的，老师。")],
             emotion="smile",
             method="message",
             send=AsyncMock(),
@@ -336,7 +342,7 @@ def test_qq_deliver_spoken_emits_interactive_log() -> None:
 
     if not ok:
         _fail("deliver should succeed when napcat connected")
-    link.send_text.assert_awaited()
+    link.send_items.assert_awaited()
     blocks = [m for m in handler.messages if m.startswith("interactive information:")]
     if len(blocks) != 1:
         _fail(f"expected one interactive information block, got {len(blocks)}")
@@ -347,6 +353,8 @@ def test_qq_deliver_spoken_emits_interactive_log() -> None:
         _fail(f"QQ deliver log missing renderer_text:\n{block}")
     if '"type": "qq"' not in block:
         _fail(f"QQ deliver log missing request:\n{block}")
+    if '"text": "在的，老师。"' not in block:
+        _fail(f"QQ deliver log should carry the item wire form:\n{block}")
     if leftover is not None:
         _fail("trace should be reset after QQ interactive log")
     print("  ok")
@@ -380,7 +388,7 @@ def test_qq_skip_generation_emits_interactive_log() -> None:
             user_text="老师在吗",
             decision=decision,
             send=AsyncMock(),
-            reason="reply_ok_false",
+            reason="empty_draft",
             latency=0.5,
             emotion="normal",
             inbound_method="message",
@@ -516,9 +524,11 @@ def test_qq_undelivered_skips_relationship_commit() -> None:
             cfg = AppConfig()
             cfg.proactive.relationship.enabled = True
             cfg.knowledge.enabled = False
+            model = MagicMock()
+            model.generate.return_value = "在的，老师。"
             orch = Orchestrator(
                 cfg,
-                model=MagicMock(),
+                model=model,
                 conversations=MagicMock(),
                 memory_store=MagicMock(),
                 extractor=MagicMock(),
@@ -536,10 +546,8 @@ def test_qq_undelivered_skips_relationship_commit() -> None:
             orch.planner.enabled = True
             orch.planner.plan = AsyncMock(
                 return_value=IntentCard(
-                    draft="在的，老师。",
-                    arona_emotion="smile",
+                    items=[DraftItem("text", "在的，老师。")],
                     followup_ok=False,
-                    reply_ok=True,
                     user_act="other",
                     method="message",
                 )

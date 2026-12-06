@@ -1938,7 +1938,7 @@ def test_thought_speech_boundaries() -> None:
             enabled = True
 
             async def plan(self, **kwargs):
-                return IntentCard(draft="老师，我在的。", reply_ok=False)
+                return IntentCard(items=[])
 
         def _generate(*_args, **_kwargs):
             _fail("a refused thought must not load the renderer")
@@ -1953,10 +1953,14 @@ def test_thought_speech_boundaries() -> None:
         orch.conversations = SimpleNamespace(
             get_history=lambda _sid: [],
             get_planner_history=lambda _sid: [],
+            planner_history_hours=6.0,
         )
         orch.planner = _Planner()
         orch.relationship = None
         orch.life_journal = None
+        orch.memory_v2 = None
+        orch.state_store = None
+        orch.summary_store = None
         orch.stats = {"dual_route_count": 0, "local_route_count": 0, "planner_hits": 0}
         orch.last_initiate_text = ""
         result = await orch.handle_initiate(
@@ -1967,7 +1971,7 @@ def test_thought_speech_boundaries() -> None:
             send=lambda _payload: None,
         )
         if result != "declined":
-            _fail(f"a nonempty refused draft should decline, got {result}")
+            _fail(f"an empty refused draft should decline, got {result}")
 
     asyncio.run(_refuse_nonempty_draft())
     print("  ok")
@@ -2016,12 +2020,12 @@ def test_live_thought_speech() -> None:
         if raw.startswith("planner raw json="):
             raw = raw[len("planner raw json=") :]
         draft = ""
-        reply_ok = False
+        speaks = False
         emotion = ""
         if card is not None:
-            draft = card.to_renderer_draft()
-            reply_ok = bool(card.reply_ok)
-            emotion = card.arona_emotion
+            draft = card.text
+            speaks = bool(card.speaks)
+            emotion = card.emotion
         # Renderer stays off: context_used is the initiate tags before any GGUF step.
         context_used = "thought+planner" if client.enabled else "thought"
         return {
@@ -2029,7 +2033,7 @@ def test_live_thought_speech() -> None:
             "motive": motive,
             "raw": raw,
             "draft": draft,
-            "reply_ok": reply_ok,
+            "speaks": speaks,
             "emotion": emotion,
             "context_used": context_used,
             "renderer": "off",
@@ -2040,7 +2044,7 @@ def test_live_thought_speech() -> None:
     log_path.write_text(json.dumps(row, ensure_ascii=False, indent=2), encoding="utf-8")
     if not row["raw"]:
         _fail(f"thought speech did not keep the raw return; see {log_path}")
-    if not row["reply_ok"] or not row["draft"]:
+    if not row["speaks"] or not row["draft"]:
         _fail(f"thought speech did not produce a line; see {log_path}")
     if row["draft"].lstrip().startswith("{") or "我正在想" in row["draft"]:
         _fail(f"the line should be speech, got {row['draft']}")

@@ -192,10 +192,10 @@ class PlannerClient:
                 )
                 return None
             logger.info(
-                "planner ok model=%s emotion=%s reply_ok=%s user_act=%s followup_ok=%s",
+                "planner ok model=%s speaks=%s emotion=%s user_act=%s followup_ok=%s",
                 model,
-                card.arona_emotion,
-                card.reply_ok,
+                card.speaks,
+                card.emotion,
                 card.user_act,
                 card.followup_ok,
             )

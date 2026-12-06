@@ -682,7 +682,17 @@ void WebSocketController::handleMessage(const QJsonObject& message)
 
 void WebSocketController::handleChatResponse(const QJsonObject& message)
 {
-    QString content = message["content"].toString();
+    // draft 元素数组：[{"text": "..."} | {"emotion": "..."}]。
+    // 兼容旧后端的字符串 content：包成一个 text 元素。
+    QJsonArray content = message["content"].toArray();
+    if (content.isEmpty()) {
+        const QString legacy = message["content"].toString();
+        if (!legacy.trimmed().isEmpty()) {
+            QJsonObject item;
+            item.insert(QStringLiteral("text"), legacy);
+            content.append(item);
+        }
+    }
     QString contextUsed = message["context_used"].toString("none");
     double latency = message["latency"].toDouble(0.0);
     QString emotion = message["emotion"].toString("normal");
@@ -690,8 +700,9 @@ void WebSocketController::handleChatResponse(const QJsonObject& message)
         emotion = QStringLiteral("normal");
     }
 
-    FINE_DEBUG_OUTPUT("[WebSocketController]Received chat response: " + content.left(50)
-        + "... emotion=" + emotion);
+    FINE_DEBUG_OUTPUT(QString("[WebSocketController]Received chat response: %1 item(s) emotion=%2")
+        .arg(content.size())
+        .arg(emotion));
 
     emit chatResponseReceived(content, contextUsed, latency, emotion);
 

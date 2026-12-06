@@ -182,14 +182,30 @@ void MainController::startSession()
 
 void MainController::executeOutput(const QString& text)
 {
-    ttsRequestParams.emotion = m_currentEmotion;
-    const AronaTtsRef::TtsRef ref = m_ttsRefMap.resolve(m_currentEmotion);
-    ttsRequestParams.refAudioPath = ref.refAudioPath;
-    ttsRequestParams.promptText = ref.promptText;
-    const QStringList parts = SpokenTextSplitter::split(text);
-    for (const QString& part : parts) {
-        ttsRequestParams.text = part;
-        m_ttsManager->requestTTSPost(ttsRequestParams);
+    SpeechItem item;
+    item.isText = true;
+    item.value = text;
+    executeOutputItems(QVector<SpeechItem>{item});
+}
+
+void MainController::executeOutputItems(const QVector<SpeechItem>& items)
+{
+    // 一次性按顺序入队：text 元素按当前表情拆句请求 TTS（队列保序、顺序播放），
+    // emotion 元素更新表情与参考音色，对其后的 text 生效。
+    for (const SpeechItem& item : items) {
+        if (!item.isText) {
+            m_currentEmotion = AronaEmotion::resolveOrNormal(item.value);
+            continue;
+        }
+        ttsRequestParams.emotion = m_currentEmotion;
+        const AronaTtsRef::TtsRef ref = m_ttsRefMap.resolve(m_currentEmotion);
+        ttsRequestParams.refAudioPath = ref.refAudioPath;
+        ttsRequestParams.promptText = ref.promptText;
+        const QStringList parts = SpokenTextSplitter::split(item.value);
+        for (const QString& part : parts) {
+            ttsRequestParams.text = part;
+            m_ttsManager->requestTTSPost(ttsRequestParams);
+        }
     }
 }
 
@@ -779,12 +795,40 @@ void MainController::onWebSocketConnected(const QString& sessionId)
     }
 }
 
-void MainController::onWebSocketChatResponse(const QString& content, const QString& contextUsed, double latency, const QString& emotion)
+void MainController::onWebSocketChatResponse(const QJsonArray& content, const QString& contextUsed, double latency, const QString& emotion)
 {
+    QVector<SpeechItem> items;
+    QString joined;
+    for (const QJsonValue& element : content) {
+        const QJsonObject obj = element.toObject();
+        if (obj.contains(QStringLiteral("text"))) {
+            const QString text = obj.value(QStringLiteral("text")).toString().trimmed();
+            if (text.isEmpty()) {
+                continue;
+            }
+            SpeechItem item;
+            item.isText = true;
+            item.value = text;
+            items.append(item);
+            if (!joined.isEmpty()) {
+                joined += QStringLiteral("\n");
+            }
+            joined += text;
+        }
+        else if (obj.contains(QStringLiteral("emotion"))) {
+            SpeechItem item;
+            item.isText = false;
+            item.value = obj.value(QStringLiteral("emotion")).toString().trimmed();
+            if (!item.value.isEmpty()) {
+                items.append(item);
+            }
+        }
+    }
+
     FINE_DEBUG_OUTPUT(QString("[Latency] Backend RTT: %1 ms (server_reported: %2s)")
         .arg(m_backendTimer.elapsed())
         .arg(latency, 0, 'f', 2));
-    FINE_DEBUG_OUTPUT("[WebSocket] Received AI response: " + content.left(50) + "...");
+    FINE_DEBUG_OUTPUT("[WebSocket] Received AI response: " + joined.left(50) + "...");
     FINE_DEBUG_OUTPUT(QString("[WebSocket] Context: %1, Latency: %2s, Emotion: %3")
         .arg(contextUsed)
         .arg(latency)
@@ -797,19 +841,38 @@ void MainController::onWebSocketChatResponse(const QString& content, const QStri
     m_waitingForAIResponse = false;
     m_measuringUserTurn = false;
 
-    if (content.trimmed().isEmpty()) {
+    if (joined.isEmpty()) {
         FINE_DEBUG_OUTPUT(QString("[WebSocket] Silent skip (no speech), context=%1")
             .arg(contextUsed));
         if (contextUsed.contains(QStringLiteral("interact"))) {
             applySilentEmotion(emotion);
         }
+        else if (!items.isEmpty()) {
+            // 只带表情、不带台词的载荷：只换脸，不出声
+            applySilentEmotion(items.first().value);
+        }
         return;
     }
 
-    m_currentEmotion = emotion.isEmpty() ? QStringLiteral("normal") : emotion;
+    // 先按第一个 emotion 元素切表情，再逐句进入 TTS；后续 emotion 在其下一个 text 输出时生效
+    bool faceSet = false;
+    for (const SpeechItem& item : items) {
+        if (item.isText) {
+            continue;
+        }
+        m_currentEmotion = AronaEmotion::resolveOrNormal(item.value);
+        m_mainWidget->setAnimation(AronaEmotion::toAnimationName(m_currentEmotion), 1, true);
+        faceSet = true;
+        break;
+    }
+    if (!faceSet) {
+        m_currentEmotion = emotion.isEmpty()
+            ? QStringLiteral("normal")
+            : AronaEmotion::resolveOrNormal(emotion);
+    }
 
     // 通过TTS播放AI回复
-    executeOutput(content);
+    executeOutputItems(items);
 }
 
 void MainController::onPatEnded(int durationMs)

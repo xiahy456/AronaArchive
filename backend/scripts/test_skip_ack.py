@@ -16,6 +16,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import AppConfig, ModelConfig  # noqa: E402
 from app.orchestrator import Orchestrator  # noqa: E402
+from app.draft import DraftItem  # noqa: E402
 from app.planner import DEFAULT_EMOTION, IntentCard  # noqa: E402
 from app.relationship.policy import Decision  # noqa: E402
 
@@ -80,14 +81,14 @@ async def _collect_skip(
 
 
 def test_reply_ok_false_sends_empty_silence() -> None:
-    print("== reply_ok_false sends empty chat_response context_used=silence ==")
+    print("== empty draft sends empty chat_response context_used=silence ==")
     orch = _orchestrator()
     sent = asyncio.run(
         _collect_skip(
             orch,
             user_text="嗯",
             decision=_decision(action="speak"),
-            reason="reply_ok_false",
+            reason="empty_draft",
             latency=1.138,
             emotion=DEFAULT_EMOTION,
         )
@@ -97,7 +98,7 @@ def test_reply_ok_false_sends_empty_silence() -> None:
     payload = sent[0]
     if payload.get("type") != "chat_response":
         _fail(f"expected chat_response, got {payload!r}")
-    if payload.get("content") != "":
+    if payload.get("content") != []:
         _fail(f"content should be empty, got {payload.get('content')!r}")
     if payload.get("context_used") != "silence":
         _fail(f"context_used should be silence, got {payload.get('context_used')!r}")
@@ -130,7 +131,7 @@ def test_refuse_sends_empty_refuse() -> None:
     if len(sent) != 1:
         _fail(f"expected one payload, got {sent!r}")
     payload = sent[0]
-    if payload.get("content") != "":
+    if payload.get("content") != []:
         _fail(f"content should be empty, got {payload.get('content')!r}")
     if payload.get("context_used") != "refuse":
         _fail(f"context_used should be refuse, got {payload.get('context_used')!r}")
@@ -181,7 +182,7 @@ def test_relationship_silence_emits_continue_activity() -> None:
             on_life_action=lambda action, emotion: actions.append((action, emotion)),
         )
     )
-    if len(sent) != 1 or sent[0].get("content") != "":
+    if len(sent) != 1 or sent[0].get("content") != []:
         _fail(f"expected empty chat_response, got {sent!r}")
     if sent[0].get("context_used") != "silence":
         _fail(sent[0].get("context_used"))
@@ -192,16 +193,14 @@ def test_relationship_silence_emits_continue_activity() -> None:
 
 
 def test_reply_ok_false_emits_life_action() -> None:
-    print("== reply_ok=false empty ack and emotion_only ==")
+    print("== emotion-only draft: empty ack and emotion_only ==")
     orch = _orchestrator()
     orch.conversations.get_history.return_value = []
     orch.conversations.get_planner_history.return_value = []
     orch.conversations.planner_history_hours = 6.0
     card = IntentCard(
-        draft="",
-        arona_emotion="smile",
+        items=[DraftItem("emotion", "smile")],
         followup_ok=False,
-        reply_ok=False,
         user_act="short_ack",
     )
     planner = MagicMock()
@@ -223,7 +222,7 @@ def test_reply_ok_false_emits_life_action() -> None:
             on_life_action=lambda action, emotion: actions.append((action, emotion)),
         )
     )
-    if len(sent) != 1 or sent[0].get("content") != "":
+    if len(sent) != 1 or sent[0].get("content") != []:
         _fail(f"expected empty chat_response, got {sent!r}")
     if sent[0].get("context_used") != "silence":
         _fail(sent[0].get("context_used"))
@@ -232,11 +231,34 @@ def test_reply_ok_false_emits_life_action() -> None:
     print("  ok")
 
 
+def test_emotion_only_reason_maps_to_silence() -> None:
+    print("== skip reason emotion_only maps to silence (direct face-only draft) ==")
+    orch = _orchestrator()
+    sent = asyncio.run(
+        _collect_skip(
+            orch,
+            user_text="嗯",
+            decision=_decision(action="speak"),
+            reason="emotion_only",
+            latency=0.02,
+            emotion="shy",
+        )
+    )
+    if len(sent) != 1 or sent[0].get("content") != []:
+        _fail(f"expected one empty ack, got {sent!r}")
+    if sent[0].get("context_used") != "silence":
+        _fail(f"context_used should stay silence, got {sent[0].get('context_used')!r}")
+    if orch.stats.get("silence_count") != 1:
+        _fail(f"silence_count should increment, got {orch.stats.get('silence_count')!r}")
+    print("  ok")
+
+
 def main() -> None:
     test_reply_ok_false_sends_empty_silence()
     test_refuse_sends_empty_refuse()
     test_relationship_silence_emits_continue_activity()
     test_reply_ok_false_emits_life_action()
+    test_emotion_only_reason_maps_to_silence()
     print("ALL PASS")
 
 

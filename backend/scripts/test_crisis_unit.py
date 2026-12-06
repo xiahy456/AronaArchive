@@ -21,6 +21,7 @@ from app.life.state import InnerState  # noqa: E402
 from app.memory.extractor import MemoryExtractor  # noqa: E402
 from app.orchestrator import Orchestrator  # noqa: E402
 from app.planner.schema import IntentCard  # noqa: E402
+from app.draft import DraftItem, split_qq_clauses  # noqa: E402
 from app.relationship.classify import classify_user_act  # noqa: E402
 from app.relationship.events import USER_DELTAS  # noqa: E402
 from app.relationship.policy import Decision, decide, map_arona_act  # noqa: E402
@@ -113,10 +114,11 @@ def test_extract_skips_crisis() -> None:
 
 def _crisis_card() -> IntentCard:
     return IntentCard(
-        draft="老师，阿洛娜在这里。",
-        arona_emotion="worried",
+        items=[
+            DraftItem("emotion", "worried"),
+            DraftItem("text", "老师，阿洛娜在这里。"),
+        ],
         followup_ok=False,
-        reply_ok=True,
         user_act=CRISIS_USER_ACT,
     )
 
@@ -187,7 +189,10 @@ def test_rule_hit_uses_crisis_planner_not_renderer() -> None:
     if len(sent) != 1:
         _fail(f"expected one payload, got {sent!r}")
     payload = sent[0]
-    if payload.get("content") != "老师，阿洛娜在这里。":
+    if payload.get("content") != [
+        {"emotion": "worried"},
+        {"text": "老师，阿洛娜在这里"},
+    ]:
         _fail(f"unexpected content {payload.get('content')!r}")
     if payload.get("context_used") != "crisis_planner":
         _fail(f"context_used={payload.get('context_used')!r}")
@@ -214,8 +219,15 @@ def test_rule_hit_fallback_when_planner_misses() -> None:
     orch = _orch(planner=planner)
     sent = asyncio.run(_chat(orch, "我想自杀"))
     payload = sent[0]
-    if payload.get("content") != CRISIS_FALLBACK_REPLY:
-        _fail(f"expected fallback, got {payload.get('content')!r}")
+    fallback_texts = [
+        element["text"]
+        for element in payload.get("content") or []
+        if isinstance(element, dict) and "text" in element
+    ]
+    if not fallback_texts or "\n".join(fallback_texts) != "\n".join(
+        split_qq_clauses(CRISIS_FALLBACK_REPLY)
+    ):
+        _fail(f"expected fallback clauses, got {fallback_texts!r}")
     if payload.get("context_used") != "crisis_fallback":
         _fail(f"context_used={payload.get('context_used')!r}")
     orch.model.generate.assert_not_called()
@@ -225,10 +237,8 @@ def test_rule_hit_fallback_when_planner_misses() -> None:
 def test_daily_planner_crisis_replans() -> None:
     print("== daily planner crisis discards draft and replans ==")
     daily = IntentCard(
-        draft="日常草稿不该发出",
-        arona_emotion="smile",
+        items=[DraftItem("text", "日常草稿不该发出")],
         followup_ok=True,
-        reply_ok=True,
         user_act=CRISIS_USER_ACT,
     )
 
@@ -243,9 +253,12 @@ def test_daily_planner_crisis_replans() -> None:
     orch = _orch(planner=planner)
     sent = asyncio.run(_chat(orch, "今天心情一般"))
     payload = sent[0]
-    if payload.get("content") == "日常草稿不该发出":
+    if payload.get("content") == [{"text": "日常草稿不该发出"}]:
         _fail("daily crisis draft must be discarded")
-    if payload.get("content") != "老师，阿洛娜在这里。":
+    if payload.get("content") != [
+        {"emotion": "worried"},
+        {"text": "老师，阿洛娜在这里"},
+    ]:
         _fail(f"expected crisis draft, got {payload.get('content')!r}")
     if planner.plan.await_count != 2:
         _fail(f"expected two planner calls, got {planner.plan.await_count}")

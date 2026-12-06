@@ -106,7 +106,7 @@ async def run_case(
             )
             planner_ok = intent is not None
             if intent is not None:
-                emotion = intent.arona_emotion
+                emotion = intent.emotion
 
         if do_generate and model is not None:
             local_messages = build_messages(
@@ -119,13 +119,20 @@ async def run_case(
             local_reply = await asyncio.to_thread(model.generate, local_messages, config)
 
             if intent is not None:
-                render_messages = build_renderer_messages(
-                    config,
-                    draft=intent.to_renderer_draft(),
-                )
-                dual_reply = await asyncio.to_thread(
-                    model.generate, render_messages, config
-                )
+                dual_parts: list[str] = []
+                for item in intent.items:
+                    if item.kind != "text":
+                        continue
+                    render_messages = build_renderer_messages(
+                        config,
+                        draft=item.value,
+                    )
+                    dual_parts.append(
+                        await asyncio.to_thread(
+                            model.generate, render_messages, config
+                        )
+                    )
+                dual_reply = "\n".join(dual_parts)
             else:
                 dual_reply = local_reply
     except Exception as exc:  # noqa: BLE001
@@ -138,7 +145,7 @@ async def run_case(
         emotion_ok=normalize_emotion(emotion) in EMOTION_WHITELIST,
         planner_ok=planner_ok,
         intent=(
-            {"draft": intent.to_renderer_draft(), "arona_emotion": emotion}
+            {"draft": intent.text, "emotion": emotion}
             if intent
             else None
         ),

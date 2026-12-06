@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""QQ turns: buffer, draft after a short quiet, send clauses after a longer quiet."""
+"""QQ turns: buffer, draft after a short quiet, send draft items after a longer quiet."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from datetime import datetime
 from typing import Any
 
 from ..channel import METHOD_MESSAGE, QQ_SESSION_ID
-from ..emoji_catalog import lookup_emoji
+from ..draft import stored_content
 from ..image_input import image_payload_from_napcat_file
 from ..logging_utils import begin_trace, format_interactive_log, reset_trace
 from ..orchestrator import ChatPlan
@@ -277,7 +277,7 @@ class QqPipeline:
         self._touch_scheduler(turn_text, activity_only=False)
         context = TurnContext(
             inputs=tuple(texts),
-            sent="\n".join(clause for clause in sent if clause.strip()),
+            sent=stored_content(sent, method=METHOD_MESSAGE),
             carry=carry,
         )
         request_json = json.dumps(
@@ -316,19 +316,19 @@ class QqPipeline:
         async with self._lock:
             same_inputs = len(self._turn.inputs) == covered and self._revision == revision
             if not same_inputs:
-                if plan.action in {"speak", "crisis"} and (plan.text or "").strip():
-                    self._turn.carry = plan.text.strip()
+                if plan.action in {"speak", "crisis"} and plan.items:
+                    self._turn.carry = list(plan.items)
                 self._turn.draft = None
                 self._turn.draft_covers = 0
                 logger.info("qq draft discarded reason=input_changed generation=%s", revision)
                 return
             self._turn.draft = plan
             self._turn.draft_covers = covered
-            self._turn.carry = ""
+            self._turn.carry = []
             logger.info(
-                "qq draft ready action=%s chars=%d covers=%d",
+                "qq draft ready action=%s items=%d covers=%d",
                 plan.action,
-                len(plan.text or ""),
+                len(plan.items),
                 covered,
             )
 
@@ -338,8 +338,8 @@ class QqPipeline:
             revision = self._revision
         if plan is None or plan.action not in {"speak", "crisis"}:
             return
-        text = (plan.text or "").strip()
-        if not text:
+        items = list(plan.items)
+        if not items:
             await self._finish()
             return
         self._interrupt.clear()
@@ -351,8 +351,7 @@ class QqPipeline:
             logger.info("qq deliver skipped reason=napcat_down")
             await self._finish()
             return
-        emoji = lookup_emoji(plan.emotion)
-        outcome = await link.send_text(text, emoji=emoji, interrupt=self._interrupt)
+        outcome = await link.send_items(items, interrupt=self._interrupt)
         finish = False
         async with self._lock:
             self._turn.sent.extend(outcome.sent)
@@ -361,7 +360,7 @@ class QqPipeline:
             # A hard send failure commits whatever already went out, so a dead
             # socket cannot spin generate/deliver forever.
             if outcome.interrupted or changed:
-                self._turn.carry = outcome.remainder
+                self._turn.carry = list(outcome.remainder)
                 self._turn.draft = None
                 self._turn.draft_covers = 0
                 logger.info(
@@ -381,7 +380,7 @@ class QqPipeline:
         async with self._lock:
             plan = self._turn.draft
             pieces = list(self._turn.inputs)
-            spoken = "\n".join(clause for clause in self._turn.sent if clause.strip())
+            sent_items = list(self._turn.sent)
             noted = self._noted
             self._turn = QqTurn()
             self._noted = False
@@ -393,6 +392,7 @@ class QqPipeline:
             return
         if plan.action == "crisis":
             self._drop_journal()
+        spoken = stored_content(sent_items, method=METHOD_MESSAGE)
         delivered = bool(spoken.strip()) and plan.action in {"speak", "crisis"}
         qq_parts = self._qq_parts(pieces)
         self._log_round(plan, spoken if delivered else "")
@@ -441,20 +441,19 @@ class QqPipeline:
         reset_trace()
 
     def _carry_for_prompt_locked(self) -> str:
-        carry = (self._turn.carry or "").strip()
-        if carry:
-            return carry
+        if self._turn.carry:
+            return stored_content(self._turn.carry, method=METHOD_MESSAGE)
         plan = self._turn.draft
         if plan is None or self._turn.draft_covers == len(self._turn.inputs):
             return ""
-        if plan.action in {"speak", "crisis"} and (plan.text or "").strip():
-            return plan.text.strip()
+        if plan.action in {"speak", "crisis"} and plan.items:
+            return stored_content(plan.items, method=METHOD_MESSAGE)
         return ""
 
     def _keep_draft_as_carry_locked(self) -> None:
         plan = self._turn.draft
-        if plan is not None and plan.action in {"speak", "crisis"} and (plan.text or "").strip():
-            self._turn.carry = plan.text.strip()
+        if plan is not None and plan.action in {"speak", "crisis"} and plan.items:
+            self._turn.carry = list(plan.items)
         self._turn.draft = None
         self._turn.draft_covers = 0
 

@@ -18,7 +18,13 @@
 """QQ private chat through a Napcat reverse WebSocket."""
 
 from .endpoint import napcat_endpoint
-from .link import EMOJI_GAP_SEC, NapcatLink, SendOutcome, clause_gap_sec
+from .link import (
+    EMOJI_GAP_RANGE_SEC,
+    NapcatLink,
+    SendOutcome,
+    clause_gap_sec,
+    sticker_gap_sec,
+)
 from .pipeline import QqPipeline
 from .protocol import (
     build_send_private,
@@ -29,7 +35,7 @@ from .protocol import (
 from .split import split_qq_clauses
 
 __all__ = [
-    "EMOJI_GAP_SEC",
+    "EMOJI_GAP_RANGE_SEC",
     "NapcatLink",
     "QqPipeline",
     "SendOutcome",
@@ -40,4 +46,5 @@ __all__ = [
     "private_inbound_from_event",
     "private_text_from_event",
     "split_qq_clauses",
+    "sticker_gap_sec",
 ]

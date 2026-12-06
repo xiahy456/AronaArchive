@@ -28,7 +28,7 @@ _PREV_CLIP = 80
 _HISTORY_MARKERS = frozenset(
     {"【上线】", "【补充】", "【搭话】", "【提醒】", "【回访】", "【节日】"}
 )
-_SENTENCE_SPLIT = re.compile(r"(?<=[。！？!?~～])\s*")
+_SENTENCE_SPLIT = re.compile(r"(?<=[。！？!?~～])\s*|\n+")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.S)
 
 

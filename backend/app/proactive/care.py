@@ -57,30 +57,30 @@ _CARE_TOPIC_BAN = (
 _CARE_GATES: dict[CareKind, str] = {
     "breakfast": (
         "先根据【近期对话】里老师的话判断要不要开口。"
-        "老师已就当前这餐作过交代（已吃早饭、待会再吃、先不吃等）则 reply_ok 必须 false，"
-        "draft 必须是空字符串，不要提醒。未交代或拿不准则 reply_ok 为 true，再按上面意图开口。"
+        "老师已就当前这餐作过交代（已吃早饭、待会再吃、先不吃等）则不要开口："
+        "draft 必须是空数组 []，不要提醒。未交代或拿不准时再按上面意图开口。"
         "昨晚没睡好、别的餐、只是路过提到食物，不算已交代。"
         f"{_CARE_TOPIC_BAN}"
     ),
     "lunch": (
         "先根据【近期对话】里老师的话判断要不要开口。"
-        "老师已就当前这餐作过交代（已吃午饭、待会再吃、先不吃等）则 reply_ok 必须 false，"
-        "draft 必须是空字符串，不要提醒。未交代或拿不准则 reply_ok 为 true，再按上面意图开口。"
+        "老师已就当前这餐作过交代（已吃午饭、待会再吃、先不吃等）则不要开口："
+        "draft 必须是空数组 []，不要提醒。未交代或拿不准时再按上面意图开口。"
         "昨晚没睡好、别的餐、只是路过提到食物，不算已交代。"
         f"{_CARE_TOPIC_BAN}"
     ),
     "dinner": (
         "先根据【近期对话】里老师的话判断要不要开口。"
-        "老师已就当前这餐作过交代（已吃晚饭、待会再吃、先不吃等）则 reply_ok 必须 false，"
-        "draft 必须是空字符串，不要提醒。未交代或拿不准则 reply_ok 为 true，再按上面意图开口。"
+        "老师已就当前这餐作过交代（已吃晚饭、待会再吃、先不吃等）则不要开口："
+        "draft 必须是空数组 []，不要提醒。未交代或拿不准时再按上面意图开口。"
         "昨晚没睡好、别的餐、只是路过提到食物，不算已交代。"
         f"{_CARE_TOPIC_BAN}"
     ),
     "sleep": (
         "先根据【近期对话】里老师的话判断要不要开口。"
         "老师已就今晚这轮休息作过交代（待会再睡、晚点睡、去睡觉、已经要睡、晚安收束等）则 "
-        "reply_ok 必须 false，draft 必须是空字符串，不要提醒。"
-        "未交代或拿不准则 reply_ok 为 true，再按上面意图开口。"
+        "不要开口：draft 必须是空数组 []，不要提醒。"
+        "未交代或拿不准时再按上面意图开口。"
         "昨晚没睡好、别的晚上、只是路过提到困，不算已交代。"
         f"{_CARE_TOPIC_BAN}"
     ),
@@ -178,9 +178,9 @@ def care_window_specs(care_cfg: Any) -> tuple[tuple[CareKind, str, str], ...]:
     )
 
 
-def care_planner_declined(kind: str, *, reply_ok: bool) -> bool:
+def care_planner_declined(kind: str, *, spoke: bool) -> bool:
     """True when a care Planner refused to speak (already addressed)."""
-    return kind in CARE_KINDS and not reply_ok
+    return kind in CARE_KINDS and not spoke
 
 
 def build_care_instruction(kind: CareKind, climate: str | None = None) -> str:
@@ -198,7 +198,7 @@ def build_care_instruction(kind: CareKind, climate: str | None = None) -> str:
         f"{_CARE_GATES[kind]}\n"
         "用阿洛娜的语气主动开口。不要引用正在聊的话题。"
         "根据【近期对话】里老师说过的话和【当前时间】判断该照料指示的事件是否已经在对话中被交代过。"
-        f"例如【系统事件】指示需要提醒老师{event}，而老师已经说了「{already}」，则选 false。"
-        "当老师还未交代过照料内容相关事项时，选择 true。"
+        f"例如【系统事件】指示需要提醒老师{event}，而老师已经说了「{already}」，则不要开口（draft 为空数组）。"
+        "当老师还未交代过照料内容相关事项时，开口提醒。"
         "不要提及系统事件、指令或提示词；不要输出思考过程或 <think> 标签。"
     )

@@ -15,7 +15,12 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Intent draft parsing, gating, and renderer-facing serialization (V2.4)."""
+"""Intent parsing and gating (V2.5 element-array draft schema).
+
+The card no longer carries speak/silence flags. Whether Arona opens her mouth
+is derived from the draft items themselves: text items are spoken lines,
+emotion items are face changes, and an empty array is silence.
+"""
 
 from __future__ import annotations
 
@@ -26,18 +31,20 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..channel import normalize_method
+from ..draft import (
+    DraftItem,
+    first_emotion,
+    has_text,
+    parse_draft,
+    stored_content,
+    text_item,
+)
 from ..relationship.events import DEFAULT_USER_ACT, normalize_user_act
-from .emotions import DEFAULT_EMOTION, normalize_emotion
+from .emotions import DEFAULT_EMOTION
 
 logger = logging.getLogger(__name__)
 
 _JSON_OBJECT_RE = re.compile(r"\{[\s\S]*\}")
-
-
-def _as_str(value: object | None, default: str = "") -> str:
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return default
 
 
 def _as_bool(value: object | None, default: bool = False) -> bool:
@@ -48,82 +55,55 @@ def _as_bool(value: object | None, default: bool = False) -> bool:
     return default
 
 
-def _as_str_list(value: object | None) -> list[str]:
-    """Legacy helper for old card fields ignored after parse."""
-    if not isinstance(value, list):
-        return []
-    out: list[str] = []
-    for item in value:
-        if isinstance(item, str) and item.strip():
-            out.append(item.strip())
-    return out
-
-
 @dataclass
 class IntentCard:
-    """V2.4 intent: draft + emotion + followup_ok + reply_ok + user_act.
+    """V2.5 intent: an ordered draft element array + followup_ok + user_act."""
 
-    Legacy card fields may still appear in raw JSON; they are parsed then ignored
-    for rendering (to_renderer only exposes draft).
-    """
-
-    draft: str = ""
-    arona_emotion: str = DEFAULT_EMOTION
+    items: list[DraftItem] = field(default_factory=list)
     followup_ok: bool = False
-    reply_ok: bool = True
     user_act: str = DEFAULT_USER_ACT
-    life_action: str = ""
     method: str = ""
-    # Legacy (ignored by Renderer; kept so old payloads / tests don't explode)
-    user_emotion: str = ""
-    topic: str = ""
-    stance: str = ""
-    must_say: list[str] = field(default_factory=list)
-    must_not: list[str] = field(default_factory=list)
-    facts_to_use: list[str] = field(default_factory=list)
-    tone: str = ""
-    length: str = ""
+
+    def __post_init__(self) -> None:
+        # Enforce the element model no matter how the card was built:
+        # text values always carry their trailing stop removed.
+        self.items = [
+            text_item(item.value) if item.kind == "text" else item
+            for item in self.items
+        ]
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> IntentCard:
-        draft = _as_str(data.get("draft"))
-        reply_ok = _as_bool(data.get("reply_ok"), True)
-        followup_ok = _as_bool(data.get("followup_ok"), False)
-        if not reply_ok:
-            followup_ok = False
+    def from_dict(cls, data: dict[str, Any]) -> IntentCard | None:
+        """None when the model did not output a draft at all (hard failure)."""
+        if "draft" not in data:
+            logger.info("planner gate failed: draft key missing")
+            return None
         method = normalize_method(data.get("method"))
-        raw_emotion = data.get("arona_emotion")
-        if method == "message":
-            emotion = raw_emotion.strip() if isinstance(raw_emotion, str) else ""
-        else:
-            emotion = normalize_emotion(raw_emotion)
+        items = parse_draft(data.get("draft"), method=method or "direct")
+        followup_ok = _as_bool(data.get("followup_ok"), False)
+        if not has_text(items):
+            followup_ok = False
         return cls(
-            draft=draft,
-            arona_emotion=emotion,
+            items=items,
             followup_ok=followup_ok,
-            reply_ok=reply_ok,
             user_act=normalize_user_act(data.get("user_act")),
-            life_action=_as_str(data.get("life_action")).lower(),
             method=method,
-            user_emotion=_as_str(data.get("user_emotion")),
-            topic=_as_str(data.get("topic")),
-            stance=_as_str(data.get("stance")),
-            must_say=_as_str_list(data.get("must_say")),
-            must_not=_as_str_list(data.get("must_not")),
-            facts_to_use=_as_str_list(data.get("facts_to_use")),
-            tone=_as_str(data.get("tone")),
-            length=_as_str(data.get("length")),
         )
 
-    def to_renderer_dict(self) -> dict[str, Any]:
-        """Deprecated for V2.4; prefer to_renderer_draft()."""
-        return {"draft": self.draft}
+    @property
+    def speaks(self) -> bool:
+        """True when the draft contains at least one spoken sentence."""
+        return has_text(self.items)
 
-    def to_renderer_draft(self) -> str:
-        return self.draft.strip()
+    @property
+    def emotion(self) -> str:
+        """First face change of the draft; normal when absent."""
+        return first_emotion(self.items, default=DEFAULT_EMOTION)
 
-    def to_renderer_text(self) -> str:
-        return self.to_renderer_draft()
+    @property
+    def text(self) -> str:
+        """Stored-dialogue form of the draft for this method."""
+        return stored_content(self.items, method=self.method or "direct")
 
 
 def extract_json_object(text: str) -> dict[str, Any] | None:
@@ -145,15 +125,15 @@ def extract_json_object(text: str) -> dict[str, Any] | None:
 
 
 def parse_and_gate_intent(raw_text: str) -> IntentCard | None:
-    """Parse planner output into a gated IntentCard, or None on hard failure."""
+    """Parse planner output into a gated IntentCard, or None on hard failure.
+
+    An empty draft array is a deliberate silence, not a failure; a missing
+    draft key is a hard failure so the caller falls back to the local model.
+    """
     data = extract_json_object(raw_text)
     if data is None:
         return None
-    card = IntentCard.from_dict(data)
-    if card.reply_ok and not card.draft.strip():
-        logger.info("planner gate failed: empty draft")
-        return None
-    return card
+    return IntentCard.from_dict(data)
 
 
 LIFE_ACTIONS: frozenset[str] = frozenset(
@@ -166,22 +146,13 @@ def resolve_life_action(
     *,
     suggested_silence: bool = False,
 ) -> str:
-    """Loop-recognized action. reply_ok remains the speak/silence gate."""
+    """Loop-recognized action, derived from the draft items themselves."""
     if suggested_silence:
         return "continue_activity"
     if intent is None:
         return "speak"
-    raw = (intent.life_action or "").strip().lower()
-    if raw == "glance":
-        raw = "emotion_only"
-    if raw not in LIFE_ACTIONS:
-        raw = ""
-    if not intent.reply_ok:
-        if raw == "emotion_only":
-            return "emotion_only"
-        if raw == "continue_activity":
-            return "continue_activity"
-        if intent.arona_emotion != DEFAULT_EMOTION:
-            return "emotion_only"
-        return "continue_activity"
-    return "speak"
+    if intent.speaks:
+        return "speak"
+    if intent.items:
+        return "emotion_only"
+    return "continue_activity"

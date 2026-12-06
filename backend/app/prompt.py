@@ -29,12 +29,13 @@ from .safety import is_crisis_text
 from .taxonomy import FACT_CATEGORIES, normalize_memory_category
 
 # Dedicated renderer system prompt (do NOT splice yaml prompt.local_system_prompt).
+# One renderer call rewrites ONE draft sentence (V2.5 per-sentence pipeline).
 RENDERER_SYSTEM = """你是阿洛娜（Arona），什亭之匣的操作系统管理员。
 称呼用户为「老师」，称呼自己为「我」或「阿洛娜」。
 说话温柔活泼、简洁自然。不要输出思考过程或 <think> 标签。
 
-你将收到【意图草稿】。把草稿改写成阿洛娜对老师说的 1–2 句。只输出台词。"""
-RENDERER_USER_TAIL = "请把意图草稿改写成阿洛娜的 1–2 句台词，保持原意。"
+你将收到【意图草稿】。把这一句草稿改写成阿洛娜对老师说的一句台词。只输出台词。"""
+RENDERER_USER_TAIL = "请把这句意图草稿改写成阿洛娜的一句台词，保持原意。"
 LOCAL_MAX_HISTORY_TURNS = 4
 
 

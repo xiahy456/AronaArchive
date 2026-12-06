@@ -202,6 +202,12 @@ Copy-Tree -Source (Join-Path $BackendDir "app") -Destination (Join-Path $DistDir
 $CorpusSrc = Join-Path $BackendDir "data\knowledge\corpus"
 Assert-Path $CorpusSrc "knowledge corpus"
 Copy-Tree -Source $CorpusSrc -Destination (Join-Path $DistDir "data\knowledge\corpus")
+
+# QQ sticker catalog: load_emoji_catalog() reads data/knowledge/emoji at runtime;
+# a package without it silently drops every draft emotion on the message channel.
+$EmojiSrc = Join-Path $BackendDir "data\knowledge\emoji"
+Assert-Path $EmojiSrc "emoji catalog"
+Copy-Tree -Source $EmojiSrc -Destination (Join-Path $DistDir "data\knowledge\emoji")
 New-Item -ItemType Directory -Force -Path (Join-Path $DistDir "data\knowledge\chroma") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DistDir "data\memory") | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $DistDir "logs") | Out-Null

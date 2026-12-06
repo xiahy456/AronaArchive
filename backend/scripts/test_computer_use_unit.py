@@ -549,7 +549,7 @@ def test_terminal_messages_success() -> None:
         _fail(f"msg 0 ok={msgs[0]['ok']}")
     if msgs[1]["type"] != "chat_response":
         _fail(f"msg 1 type={msgs[1]['type']}")
-    if msgs[1]["content"] != "键鼠探针跑完了。":
+    if msgs[1]["content"] != [{"text": "键鼠探针跑完了"}]:
         _fail(f"msg 1 content={msgs[1]['content']!r}")
     print("  ok")
 
@@ -563,7 +563,7 @@ def test_terminal_messages_timeout() -> None:
     msgs = terminal_messages(result)
     if msgs[0]["ok"] is not False:
         _fail(f"done ok={msgs[0]['ok']}")
-    if msgs[1]["content"] != "键鼠探针没有跑完。":
+    if msgs[1]["content"] != [{"text": "键鼠探针没有跑完"}]:
         _fail(f"content={msgs[1]['content']!r}")
     print("  ok")
 
@@ -575,7 +575,7 @@ def test_terminal_messages_cancelled() -> None:
         run_id="rid", steps_completed=0, reason="cancelled",
     )
     msgs = terminal_messages(result)
-    if msgs[1]["content"] != "键鼠探针已取消。":
+    if msgs[1]["content"] != [{"text": "键鼠探针已取消"}]:
         _fail(f"content={msgs[1]['content']!r}")
     print("  ok")
 

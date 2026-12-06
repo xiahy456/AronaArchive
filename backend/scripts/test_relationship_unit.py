@@ -379,7 +379,7 @@ def test_welcome_not_teased_and_speak_not_ratchet() -> None:
 
 
 def test_intent_draft_gate() -> None:
-    print("== V2.4 draft gate (no must_say) ==")
+    print("== V2.5 draft gate (element array, no must_say) ==")
     legacy = parse_and_gate_intent(
         '{"user_emotion":"开放","topic":"开聊","stance":"轻松",'
         '"must_say":["选定草莓牛奶开聊"],'
@@ -390,15 +390,15 @@ def test_intent_draft_gate() -> None:
         _fail("legacy must_say card without draft must fail")
 
     draft = parse_and_gate_intent(
-        '{"draft":"我想先跟老师聊聊草莓牛奶，说说为什么喜欢它。",'
-        '"arona_emotion":"smile","followup_ok":false}'
+        '{"draft":[{"text":"我想先跟老师聊聊草莓牛奶，说说为什么喜欢它。"}],'
+        '"followup_ok":false}'
     )
     if draft is None:
         _fail("draft card should parse")
-    if "草莓牛奶" not in draft.to_renderer_draft():
-        _fail(f"draft missing topic: {draft.draft!r}")
-    if draft.to_renderer_dict() != {"draft": draft.draft}:
-        _fail(f"renderer dict should be draft-only: {draft.to_renderer_dict()}")
+    if "草莓牛奶" not in draft.text:
+        _fail(f"draft missing topic: {draft.text!r}")
+    if draft.items[0].value != "我想先跟老师聊聊草莓牛奶，说说为什么喜欢它":
+        _fail(f"trailing stop must be stripped: {draft.items[0].value!r}")
     print("  ok")
 
 

@@ -10,6 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import AppConfig, ConversationConfig, PlannerConfig, load_config
 from app.conversation import ConversationManager
+from app.draft import (
+    DraftItem,
+    delivers,
+    split_qq_clauses,
+    strip_tail_stop,
+)
 from app.planner import EMOTION_WHITELIST, normalize_emotion, parse_and_gate_intent, resolve_life_action
 from app.planner.client import PlannerClient
 from app.planner.prompts import (
@@ -166,21 +172,18 @@ def main() -> None:
     assert legacy is None
 
     raw = (
-        '{"draft":"考试让老师很沮丧，我陪在老师身边。",'
-        '"arona_emotion":"smile","followup_ok":false}'
+        '{"draft":[{"emotion":"smile"},{"text":"考试让老师很沮丧，我陪在老师身边。"}],'
+        '"followup_ok":false}'
     )
     card = parse_and_gate_intent(raw)
     assert card is not None
-    assert card.draft.startswith("考试")
-    assert card.arona_emotion == "smile"
+    assert card.text.startswith("考试")
+    assert card.emotion == "smile"
+    assert card.speaks is True
     assert card.followup_ok is False
-    assert card.reply_ok is True
     assert card.user_act == "other"
-    assert card.to_renderer_dict() == {"draft": card.draft}
-    assert "arona_emotion" not in card.to_renderer_dict()
-    assert "followup_ok" not in card.to_renderer_dict()
-    assert "reply_ok" not in card.to_renderer_dict()
-    assert "user_act" not in card.to_renderer_dict()
+    assert card.items[0].kind == "emotion"
+    assert card.items[1].value == "考试让老师很沮丧，我陪在老师身边"
 
     cfg = load_config()
     assert cfg.planner.vision_model == "deepseek-flash"
@@ -190,7 +193,7 @@ def main() -> None:
     ]
     msgs = build_renderer_messages(
         cfg,
-        draft=card.to_renderer_draft(),
+        draft=card.items[1].value,
         history=hist,
         max_history_turns=2,
     )
@@ -202,7 +205,7 @@ def main() -> None:
     assert "【老师原话】" not in msgs[-1]["content"]
     assert "【系统事件】" not in msgs[-1]["content"]
     assert "【回复意图卡】" not in msgs[-1]["content"]
-    assert card.draft in msgs[-1]["content"]
+    assert card.items[1].value in msgs[-1]["content"]
     assert "意图草稿" in msgs[0]["content"] or "【意图草稿】" in msgs[-1]["content"]
 
     hist_local = []
@@ -223,57 +226,71 @@ def main() -> None:
     assert local_msgs[-1]["content"] == "本轮"
 
     follow = parse_and_gate_intent(
-        '{"draft":"光环是阿洛娜身份的一部分，我可以慢慢讲给老师听。",'
-        '"arona_emotion":"smile","followup_ok":true}'
+        '{"draft":[{"text":"光环是阿洛娜身份的一部分，我可以慢慢讲给老师听。"}],'
+        '"followup_ok":true}'
     )
     assert follow is not None and follow.followup_ok is True
-    assert follow.reply_ok is True
+    assert follow.speaks is True
 
-    silent = parse_and_gate_intent(
-        '{"draft":"","arona_emotion":"smile","followup_ok":true,'
-        '"reply_ok":false,"user_act":"depart"}'
+    silent_face = parse_and_gate_intent(
+        '{"draft":[{"emotion":"smile"}],"followup_ok":true,'
+        '"user_act":"depart"}'
     )
-    assert silent is not None
-    assert silent.reply_ok is False
-    assert silent.draft == ""
-    assert silent.user_act == "depart"
-    assert silent.followup_ok is False
-    assert silent.arona_emotion == "smile"
-    assert resolve_life_action(silent) == "emotion_only"
-    assert resolve_life_action(silent, suggested_silence=True) == "continue_activity"
-    derived = parse_and_gate_intent(
-        '{"draft":"","arona_emotion":"normal","followup_ok":false,"reply_ok":false}'
-    )
-    assert derived is not None
-    assert resolve_life_action(derived) == "continue_activity"
-    glance = parse_and_gate_intent(
-        '{"draft":"","arona_emotion":"curious","followup_ok":false,'
-        '"reply_ok":false,"life_action":"glance"}'
-    )
-    assert glance is not None
-    assert resolve_life_action(glance) == "emotion_only"
+    assert silent_face is not None
+    assert silent_face.speaks is False
+    assert silent_face.user_act == "depart"
+    assert silent_face.followup_ok is False
+    assert silent_face.emotion == "smile"
+    assert resolve_life_action(silent_face) == "emotion_only"
+    assert resolve_life_action(silent_face, suggested_silence=True) == "continue_activity"
+    silent_empty = parse_and_gate_intent('{"draft":[],"followup_ok":false}')
+    assert silent_empty is not None
+    assert silent_empty.emotion == "normal"
+    assert resolve_life_action(silent_empty) == "continue_activity"
+    assert resolve_life_action(None) == "speak"
 
-    assert parse_and_gate_intent(
-        '{"draft":"","arona_emotion":"normal","followup_ok":false,"reply_ok":true}'
-    ) is None
+    # 缺 draft 键：硬失败，走本地回落
+    assert parse_and_gate_intent('{"followup_ok":false,"user_act":"other"}') is None
 
     bad_act = parse_and_gate_intent(
-        '{"draft":"好的老师。","arona_emotion":"smile","followup_ok":false,'
-        '"reply_ok":true,"user_act":"not_a_real_act"}'
+        '{"draft":[{"text":"好的老师。"}],"followup_ok":false,'
+        '"user_act":"not_a_real_act"}'
     )
     assert bad_act is not None
     assert bad_act.user_act == "other"
+    assert bad_act.text == "好的老师"  # 句尾标点被去除
 
     m = msg_chat_response("ok", emotion="shy")
     assert m["emotion"] == "shy"
+    assert m["content"] == [{"text": "ok"}]
+    assert msg_chat_response("", emotion="shy")["content"] == []
+    assert msg_chat_response([], emotion="shy")["content"] == []
+    items_wire = msg_chat_response(
+        [DraftItem("emotion", "smile"), DraftItem("text", "老师好")]
+    )["content"]
+    assert items_wire == [{"emotion": "smile"}, {"text": "老师好"}]
+
+    # 通道化可投递判定：message 能只发一个表情包，direct 必须有台词
+    assert not delivers([], method="message")
+    assert not delivers([], method="direct")
+    assert not delivers([DraftItem("emotion", "smile")], method="direct")
+    assert delivers(
+        [DraftItem("emotion", "94c8ffa6977fd17e8b180b312cdddc28")],
+        method="message",
+    )
+    assert delivers([DraftItem("text", "老师好")], method="direct")
+    assert not delivers([DraftItem("text", "")], method="direct")
 
     assert "【阿洛娜主要人设】" in PLANNER_SYSTEM_CRISIS
     assert "什亭之匣" in PLANNER_SYSTEM
     assert "温柔活泼" in PLANNER_SYSTEM
     assert "规划参谋" in PLANNER_SYSTEM
-    assert '"draft"' in PLANNER_SYSTEM or "draft：" in PLANNER_SYSTEM
-    assert "reply_ok" in PLANNER_SYSTEM
-    assert "默认 true" in PLANNER_SYSTEM
+    assert "draft 是一个 Json 对象数组" in PLANNER_SYSTEM
+    assert "按照语义进行分句" in PLANNER_SYSTEM
+    assert "去除每个句子的末尾句号" in PLANNER_SYSTEM
+    assert "reply_ok" not in PLANNER_SYSTEM
+    assert "arona_emotion" not in PLANNER_SYSTEM
+    assert "life_action" not in PLANNER_SYSTEM
     assert "打电话" in PLANNER_SYSTEM
     assert "屏幕互动" in PLANNER_SYSTEM
     assert "touch" in PLANNER_SYSTEM
@@ -292,7 +309,7 @@ def main() -> None:
     assert select_planner_system(renderer_enabled=False) == PLANNER_SYSTEM_DIRECT
     assert "亲密语境下害羞、撒娇" in select_planner_system(renderer_enabled=True)
     assert "## 个性化补丁" in select_planner_system(renderer_enabled=True)
-    assert "服从气候" in select_planner_system(renderer_enabled=True)
+    assert "不说教、不长篇、不列点、不做分析报告" in select_planner_system(renderer_enabled=True)
     friend = select_planner_system(renderer_enabled=True, stage="朋友")
     lover = select_planner_system(renderer_enabled=True, stage="恋人")
     assert "助手与朋友" in friend
@@ -302,13 +319,15 @@ def main() -> None:
         renderer_enabled=True, stage="挚友", patch="老师希望被叫小老师。"
     )
     assert "老师希望被叫小老师。" in patched
-    assert "reply_ok 必须为 true" in PLANNER_SYSTEM_CRISIS
+    assert "reply_ok 必须为 true" not in PLANNER_SYSTEM_CRISIS
+    assert "draft 不得为空数组" in PLANNER_SYSTEM_CRISIS
+    assert "第一个元素必须是 emotion" in PLANNER_SYSTEM_CRISIS
     assert "crisis" in PLANNER_SYSTEM_CRISIS
     assert "热线告示" in PLANNER_SYSTEM_CRISIS
     assert "明确的自伤" in PLANNER_SYSTEM
     assert "明确的自伤" in PLANNER_SYSTEM_DIRECT
-    assert "心情与共同经历不是稳定档案" in PLANNER_SYSTEM
-    assert "心情与共同经历不是稳定档案" in PLANNER_SYSTEM_DIRECT
+    assert "记忆/知识只取与本轮直接相关的" in PLANNER_SYSTEM
+    assert "记忆/知识只取与本轮直接相关的" in PLANNER_SYSTEM_DIRECT
     assert "先认错再纠正" in PLANNER_SYSTEM_BASE
     assert "硬撑" in PLANNER_SYSTEM_BASE
     assert "禁止编造更正" in PLANNER_SYSTEM_BASE
@@ -327,9 +346,9 @@ def main() -> None:
     assert "【老师本轮消息】" in user_msg
     assert "【阿洛娜主要人设】" not in user_msg
     assert "must_say" not in user_msg
-    assert "先判断 reply_ok" in user_msg
+    assert "先决定本轮要不要开口" in user_msg
     assert "电脑屏幕截图" not in user_msg
-    assert "life_action" in PLANNER_SYSTEM
+    assert "life_action" not in PLANNER_SYSTEM
     assert "禁止把【阿洛娜此刻】或【未出口的心事】写进 draft" in PLANNER_SYSTEM
     life_msg = build_planner_user_message(
         user_text="老师回来了",
@@ -359,12 +378,11 @@ def main() -> None:
     assert "若老师问起自己在做什么" not in motive_msg
     assert "【输入性质】" in motive_msg
     assert "【输出前自检】" in motive_msg
-    assert "【阿洛娜想说的事情】\n老师还在吗" in motive_msg
-    assert "【阿洛娜说这个的理由】\n想确认老师还在" in motive_msg
+    assert "【阿洛娜想到的事情】\n老师还在吗" in motive_msg
     assert "【阿洛娜此刻】是她开口前的活动，不是旁白" in motive_msg
     assert "禁止把【阿洛娜此刻】或【未出口的心事】写进 draft" in motive_msg
     assert motive_msg.index("【阿洛娜此刻】") < motive_msg.index("【输入性质】")
-    assert "【阿洛娜说这个的理由】\n（无）" in build_thought_motive_block("老师还在吗", "")
+    assert "【阿洛娜想到的事情】\n（无）" in build_thought_motive_block("", "理由")
 
     vision_msg = build_planner_user_message(
         user_text="屏幕上是什么？",
@@ -376,24 +394,24 @@ def main() -> None:
     )
     assert "电脑屏幕截图" in vision_msg
     assert "仅在回答需要截图上的信息时" in vision_msg
-    assert "先判断 reply_ok" in vision_msg
+    assert "先决定本轮要不要开口" in vision_msg
     assert "请输出唯一 JSON 对象。" in vision_msg
 
     from app.proactive.care import build_care_instruction
 
     lunch_ins = build_care_instruction("lunch")
     assert "已吃午饭" in lunch_ins
-    assert "reply_ok 必须 false" in lunch_ins
+    assert "draft 必须是空数组" in lunch_ins
     assert "正在聊" in lunch_ins
     assert "还在想" in lunch_ins
     breakfast_ins = build_care_instruction("breakfast")
     assert "已吃早饭" in breakfast_ins
-    assert "reply_ok 必须 false" in breakfast_ins
+    assert "draft 必须是空数组" in breakfast_ins
     assert "正在聊" in breakfast_ins
     assert "还在想" in breakfast_ins
     dinner_ins = build_care_instruction("dinner")
     assert "已吃晚饭" in dinner_ins
-    assert "reply_ok 必须 false" in dinner_ins
+    assert "draft 必须是空数组" in dinner_ins
     assert "正在聊" in dinner_ins
     assert "还在想" in dinner_ins
     sleep_ins = build_care_instruction("sleep")

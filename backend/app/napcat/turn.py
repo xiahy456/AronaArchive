@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..draft import DraftItem
 from ..orchestrator import ChatPlan
 
 
@@ -35,8 +36,8 @@ class QqPiece:
 @dataclass
 class QqTurn:
     inputs: list[QqPiece] = field(default_factory=list)
-    sent: list[str] = field(default_factory=list)
-    carry: str = ""
+    sent: list[DraftItem] = field(default_factory=list)
+    carry: list[DraftItem] = field(default_factory=list)
     draft: ChatPlan | None = None
     draft_covers: int = 0
 

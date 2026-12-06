@@ -41,7 +41,7 @@ _IDLE_MOOD_FACE = {
 
 
 def presence_emotion(state: InnerState) -> str:
-    """Deterministic inner-state → arona_emotion whitelist value."""
+    """Deterministic inner-state → Spine emotion whitelist value."""
     activity = state.activity
     mood = state.private_mood
     if activity == "using_computer":
