@@ -422,11 +422,14 @@ def test_engine_ticks_never_speak_or_chat() -> None:
             if decision is None:
                 _fail("tick returned None")
             _assert_not_speak(decision)
-        if engine.state.last_spoke_at is not None:
-            _fail("tick must not stamp last_spoke_at")
-        engine.note_arona_spoke(now + timedelta(minutes=5))
-        if engine.state.last_spoke_at is None:
-            _fail("note_arona_spoke should stamp")
+        if engine.state.spoke_at:
+            _fail("tick must not stamp spoke_at")
+        engine.note_arona_spoke("direct", now + timedelta(minutes=5))
+        if "direct" not in engine.state.spoke_at:
+            _fail("note_arona_spoke should stamp the channel clock")
+        engine.note_arona_spoke("message", now + timedelta(minutes=6))
+        if engine.state.spoke_at.get("message") is None:
+            _fail("each channel should keep its own stamp")
     print("  ok")
 
 

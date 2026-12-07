@@ -23,6 +23,7 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from ..journal import journal_of
 from .sources import SourceContext
 from .schema import is_thought_history_marker
 from .store import PendingTrigger
@@ -38,7 +39,7 @@ def gather_context(
     now: datetime,
     trigger: PendingTrigger,
 ) -> SourceContext:
-    journal = getattr(state, "life_journal", None)
+    journal = journal_of(state)
     summaries: list[str] = []
     glance = ""
     glance_at = None
@@ -68,16 +69,17 @@ def gather_context(
     if isinstance(teacher_at, datetime):
         since_teacher = max(0.0, (now - teacher_at).total_seconds())
     inner = getattr(getattr(state, "life", None), "state", None)
-    since_arona = None
-    last_spoke = getattr(inner, "last_spoke_at", None)
-    if isinstance(last_spoke, datetime):
-        since_arona = max(0.0, (now - last_spoke).total_seconds())
+    spoke = dict(getattr(inner, "spoke_at", None) or {})
+    link = getattr(state, "napcat", None)
     goals = _goals(state)
     _picked_glance = _glance_text(trigger, glance, glance_at)
     return SourceContext(
         teacher_online=bool(state.hub.all_sessions()),
+        qq_connected=bool(link is not None and getattr(link, "connected", False)),
         seconds_since_teacher=since_teacher,
-        seconds_since_arona=since_arona,
+        seconds_since_arona_direct=_since(now, spoke.get("direct")),
+        seconds_since_arona_message=_since(now, spoke.get("message")),
+        dialogue_state=_dialogue_state(turns),
         journal=tuple(summaries),
         notes=tuple(notes),
         turns=turns,
@@ -90,6 +92,26 @@ def gather_context(
         knowledge=_knowledge(state),
         state_lines=_state_lines(state),
     )
+
+
+def _since(now: datetime, stamp: object) -> float | None:
+    if not isinstance(stamp, datetime):
+        return None
+    return max(0.0, (now - stamp).total_seconds())
+
+
+def _dialogue_state(turns: tuple[tuple, ...]) -> str:
+    """Whether the teacher's last logged line already has an Arona reply after it.
+
+    _turns pairs a teacher line with the next assistant line, so the trailing
+    pair is the whole answer: teacher text with no reply means the round is open.
+    """
+    if not turns:
+        return ""
+    last = turns[-1]
+    if not str(last[0] or "").strip():
+        return ""
+    return "answered" if str(last[1] or "").strip() else "unanswered"
 
 
 def _state_lines(state: "AppState") -> tuple[str, ...]:

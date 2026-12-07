@@ -138,15 +138,17 @@ class LifeEngine:
         event = world_event("clock_tick", at=now)
         return self.apply(event, climate=climate)
 
-    def note_arona_spoke(self, at: datetime | None = None) -> None:
-        """Stamp last_spoke_at when a non-empty chat_response is sent."""
+    def note_arona_spoke(self, method: str, at: datetime | None = None) -> None:
+        """Stamp the spoke clock of one channel when a line really reached the teacher."""
+        channel = "message" if str(method or "").strip() == "message" else "direct"
         try:
             when = (at or datetime.now()).replace(microsecond=0)
-            if format_life_dt(self.state.last_spoke_at) == format_life_dt(when):
+            current = self.state.spoke_at.get(channel)
+            if current is not None and format_life_dt(current) == format_life_dt(when):
                 return
             nxt = self.state.clone()
-            nxt.last_spoke_at = when
+            nxt.spoke_at[channel] = when
             self.state = nxt
             self.store.save(self.state)
         except Exception:
-            logger.exception("life note_arona_spoke failed")
+            logger.exception("life note_arona_spoke failed channel=%s", channel)

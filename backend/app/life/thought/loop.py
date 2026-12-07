@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from ..journal import TEACHER_OPENED_SUMMARY
+from ..journal import TEACHER_OPENED_SUMMARY, journal_of
 from ..policy import SIMMER_SEC, in_rest_hours
 from ..state import InnerState
 from .client import ThoughtClient
@@ -104,6 +104,7 @@ async def thought_tick_once(
     online = bool(state.hub.all_sessions())
     facts = ThoughtGateFacts(
         teacher_online=online,
+        qq_connected=_qq_connected(state),
         in_flight=bool(getattr(state, "thought_in_flight", False)),
         session_busy=bool(state.hub.any_busy()),
         listen_uncommitted=bool(getattr(state, "listen_uncommitted", False)),
@@ -197,20 +198,23 @@ async def _think(
         else:
             parsed = second
     engine = state.life
-    live_spoke = getattr(getattr(engine, "state", None), "last_spoke_at", None)
+    live_spoke = dict(getattr(getattr(engine, "state", None), "spoke_at", None) or {})
     next_inner = commit_inner(
         now=now,
         inner=inner,
         ledger=ledger,
         parsed=parsed,
-        journal=getattr(state, "life_journal", None),
+        journal=journal_of(state),
         arona=getattr(state, "arona_memory", None),
         queued=trigger,
     )
-    if isinstance(live_spoke, datetime) and (
-        next_inner.last_spoke_at is None or live_spoke > next_inner.last_spoke_at
-    ):
-        next_inner.last_spoke_at = live_spoke
+    # Stamps written while the model call was in flight must survive this commit.
+    for channel, stamp in live_spoke.items():
+        if not isinstance(stamp, datetime):
+            continue
+        kept = next_inner.spoke_at.get(channel)
+        if kept is None or stamp > kept:
+            next_inner.spoke_at[channel] = stamp
     engine.state = next_inner
     store = getattr(engine, "store", None)
     if store is not None:
@@ -227,7 +231,7 @@ async def _think(
         motive_pending=motive_pending,
         facts=tuple(getattr(offered_ctx, "situation", ()) or ()),
         welcome=getattr(state, "welcome", None),
-        hold_speech=_hold_fresh_speech(state, now, offered_ctx, live_spoke),
+        hold_speech=_hold_speech(now, offered_ctx, live_spoke),
         gate_kind=decision.kind,
     )
     if decision.kind == "consolidate":
@@ -287,14 +291,17 @@ def _defer_failed_trigger(state: "AppState", now: datetime, decision: ThoughtDec
         store.save(ledger)
 
 
-def _hold_fresh_speech(state: "AppState", now: datetime, ctx: Any, live_spoke: Any) -> bool:
-    """A thought that lands on a line she just said stays unspoken."""
-    cfg = getattr(getattr(getattr(state, "config", None), "life", None), "thought", None)
-    floor = float(getattr(cfg, "aftertaste_min_sec", 30) or 30)
-    since = getattr(ctx, "seconds_since_arona", None)
-    if since is not None and float(since) < floor:
+def _hold_speech(now: datetime, ctx: Any, live_spoke: Any) -> bool:
+    """Hard guards only: she spoke during this thought, or a teacher line still awaits its reply.
+
+    There is no borrowed time window any more. How soon she may follow up her own
+    last line is her call, made from the materials and the planner contract.
+    """
+    moment = now.replace(microsecond=0)
+    stamps = live_spoke if isinstance(live_spoke, dict) else {}
+    if any(isinstance(stamp, datetime) and stamp >= moment for stamp in stamps.values()):
         return True
-    return isinstance(live_spoke, datetime) and live_spoke >= now.replace(microsecond=0)
+    return str(getattr(ctx, "dialogue_state", "") or "") == "unanswered"
 
 
 def _needs_second_hop(parsed: InnerThought) -> bool:
@@ -404,6 +411,11 @@ def _gap_sec(
         holder.anchored_at = last_thought_at
         holder.rolled = True
     return holder.gap_sec
+
+
+def _qq_connected(state: "AppState") -> bool:
+    link = getattr(state, "napcat", None)
+    return bool(link is not None and getattr(link, "connected", False))
 
 
 def _teacher_just_spoke(state: "AppState", now: datetime) -> bool:

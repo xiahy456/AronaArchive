@@ -25,6 +25,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from .journal import journal_of
 from ..protocol import msg_glance_request
 
 logger = logging.getLogger(__name__)
@@ -101,19 +102,9 @@ def maybe_request_glance(state: Any, now: datetime | None = None) -> None:
 
 def forget_glances(state: Any) -> None:
     """Delete stored glance sources. Leaves the interval stamp and inner thoughts."""
-    seen: set[int] = set()
-    holders = (
-        getattr(state, "journal", None),
-        getattr(state, "life_journal", None),
-        getattr(getattr(state, "orchestrator", None), "life_journal", None),
-    )
-    for journal in holders:
-        if journal is None or id(journal) in seen:
-            continue
-        seen.add(id(journal))
-        drop = getattr(journal, "drop_kind", None)
-        if callable(drop):
-            drop("glance")
+    journal = journal_of(state)
+    if journal is not None:
+        journal.drop_kind("glance")
     from .thought.store import ThoughtLedger
 
     ledger = getattr(state, "thought", None)

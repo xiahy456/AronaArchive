@@ -31,6 +31,7 @@ class ThoughtGateFacts:
     """Facts the caller already gathered. Climate and wording are not among them."""
 
     teacher_online: bool = False
+    qq_connected: bool = False
     in_flight: bool = False
     session_busy: bool = False
     listen_uncommitted: bool = False

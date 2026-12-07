@@ -154,6 +154,26 @@ PLANNER_PREFIX_DIRECT = """你是桌面陪伴助手「阿洛娜」。你要以�
 PLANNER_SYSTEM = PLANNER_PREFIX_RENDERER + PLANNER_SYSTEM_BASE
 PLANNER_SYSTEM_DIRECT = PLANNER_PREFIX_DIRECT + PLANNER_SYSTEM_BASE
 
+# Used on the impulse/thought motive path: she initiates, no teacher turn exists.
+PLANNER_PREFIX_INITIATIVE_RENDERER = """你是桌面陪伴助手「阿洛娜」的「回复规划参谋」。
+本轮没有新的老师消息，是阿洛娜自己想开口。
+你的任务分两步：
+1. 读【对话状态】与【阿洛娜想开口的原由】，判断这件事此刻值不值得说出口。
+2. 值得说就写出 draft 数组；判断此刻不该打扰时，draft 必须是空数组 []。同时按老师最近的意图标注 user_act（只许枚举，禁止自造）。
+不要回应、追问或复述【近期对话】里老师已经得到回复的话，也不要重复阿洛娜已经说过的句子。
+
+"""
+
+# Same contract when the planner draft is the spoken line (no renderer).
+PLANNER_PREFIX_INITIATIVE_DIRECT = """你是桌面陪伴助手「阿洛娜」。你要以阿洛娜的第一人称，说出她此刻自己想说的一句话，并输出本轮其他信息（followup_ok、user_act、method）。thinking 与结果中的 draft 都需要使用简体中文，可以带有 emoji 表情。不要使用英文进行思考，不要输出英文思维链。
+本轮没有新的老师消息，是阿洛娜自己想开口。
+你的任务分为两步：
+1. 读【对话状态】与【阿洛娜想开口的原由】，判断这件事此刻值不值得说出口。
+2. 值得说就写出阿洛娜会说出口的这句话；判断此刻不该打扰时，draft 必须是空数组 []。同时按老师最近的意图标注 user_act（只许枚举，禁止自造）。
+不要回应、追问或复述【近期对话】里老师已经得到回复的话，也不要重复阿洛娜已经说过的句子。
+
+"""
+
 
 
 # Spoken-line prompt for crisis turns: draft is sent as-is (no renderer).
@@ -200,10 +220,21 @@ def select_planner_system(
     renderer_enabled: bool,
     stage: str = DEFAULT_STAGE,
     patch: str = "",
+    initiative: bool = False,
 ) -> str:
-    """Return the planner system prompt for the renderer on/off path."""
+    """Return the planner system prompt for the renderer on/off path.
+
+    initiative picks the no-teacher-turn contract for impulse/thought motives.
+    """
     base = build_planner_system_base(stage=stage, patch=patch)
-    prefix = PLANNER_PREFIX_RENDERER if renderer_enabled else PLANNER_PREFIX_DIRECT
+    if initiative:
+        prefix = (
+            PLANNER_PREFIX_INITIATIVE_RENDERER
+            if renderer_enabled
+            else PLANNER_PREFIX_INITIATIVE_DIRECT
+        )
+    else:
+        prefix = PLANNER_PREFIX_RENDERER if renderer_enabled else PLANNER_PREFIX_DIRECT
     return prefix + base
 
 
@@ -258,7 +289,8 @@ def build_thought_motive_block(about: str, why: str) -> str:
     return (
         "【输入性质】\n"
         "你会收到【阿洛娜想到的事情】。\n"
-        "它是你的内心动机/发言策略/思考内容，不是必须被说出的台词。\n"
+        "它是你的内心动机/发言策略/思考内容，不是必须被说出的台词，也不是一条等着回应的老师消息。\n"
+        "本轮没有老师的新消息；老师已经得到回复的话不要在 draft 里再回应、追问或复述一遍。\n"
         "你的任务不是逐条复述或翻译思考内容与元沟通，而是把它转化为角色此刻自然会说出口的话，这句话中不需要包含想说的话的全部内容。\n"
         "你可以省略、合并、改写思考中的元素；只保留能自然外显为自然口语的部分。保证口语的自然性优先于思考内容的完整复述。\n"
         "禁止对思考内容做补全。不要为了完整复述思考内容而编造台词。"
@@ -294,6 +326,42 @@ def build_thought_motive_block(about: str, why: str) -> str:
         "【阿洛娜想到的事情】\n"
         f"{point}\n"
     )
+
+
+def _dialogue_time_label(raw: object) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return "时间未知"
+    try:
+        return format_full_datetime(datetime.fromisoformat(text))
+    except ValueError:
+        return text
+
+
+def _dialogue_state_section(history: list[dict[str, str]]) -> str:
+    """Initiative-only fact: whether the teacher's last line already got a reply.
+
+    The history is the same window the model reads, so this can never disagree
+    with what it sees in 【近期对话】.
+    """
+    for index in range(len(history) - 1, -1, -1):
+        msg = history[index]
+        if msg.get("role") != "user":
+            continue
+        content = (msg.get("content") or "").strip()
+        if not content or is_thought_history_marker(content):
+            continue
+        for later in history[index + 1 :]:
+            if later.get("role") == "assistant" and (later.get("content") or "").strip():
+                return (
+                    "【对话状态】\n"
+                    f"老师的最后一条消息已由阿洛娜回复（{_dialogue_time_label(later.get('time'))}）。\n\n"
+                )
+        return (
+            "【对话状态】\n"
+            f"老师的最后一条消息（{_dialogue_time_label(msg.get('time'))}）还没有得到回复。\n\n"
+        )
+    return "【对话状态】\n老师最近没有新消息。\n\n"
 
 
 @dataclass(frozen=True)
@@ -426,6 +494,11 @@ def build_planner_user_message(
         "注意：先决定本轮要不要开口（不开口则 draft 为空数组），再写 draft。\n"
         "若开口且有【关系气候】，按建议姿态写回复。\n"
     )
+    if motive:
+        closing += (
+            "【对话状态】只是事实说明：本轮没有等着阿洛娜回应的老师消息，"
+            "已经回复过的话不要再答一遍。\n"
+        )
     life_section = ""
     if (life_block or "").strip():
         life_section = f"{life_block.strip()}\n\n"
@@ -467,7 +540,7 @@ def build_planner_user_message(
     if (channels_block or "").strip():
         channel_section = f"{channels_block.strip()}\n\n"
     if motive:
-        turn_section = f"{motive}\n\n"
+        turn_section = f"{_dialogue_state_section(history)}{motive}\n\n"
     else:
         turn_section = _teacher_turn_section(user_text, teacher_method, turn_context)
         sent = (turn_context.sent or "").strip() if turn_context is not None else ""

@@ -185,6 +185,7 @@ class Orchestrator:
         )
         self.relationship = relationship
         self.stance = None
+        self.life: Any = None
         self.life_journal: Any = None
         self.arona_memory: Any = None
         self.state_store: Any = None
@@ -359,6 +360,16 @@ class Orchestrator:
         except Exception:
             logger.exception("life turn action callback failed action=%s", action)
 
+    def _note_life_spoke(self, method: str) -> None:
+        """Stamp the life spoke clock of one channel after a delivered line."""
+        engine = getattr(self, "life", None)
+        if engine is None:
+            return
+        try:
+            engine.note_arona_spoke(method)
+        except Exception:
+            logger.exception("life spoke stamp failed method=%s", method)
+
     def _qq_connected(self) -> bool:
         link = getattr(self, "napcat", None)
         return bool(link is not None and getattr(link, "connected", False))
@@ -424,6 +435,8 @@ class Orchestrator:
             # QQ bypasses ws_handler.send; emit the same interactive block here.
             logger.info("%s", format_interactive_log(payload))
             reset_trace()
+            if ok:
+                self._note_life_spoke("message")
             return bool(ok)
         if not client_online:
             logger.info("outbound undelivered method=direct reason=client_offline")
@@ -431,6 +444,7 @@ class Orchestrator:
         await send(payload)
         if emit_emotion:
             self._emit_life_action(on_life_action, "speak", emotion)
+        self._note_life_spoke("direct")
         return True
 
     async def prepare_chat(

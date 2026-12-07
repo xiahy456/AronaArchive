@@ -281,6 +281,7 @@ def create_app() -> FastAPI:
         journal.seed(life.state)
         life.journal = journal
         life.arona_memory = arona_memory
+        orchestrator.life = life
         orchestrator.life_journal = journal
         orchestrator.arona_memory = arona_memory
         try:

@@ -255,3 +255,19 @@ class LifeJournal:
         self.entries = [item for item in self.entries if item.at >= cutoff]
         if len(self.entries) > MAX_ENTRIES:
             self.entries = self.entries[-MAX_ENTRIES:]
+
+
+def journal_of(state: Any) -> LifeJournal | None:
+    """The first wired LifeJournal. main.py binds one object under several names.
+
+    Duck-typed holders (test stand-ins) are skipped so the thought path only
+    writes through a real journal.
+    """
+    for holder in (
+        getattr(state, "journal", None),
+        getattr(state, "life_journal", None),
+        getattr(getattr(state, "orchestrator", None), "life_journal", None),
+    ):
+        if isinstance(holder, LifeJournal):
+            return holder
+    return None

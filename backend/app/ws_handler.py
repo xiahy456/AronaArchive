@@ -229,8 +229,6 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         if msg_type == TYPE_CHAT_RESPONSE:
             if _content_has_text(payload.get("content")):
                 turn_buffer.note_arona_spoke()
-                if state.life is not None:
-                    state.life.note_arona_spoke()
             logger.info("%s", format_interactive_log(payload))
             reset_trace()
             logger.info(

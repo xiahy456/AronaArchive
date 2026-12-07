@@ -572,9 +572,12 @@ def test_sources_for_each_trigger() -> None:
     goal = "2026年9月10日16点交报告"
     ctx = SourceContext(
         teacher_online=True,
+        qq_connected=True,
         climate="fragile",
         seconds_since_teacher=120,
-        seconds_since_arona=300,
+        seconds_since_arona_direct=300,
+        seconds_since_arona_message=600,
+        dialogue_state="answered",
         journal=tuple(journal),
         notes=notes,
         turns=turns,
@@ -629,6 +632,12 @@ def test_sources_for_each_trigger() -> None:
         _fail("status text must not read like an instruction")
     if "距她上次与老师面对面说话5分钟" not in spontaneous.text or "距她上次开口" in spontaneous.text:
         _fail(f"the face-to-face gap should name the channel, got {spontaneous.text}")
+    if "面对面窗口在线" not in spontaneous.text or "QQ已连接" not in spontaneous.text:
+        _fail(f"today should name both channels, got {spontaneous.text}")
+    if "距她上次在QQ上说话10分钟" not in spontaneous.text:
+        _fail(f"the qq gap should render, got {spontaneous.text}")
+    if "对话状态：老师的最后一条消息她已经回复过了" not in spontaneous.text:
+        _fail(f"the answered dialogue state should render, got {spontaneous.text}")
     if calls:
         _fail(f"a non-kivotos worry must not query knowledge, got {calls}")
 
@@ -3484,8 +3493,8 @@ def test_aftertaste_restarts_from_the_latest_turn() -> None:
     print("  ok")
 
 
-def test_aftertaste_holds_speech_after_a_fresh_line() -> None:
-    print("== a fresh line keeps the aftertaste unspoken ==")
+def test_aftertaste_speech_guards() -> None:
+    print("== aftertaste may follow a fresh reply, but not a pending turn ==")
     from app.life.thought.triggers import note_finished_turn
 
     now = _now()
@@ -3513,24 +3522,33 @@ def test_aftertaste_holds_speech_after_a_fresh_line() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
+        # A line she just sent no longer mutes the aftertaste: how soon to
+        # follow up is her call, read from materials instead of a timer.
         fresh = _event_state(root / "fresh", now)
         if not note_finished_turn(fresh, "你好", now=now):
             _fail("a finished turn should enqueue")
         due = now + timedelta(seconds=30)
-        asyncio.run(_tick(fresh, due, SourceContext(seconds_since_arona=0)))
+        asyncio.run(_tick(fresh, due, SourceContext(dialogue_state="answered")))
         if not any(item.content == "老师还在吗" for item in fresh.life.state.rumination):
-            _fail("a fresh line should still keep the thought")
-        if fresh.life.state.pending_impulse is not None:
-            _fail(f"a fresh line must not speak the aftertaste, got {fresh.life.state.pending_impulse}")
-
-        quiet = _event_state(root / "quiet", now)
-        if not note_finished_turn(quiet, "你好", now=now):
-            _fail("a finished turn should enqueue")
-        asyncio.run(_tick(quiet, due, SourceContext(seconds_since_arona=30)))
-        impulse = quiet.life.state.pending_impulse
+            _fail("the aftertaste should still keep the thought")
+        impulse = fresh.life.state.pending_impulse
         if impulse is None or impulse.hint != "老师还在吗":
-            _fail(f"a quiet gap should still offer the aftertaste, got {impulse}")
+            _fail(f"a quiet answered round should still offer the aftertaste, got {impulse}")
 
+        # While the teacher's last line has no reply, the urge stays internal.
+        pending = _event_state(root / "pending", now)
+        if not note_finished_turn(pending, "你好", now=now):
+            _fail("a finished turn should enqueue")
+        asyncio.run(_tick(pending, due, SourceContext(dialogue_state="unanswered")))
+        if not any(item.content == "老师还在吗" for item in pending.life.state.rumination):
+            _fail("an open round should still keep the thought")
+        if pending.life.state.pending_impulse is not None:
+            _fail(
+                "an unanswered teacher line must not be answered by the urge, got "
+                f"{pending.life.state.pending_impulse}"
+            )
+
+        # A line sent during the thought call still holds the urge.
         overlapped = _event_state(root / "overlapped", now)
         if not note_finished_turn(overlapped, "你好", now=now):
             _fail("a finished turn should enqueue")
@@ -3538,7 +3556,7 @@ def test_aftertaste_holds_speech_after_a_fresh_line() -> None:
         async def _speak_during(at: datetime) -> None:
             async def _complete(_text: str) -> str:
                 nxt = overlapped.life.state.clone()
-                nxt.last_spoke_at = at
+                nxt.spoke_at["direct"] = at
                 overlapped.life.state = nxt
                 return payload
 
@@ -3546,14 +3564,17 @@ def test_aftertaste_holds_speech_after_a_fresh_line() -> None:
                 overlapped,
                 at,
                 complete=_complete,
-                source_context=SourceContext(seconds_since_arona=30),
+                source_context=SourceContext(dialogue_state="answered"),
             )
 
         asyncio.run(_speak_during(due))
         if overlapped.life.state.pending_impulse is not None:
             _fail("speech during the thought must not also offer the aftertaste")
-        if overlapped.life.state.last_spoke_at != due:
-            _fail(f"a newer last_spoke_at should survive commit, got {overlapped.life.state.last_spoke_at}")
+        if overlapped.life.state.spoke_at.get("direct") != due:
+            _fail(
+                "a newer spoke_at should survive commit, got "
+                f"{overlapped.life.state.spoke_at}"
+            )
         if not any(item.content == "老师还在吗" for item in overlapped.life.state.rumination):
             _fail("speech during the thought should still keep the concern")
     print("  ok")
@@ -3686,8 +3707,8 @@ def test_glance_refusal_forgets_sources() -> None:
     print("  ok")
 
 
-def test_memory_holds_speech_after_a_fresh_line() -> None:
-    print("== a fresh line keeps a memory thought unspoken ==")
+def test_memory_speech_waits_for_the_pending_reply() -> None:
+    print("== a memory thought waits while the teacher's line has no reply ==")
     from app.life.thought.triggers import note_memory
 
     now = _now()
@@ -3716,7 +3737,7 @@ def test_memory_holds_speech_after_a_fresh_line() -> None:
             state,
             now,
             complete=_complete,
-            source_context=SourceContext(seconds_since_arona=12),
+            source_context=SourceContext(dialogue_state="unanswered"),
         )
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -3725,9 +3746,46 @@ def test_memory_holds_speech_after_a_fresh_line() -> None:
             _fail("a new memory should enqueue")
         asyncio.run(_tick(state))
         if not any(item.content == "每天都来找我" for item in state.life.state.rumination):
-            _fail("a fresh line should still keep the memory thought")
+            _fail("an open round should still keep the memory thought")
         if state.life.state.pending_impulse is not None:
-            _fail(f"a fresh line must not speak the memory, got {state.life.state.pending_impulse}")
+            _fail(
+                "an unanswered teacher line must not be spoken by the memory, got "
+                f"{state.life.state.pending_impulse}"
+            )
+    print("  ok")
+
+
+def test_spoke_at_channels_and_legacy_load() -> None:
+    print("== spoke_at keeps channels and reads the legacy single stamp ==")
+    from app.life.state import format_life_dt
+
+    now = datetime(2026, 9, 29, 12, 0, 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        engine = LifeEngine.from_path(root / "life.json", LifeSettings())
+        engine.note_arona_spoke("direct", now)
+        engine.note_arona_spoke("message", now + timedelta(minutes=3))
+        engine.note_arona_spoke("direct", now)  # same-second stamp dedups
+        wanted = {"direct": now, "message": now + timedelta(minutes=3)}
+        if engine.state.spoke_at != wanted:
+            _fail(f"each channel should keep its own stamp, got {engine.state.spoke_at}")
+        reloaded = LifeEngine.from_path(root / "life.json", LifeSettings())
+        if reloaded.state.spoke_at != wanted:
+            _fail(f"spoke_at should persist, got {reloaded.state.spoke_at}")
+
+        legacy_path = root / "legacy.json"
+        legacy_path.write_text(
+            json.dumps(
+                {"last_spoke_at": format_life_dt(now), "activity": "resting"},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        legacy = LifeEngine.from_path(legacy_path, LifeSettings())
+        if legacy.state.spoke_at.get("direct") != now:
+            _fail(f"a legacy last_spoke_at should load as direct, got {legacy.state.spoke_at}")
+        if legacy.state.activity != "resting":
+            _fail(f"legacy load should keep other fields, got {legacy.state.activity}")
     print("  ok")
 
 
@@ -3913,8 +3971,9 @@ def main() -> None:
     test_relationship_switch_hides_climate_from_thought()
     test_glance_refusal_forgets_sources()
     test_aftertaste_restarts_from_the_latest_turn()
-    test_aftertaste_holds_speech_after_a_fresh_line()
-    test_memory_holds_speech_after_a_fresh_line()
+    test_aftertaste_speech_guards()
+    test_memory_speech_waits_for_the_pending_reply()
+    test_spoke_at_channels_and_legacy_load()
     test_memory_sees_recent_talk_and_not_a_welcome()
     test_thought_speech_marks_any_from_thought()
     test_aftertaste_includes_finished_talk()

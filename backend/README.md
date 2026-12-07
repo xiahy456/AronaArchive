@@ -228,16 +228,17 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
 | `PLANNER_SYSTEM_BASE`（共享人设与硬性约束） | `[app/planner/prompts.py](app/planner/prompts.py)`   |
 | `PLANNER_PREFIX_RENDERER`（planner → renderer 角色说明） | `[app/planner/prompts.py](app/planner/prompts.py)`   |
 | `PLANNER_PREFIX_DIRECT`（draft 直出角色说明） | `[app/planner/prompts.py](app/planner/prompts.py)`   |
+| `PLANNER_PREFIX_INITIATIVE_RENDERER` / `PLANNER_PREFIX_INITIATIVE_DIRECT`（主动开口契约：本轮没有新的老师消息，不重答已回复的话） | `[app/planner/prompts.py](app/planner/prompts.py)`   |
 | `PLANNER_SYSTEM` = prefix + base（`model.enabled=true`） | `[app/planner/prompts.py](app/planner/prompts.py)`   |
 | `PLANNER_SYSTEM_DIRECT` = prefix + base（`model.enabled=false`） | `[app/planner/prompts.py](app/planner/prompts.py)`   |
-| `select_planner_system()`              | `[app/planner/prompts.py](app/planner/prompts.py)`   |
+| `select_planner_system()`（`initiative=True` 选 initiative 前缀；冲动动机路径自动置位） | `[app/planner/prompts.py](app/planner/prompts.py)`   |
 | `{EMOTION_WHITELIST_CSV}` 插值           | `[app/planner/emotions.py](app/planner/emotions.py)` |
 | user 模板 `build_planner_user_message()` | `[app/planner/prompts.py](app/planner/prompts.py)`   |
 
 
 `FIXED_MUST_NOT` 仍在 `prompts.py`，V2.4 之后 **不再注入**。
 
-`build_planner_user_message()` 按顺序拼：可选 `climate_block` → `【当前时间】`（与记忆抽取同一格式，如 `2026年8月24日 星期一 10:14`）→ `【老师当前情况】`（全部当前状态句，无标签）→ `【老师近况】` → `【长期记忆】` → `【相关知识】` → `【近期对话】` → `【阿洛娜的记忆】` → `【老师本轮消息】` → 收尾。思考请求在 `【当前时间】` 后同样放全部状态句。`【近期对话】` 每条带本地年月日时分秒（如 `[2026年8月24日 10:14:05] 老师：…`），缺时间戳的旧消息仍按 `老师：` / `阿洛娜：` 原样输出。情景与情绪记忆按 key 冷却，默认 1 小时内不重复注入（`memory.inject_cooldown_sec`）；事实、目标、状态不冷却。抽取侧检索不受冷却影响。
+`build_planner_user_message()` 按顺序拼：可选 `climate_block` → `【当前时间】`（与记忆抽取同一格式，如 `2026年8月24日 星期一 10:14`）→ `【老师当前情况】`（全部当前状态句，无标签）→ `【老师近况】` → `【长期记忆】` → `【相关知识】` → `【近期对话】` → `【阿洛娜的记忆】` → `【老师本轮消息】` → 收尾。思考请求在 `【当前时间】` 后同样放全部状态句。`【近期对话】` 每条带本地年月日时分秒（如 `[2026年8月24日 10:14:05] 老师：…`），缺时间戳的旧消息仍按 `老师：` / `阿洛娜：` 原样输出。情景与情绪记忆按 key 冷却，默认 1 小时内不重复注入（`memory.inject_cooldown_sec`）；事实、目标、状态不冷却。抽取侧检索不受冷却影响。主动开口（冲动动机）路径没有 `【老师本轮消息】`：`turn_section` 换成由同一份 history 推导的 `【对话状态】`（老师的最后一条消息已回复 / 还没有回复 / 最近没有新消息）+ `build_thought_motive_block()` 的动机块。
 
 `【老师本轮消息】` **按来源分套：**
 
@@ -251,6 +252,7 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
 | 节日 / 生日   | `build_festival_instruction()`               | `[app/proactive/festival.py](app/proactive/festival.py)` |
 | goal 回访   | `build_goal_instruction()`                   | `[app/proactive/goal.py](app/proactive/goal.py)`         |
 | 同轮补充      | `build_continue_instruction()`               | `[app/proactive/followup.py](app/proactive/followup.py)` |
+| 主动开口（冲动动机） | `【对话状态】` + `build_thought_motive_block()`，无 `【老师本轮消息】` | `[app/planner/prompts.py](app/planner/prompts.py)`       |
 
 
 欢迎时段文案还会用到 `[app/proactive/slots.py](app/proactive/slots.py)` 的 `SLOT_LABELS`。调度入口：`[app/proactive/scheduler.py](app/proactive/scheduler.py)`（idle / care / goal / festival）、`[app/proactive/loop.py](app/proactive/loop.py)`（festival / sleep 补发）。
@@ -719,6 +721,8 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 ### `life`
 
 墙钟驱动的阿洛娜内状态（教室发呆 / 看着老师 / 想事 / 休息 / 操作电脑）。老师的 `chat` / `transcript` / `interact` 是世界事件：投递前先快照，快照进 Planner 的【阿洛娜此刻】。墙钟 tick 无待处理冲动时只推进内状态并推 `presence`（Track 1），不调 Planner、不 `speak`。主动事件写入至多一条冲动，由循环决定开口或只换脸。听写打开不冻结生活。`interrupt` 投递 `teacher_interrupt`，不把活动改成看着老师。老师原文不写入 `life.json`。与关系气候分文件落盘。
+
+开口时间戳按通道记在 `life.json` 的 `spoke_at`（`direct` / `message` 各一支），只在台词真实送达时盖章：面对面在 `Orchestrator._deliver_spoken()`（经 ws `send` 成功后），QQ 在 `_deliver_spoken()` 的 `link.send_items` 成功后与 QQ 管线 `_finish()` 送达后。思考材料按通道渲染「距她上次与老师面对面说话 / 距她上次在QQ上说话」，并写出面对面窗口与 QQ 的连接现状、对话状态（老师的最后一条消息已回复 / 未回复）。思考开口的两条硬保护：思考调用进行中她又说了话、老师的最后一条消息还没有回复时，`urge` 不入冲动；此外不设开口静默时间窗。
 
 她自己的一天写在 `life_journal.json`（约 48 条或 24 小时）：活动变化、心事出现或放下、开口短句、老师打断时只记「老师开口」。危机内容不入档。Planner 在【近期对话】旁看到【阿洛娜的记忆】。`arona.json` 最多三条短陈述（教室里做过什么、还没放下的担心、已经放下的担心），注入【阿洛娜的记忆】，和【长期记忆】分开，不进抽取 schema。
 

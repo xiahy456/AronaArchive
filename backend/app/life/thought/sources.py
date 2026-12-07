@@ -91,9 +91,12 @@ class SourceContext:
     """Facts the caller already loaded. This module does not touch listen buffers."""
 
     teacher_online: bool = False
+    qq_connected: bool = False
     climate: str = ""
     seconds_since_teacher: float | None = None
-    seconds_since_arona: float | None = None
+    seconds_since_arona_direct: float | None = None
+    seconds_since_arona_message: float | None = None
+    dialogue_state: str = ""
     journal: tuple[str, ...] = ()
     notes: tuple[str | tuple[str, datetime | None], ...] = ()
     turns: tuple[tuple, ...] = ()
@@ -281,11 +284,24 @@ def _today(
     ctx: SourceContext,
     seen: dict[str, bool],
 ) -> list[str]:
-    rows = [_keep("老师在线" if ctx.teacher_online else "老师不在", seen)]
+    rows = [
+        _keep("面对面窗口在线" if ctx.teacher_online else "面对面窗口不在线", seen),
+        _keep("QQ已连接" if ctx.qq_connected else "QQ未连接", seen),
+    ]
     if ctx.seconds_since_teacher is not None:
         rows.append(_keep(f"距老师上次说话{_ago(ctx.seconds_since_teacher)}", seen))
-    if ctx.seconds_since_arona is not None:
-        rows.append(_keep(f"距她上次与老师面对面说话{_ago(ctx.seconds_since_arona)}", seen))
+    if ctx.seconds_since_arona_direct is not None:
+        rows.append(
+            _keep(f"距她上次与老师面对面说话{_ago(ctx.seconds_since_arona_direct)}", seen)
+        )
+    if ctx.seconds_since_arona_message is not None:
+        rows.append(
+            _keep(f"距她上次在QQ上说话{_ago(ctx.seconds_since_arona_message)}", seen)
+        )
+    if ctx.dialogue_state == "unanswered":
+        rows.append(_keep("对话状态：老师的最后一条消息她还没有回复", seen))
+    elif ctx.dialogue_state == "answered":
+        rows.append(_keep("对话状态：老师的最后一条消息她已经回复过了", seen))
     if kind == "consolidate":
         journal = list(ctx.journal)
     elif kind in {"spontaneous", "arrived"}:

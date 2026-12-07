@@ -297,6 +297,10 @@ class _Engine:
     def __init__(self, impulse: Impulse) -> None:
         self.state = InnerState(pending_impulse=impulse)
         self.store = _Store()
+        self.stamps: list[str] = []
+
+    def note_arona_spoke(self, method: str, at=None) -> None:
+        self.stamps.append(method)
 
 
 class _Orch:
@@ -418,8 +422,8 @@ class _PlanOrch:
         )
 
 
-def _qq_state(orch: _PlanOrch, link: object):
-    state = _State(_Orch("sent", "message"), _Engine(_impulse()), _Hub(), link)  # type: ignore[arg-type]
+def _qq_state(orch: _PlanOrch, link: object, engine: _Engine | None = None):
+    state = _State(_Orch("sent", "message"), engine or _Engine(_impulse()), _Hub(), link)  # type: ignore[arg-type]
     state.orchestrator = orch
     state.generation_kind = ""
     state.generation_owner = ""
@@ -473,7 +477,8 @@ async def test_send_interrupt_keeps_remainder() -> None:
 async def test_quiet_batches_then_delivers() -> None:
     orch = _PlanOrch()
     link = _FastLink()
-    pipe = QqPipeline(_qq_state(orch, link), generate_sec=0.06, deliver_sec=0.18)
+    engine = _Engine(_impulse())
+    pipe = QqPipeline(_qq_state(orch, link, engine=engine), generate_sec=0.06, deliver_sec=0.18)
     try:
         await pipe.push("第一句", message_id="1")
         await pipe.push("第二句", message_id="2")
@@ -501,6 +506,8 @@ async def test_quiet_batches_then_delivers() -> None:
         _fail(f"parts {commit['parts']}")
     if len(orch.prepares) != 1 or len(orch.commits) != 1:
         _fail(f"one prepare and one commit, got {len(orch.prepares)} {len(orch.commits)}")
+    if engine.stamps != ["message"]:
+        _fail(f"a delivered line should stamp the message spoke clock, got {engine.stamps}")
     print("quiet batch ok")
 
 

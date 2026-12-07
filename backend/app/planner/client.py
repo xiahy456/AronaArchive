@@ -150,6 +150,7 @@ class PlannerClient:
                 renderer_enabled=self.renderer_enabled,
                 stage=stage or DEFAULT_STAGE,
                 patch=patch,
+                initiative=bool((motive_block or "").strip()),
             )
         payload: dict[str, Any] = {
             "model": model,

@@ -20,6 +20,8 @@ from app.planner import EMOTION_WHITELIST, normalize_emotion, parse_and_gate_int
 from app.planner.client import PlannerClient
 from app.planner.prompts import (
     PLANNER_PREFIX_DIRECT,
+    PLANNER_PREFIX_INITIATIVE_DIRECT,
+    PLANNER_PREFIX_INITIATIVE_RENDERER,
     PLANNER_PREFIX_RENDERER,
     PLANNER_SYSTEM,
     PLANNER_SYSTEM_BASE,
@@ -378,11 +380,69 @@ def main() -> None:
     assert "若老师问起自己在做什么" not in motive_msg
     assert "【输入性质】" in motive_msg
     assert "【输出前自检】" in motive_msg
-    assert "【阿洛娜想到的事情】\n老师还在吗" in motive_msg
+    assert "【阿洛娜想开口的原由】\n老师还在吗" in motive_msg
+    assert "不是一条等着回应的老师消息" in motive_msg
+    assert "【对话状态】" in motive_msg
+    assert "老师最近没有新消息" in motive_msg
     assert "【阿洛娜此刻】是她开口前的活动，不是旁白" in motive_msg
     assert "禁止把【阿洛娜此刻】或【未出口的心事】写进 draft" in motive_msg
     assert motive_msg.index("【阿洛娜此刻】") < motive_msg.index("【输入性质】")
-    assert "【阿洛娜想到的事情】\n（无）" in build_thought_motive_block("", "理由")
+    assert motive_msg.index("【对话状态】") < motive_msg.index("【阿洛娜想开口的原由】")
+    assert "【阿洛娜想开口的原由】\n（无）" in build_thought_motive_block("", "理由")
+
+    answered_msg = build_planner_user_message(
+        user_text="",
+        history=[
+            {"role": "user", "content": "老师还在吗", "time": "2026-08-24T10:13:05"},
+            {"role": "assistant", "content": "在的呀", "time": "2026-08-24T10:13:09"},
+        ],
+        memories=[],
+        knowledge=[],
+        now=frozen,
+        motive_block=motive,
+    )
+    assert (
+        "老师的最后一条消息已由阿洛娜回复（2026年8月24日 10:13:09）" in answered_msg
+    )
+    assert "还没有得到回复" not in answered_msg
+    assert "【老师本轮消息】" not in answered_msg
+
+    pending_msg = build_planner_user_message(
+        user_text="",
+        history=[
+            {"role": "user", "content": "老师还在吗", "time": "2026-08-24T10:13:05"},
+        ],
+        memories=[],
+        knowledge=[],
+        now=frozen,
+        motive_block=motive,
+    )
+    assert "老师的最后一条消息（2026年8月24日 10:13:05）还没有得到回复" in pending_msg
+
+    marker_only_msg = build_planner_user_message(
+        user_text="",
+        history=[
+            {"role": "user", "content": "她想提起：老师还在吗", "time": "2026-08-24T10:13:05"},
+            {"role": "assistant", "content": "在的呀", "time": "2026-08-24T10:13:09"},
+            {"role": "user", "content": "她想提起：别的事", "time": "2026-08-24T10:14:00"},
+        ],
+        memories=[],
+        knowledge=[],
+        now=frozen,
+        motive_block=motive,
+    )
+    assert "老师最近没有新消息" in marker_only_msg
+
+    initiative = select_planner_system(renderer_enabled=True, initiative=True)
+    assert "本轮没有新的老师消息" in initiative
+    assert "已经得到回复" in initiative
+    assert initiative == PLANNER_PREFIX_INITIATIVE_RENDERER + PLANNER_SYSTEM_BASE
+    initiative_direct = select_planner_system(renderer_enabled=False, initiative=True)
+    assert "本轮没有新的老师消息" in initiative_direct
+    assert initiative_direct == PLANNER_PREFIX_INITIATIVE_DIRECT + PLANNER_SYSTEM_BASE
+    assert "规划参谋" not in initiative_direct
+    assert "本轮没有新的老师消息" not in PLANNER_SYSTEM
+    assert "本轮没有新的老师消息" not in PLANNER_SYSTEM_DIRECT
 
     vision_msg = build_planner_user_message(
         user_text="屏幕上是什么？",

@@ -80,6 +80,7 @@ ACTIVITIES: frozenset[str] = frozenset(
         "using_computer",
     }
 )
+SPOKE_CHANNELS: frozenset[str] = frozenset({"direct", "message"})
 ATTENTIONS: frozenset[str] = frozenset(
     {"teacher", "self", "rumination", "diffuse"}
 )
@@ -252,7 +253,7 @@ class InnerState:
     rumination: list[Rumination] = field(default_factory=list)
     pending_impulse: Impulse | None = None
     can_hear: bool = False
-    last_spoke_at: datetime | None = None
+    spoke_at: dict[str, datetime] = field(default_factory=dict)
     last_event_at: datetime | None = None
     activity_since: datetime | None = None
 
@@ -290,6 +291,7 @@ class InnerState:
                 for item in self.rumination
             ],
             pending_impulse=copied_impulse,
+            spoke_at=dict(self.spoke_at),
         )
 
     def has_rumination(self) -> bool:
@@ -311,7 +313,11 @@ class InnerState:
                 self.pending_impulse.to_dict() if self.pending_impulse else None
             ),
             "can_hear": self.can_hear,
-            "last_spoke_at": format_life_dt(self.last_spoke_at),
+            "spoke_at": {
+                channel: format_life_dt(stamp)
+                for channel, stamp in self.spoke_at.items()
+                if channel in SPOKE_CHANNELS
+            },
             "last_event_at": format_life_dt(self.last_event_at),
             "activity_since": format_life_dt(self.activity_since),
         }
@@ -343,7 +349,25 @@ class InnerState:
             rumination=rumination,
             pending_impulse=pending,
             can_hear=bool(data.get("can_hear", False)),
-            last_spoke_at=parse_life_dt(data.get("last_spoke_at")),
+            spoke_at=_parse_spoke_at(data),
             last_event_at=parse_life_dt(data.get("last_event_at")),
             activity_since=parse_life_dt(data.get("activity_since")),
         )
+
+
+def _parse_spoke_at(data: dict[str, Any]) -> dict[str, datetime]:
+    """Per-channel spoke clocks. A legacy last_spoke_at string reads as direct."""
+    stamps: dict[str, datetime] = {}
+    raw = data.get("spoke_at")
+    if isinstance(raw, dict):
+        for channel, value in raw.items():
+            key = str(channel or "").strip()
+            if key not in SPOKE_CHANNELS:
+                continue
+            stamp = parse_life_dt(value)
+            if stamp is not None:
+                stamps[key] = stamp
+    legacy = parse_life_dt(data.get("last_spoke_at"))
+    if legacy is not None and "direct" not in stamps:
+        stamps["direct"] = legacy
+    return stamps

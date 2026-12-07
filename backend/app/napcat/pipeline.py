@@ -394,6 +394,8 @@ class QqPipeline:
             self._drop_journal()
         spoken = stored_content(sent_items, method=METHOD_MESSAGE)
         delivered = bool(spoken.strip()) and plan.action in {"speak", "crisis"}
+        if delivered:
+            self._note_life_spoke()
         qq_parts = self._qq_parts(pieces)
         self._log_round(plan, spoken if delivered else "")
         if orch is not None and hasattr(orch, "commit_chat"):
@@ -418,6 +420,16 @@ class QqPipeline:
         except Exception:
             logger.exception("qq finished-turn note failed")
         self._release_busy()
+
+    def _note_life_spoke(self) -> None:
+        """A QQ line that reached the teacher stamps the message spoke clock."""
+        engine = getattr(self.state, "life", None)
+        if engine is None:
+            return
+        try:
+            engine.note_arona_spoke(METHOD_MESSAGE)
+        except Exception:
+            logger.exception("life spoke stamp failed after qq delivery")
 
     def _log_round(self, plan: ChatPlan, spoken: str) -> None:
         if plan.action in {"silence", "refuse"}:
