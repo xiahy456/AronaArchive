@@ -124,9 +124,26 @@ python scripts/test_interact_unit.py       # 非对话 interact 白名单 / 摸�
 python scripts/test_affect_unit.py         # 情感质量评测夹具 / 规则 / judge 解析（不调 API）
 python scripts/eval_affect.py              # Planner 草稿情感质量：empathy / sycophancy / repair / boundary（需 planner Key；不达阈值非 0）
 python scripts/eval_affect.py --json-out logs/affect_eval.json
+python scripts/test_lover_message_eval_unit.py  # lover.md 单 Planner 评测脚本单测（不调 API）
+python scripts/eval_lover_message.py            # 30 条 lover.md / 单 Planner / QQ message 评测 + LLM judge
+python scripts/eval_lover_message.py --out-dir eval/results/lover_message_20261216
 ```
 
 确保服务已启动后再跑 `smoke_ws.py`。脚本会发送 `ping` / `chat` / `interact`，并打印响应。
+
+### lover.md 单 Planner / QQ message 评测
+
+[`scripts/eval_lover_message.py`](scripts/eval_lover_message.py) 读取 [`eval/lover_message_cases.json`](eval/lover_message_cases.json) 的 30 条独立单轮用户输入（日常、工作、亲密、危机边缘），并固定以下条件：
+
+- 只调用 Planner，`renderer_enabled=false`，不加载也不运行 Renderer；不跑同轮 continue 补句。若 Planner 把 `user_act` 判为 `crisis`，按后端 `prepare_chat` 的既有逻辑弃掉日常 draft 并再走一次危机 Planner，最终只保留并评审该轮最终回复。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
+- 固定 `stage="恋人"`、`personal_patch=""`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md)；不读取或回写当前 stance/dialogue/relationship/life 状态。
+- 通道固定为 `message`（QQ）：`teacher_method="message"`，桌面端不在线、QQ 可用，出站同样解析为 message。
+- 历史固定为空；非危机输入每条独立检索当前长期记忆（memory_v2）与知识库 RAG，背景状态块来自 memory_v2 的常驻状态。明确危机关键词和 Planner 判定的危机轮按后端行为不注入知识库（后一种保留本轮已检索到的记忆）。
+- 表情包按后端对话日志形式记录为 `（表情包：description）`，例如 `（表情包：抱抱）`。
+- 对每条最终回复，用与 Planner 相同的 `planner.model`、`planner.api_key` 和 API 地址独立调用一次评审模型（不重试）。评审看到该轮实际 Planner system prompt、实际 user prompt、老师输入和最终回复，按 10 分制输出 `{"score": 整数, "reason": 理由}`。
+- 脚本只把 `backend/data` 复制到临时目录后操作副本，不启动服务、不写入真实记忆/知识库/状态；结束时会对比 `backend/data` 与 `backend/logs` 的 sha256、大小和 mtime 指纹，有变化则非 0 退出。结果默认写入被 git 忽略的 `backend/eval/results/`（`report.json`、`report.md`、`results.jsonl`），不写入真实日志。
+
+> 当前后端的 `is_crisis_text()` 或 Planner 输出的 `user_act="crisis"` 会切到既有危机安全 Planner prompt（`PLANNER_SYSTEM_CRISIS`），优先级高于 lover overlay。样本 `crisis_edge_07` 专门覆盖明确危机关键词分支，其他危机边缘输入也可能被 Planner 标为 `crisis`；它们仍是同一 Planner 模型、无 Renderer、message 通道。报告会单独标出实际走 lover 与 crisis prompt 的条数，以及哪些条经过 crisis reroute；若只统计 `lover.md` 覆盖的回复，请以每条结果的 `planner.system_prompt_kind` 为准。
 
 ## 对话链路
 

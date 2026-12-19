@@ -55,6 +55,7 @@
 # logs
 /logs/
 backend/logs/
+backend/eval/results/
 /frontend/AronaArchive_WindowsClient/logs/*.log
 
 # pycache
