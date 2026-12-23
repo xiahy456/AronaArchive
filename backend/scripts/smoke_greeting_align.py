@@ -92,7 +92,6 @@ async def amain() -> int:
         payload = {
             "draft": card.text,
             "emotion": card.emotion,
-            "followup_ok": card.followup_ok,
         }
         print("intent:", json.dumps(payload, ensure_ascii=False))
         draft = card.text

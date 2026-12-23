@@ -174,15 +174,14 @@ def main() -> None:
     assert legacy is None
 
     raw = (
-        '{"draft":[{"emotion":"smile"},{"text":"考试让老师很沮丧，我陪在老师身边。"}],'
-        '"followup_ok":false}'
+        '{"draft":[{"emotion":"smile"},{"text":"考试让老师很沮丧，我陪在老师身边。"}]}'
     )
     card = parse_and_gate_intent(raw)
     assert card is not None
     assert card.text.startswith("考试")
     assert card.emotion == "smile"
     assert card.speaks is True
-    assert card.followup_ok is False
+    assert not hasattr(card, "followup_ok")
     assert card.user_act == "other"
     assert card.items[0].kind == "emotion"
     assert card.items[1].value == "考试让老师很沮丧，我陪在老师身边"
@@ -231,8 +230,8 @@ def main() -> None:
         '{"draft":[{"text":"光环是阿洛娜身份的一部分，我可以慢慢讲给老师听。"}],'
         '"followup_ok":true}'
     )
-    assert follow is not None and follow.followup_ok is True
-    assert follow.speaks is True
+    assert follow is not None and follow.speaks is True
+    assert not hasattr(follow, "followup_ok")
 
     silent_face = parse_and_gate_intent(
         '{"draft":[{"emotion":"smile"}],"followup_ok":true,'
@@ -241,11 +240,11 @@ def main() -> None:
     assert silent_face is not None
     assert silent_face.speaks is False
     assert silent_face.user_act == "depart"
-    assert silent_face.followup_ok is False
+    assert not hasattr(silent_face, "followup_ok")
     assert silent_face.emotion == "smile"
     assert resolve_life_action(silent_face) == "emotion_only"
     assert resolve_life_action(silent_face, suggested_silence=True) == "continue_activity"
-    silent_empty = parse_and_gate_intent('{"draft":[],"followup_ok":false}')
+    silent_empty = parse_and_gate_intent('{"draft":[],"followup_ok":true}')
     assert silent_empty is not None
     assert silent_empty.emotion == "normal"
     assert resolve_life_action(silent_empty) == "continue_activity"
@@ -293,6 +292,16 @@ def main() -> None:
     assert "reply_ok" not in PLANNER_SYSTEM
     assert "arona_emotion" not in PLANNER_SYSTEM
     assert "life_action" not in PLANNER_SYSTEM
+    for prompt in (
+        PLANNER_SYSTEM,
+        PLANNER_SYSTEM_DIRECT,
+        select_planner_system(renderer_enabled=True, initiative=True),
+        select_planner_system(renderer_enabled=False, initiative=True),
+        PLANNER_SYSTEM_CRISIS,
+    ):
+        assert "followup_ok" not in prompt
+    assert 'JSON：{"draft": [{"text": "..."}, ...], "user_act": string, "method": "direct" | "message"}' in PLANNER_SYSTEM
+    assert '"followup_ok"' not in PLANNER_SYSTEM_CRISIS
     assert "打电话" in PLANNER_SYSTEM
     assert "屏幕互动" in PLANNER_SYSTEM
     assert "touch" in PLANNER_SYSTEM

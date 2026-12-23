@@ -35,7 +35,7 @@ Climate = Literal[
     "steady",
 ]
 
-Action = Literal["speak", "continue", "initiate", "refuse", "silence"]
+Action = Literal["speak", "initiate", "refuse", "silence"]
 ProactiveKind = Literal[
     "idle",
     "breakfast",
@@ -457,7 +457,7 @@ def map_arona_act(
         if motive_kind == "festival":
             return "greeted"
         return "greeted"
-    if action not in {"speak", "continue"}:
+    if action != "speak":
         return None
     if user_act == "crisis":
         return None

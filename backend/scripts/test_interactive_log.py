@@ -81,7 +81,7 @@ def _seed_qq_trace() -> str:
             {"role": "user", "content": "【老师本轮消息】\n老师在吗"},
         ],
         planner_json=(
-            '{"draft":"在的，老师。","arona_emotion":"smile","followup_ok":false}'
+            '{"draft":"在的，老师。","arona_emotion":"smile","user_act":"other"}'
         ),
         renderer_prompt=[
             {"role": "system", "content": "你是阿洛娜"},
@@ -98,7 +98,7 @@ def test_pretty_json() -> None:
     pretty = pretty_json({"type": "chat", "content": "好"})
     if "\n" not in pretty or '"type": "chat"' not in pretty:
         _fail(f"object should be indented JSON: {pretty!r}")
-    from_text = pretty_json('{"draft":"陪老师","followup_ok":false}')
+    from_text = pretty_json('{"draft":"陪老师","user_act":"other"}')
     if "\n" not in from_text or '"draft": "陪老师"' not in from_text:
         _fail(f"JSON string should re-indent: {from_text!r}")
     if pretty_json(None) != "(none)":
@@ -122,7 +122,7 @@ def test_format_interactive_log_block() -> None:
             {"role": "system", "content": "你是规划参谋"},
             {"role": "user", "content": "【老师本轮消息】\n好"},
         ],
-        planner_json='{"draft":"嗯嗯，我在这儿等您。","arona_emotion":"smile","followup_ok":false}',
+        planner_json='{"draft":"嗯嗯，我在这儿等您。","arona_emotion":"smile","user_act":"other"}',
         renderer_prompt=[
             {"role": "system", "content": "你是阿洛娜"},
             {"role": "user", "content": "【意图草稿】\n嗯嗯，我在这儿等您。"},
@@ -154,7 +154,7 @@ def test_format_interactive_log_block() -> None:
         _fail(f"request JSON should start on next line:\n{block}")
     if '"content": "好"' not in block:
         _fail("request JSON should be pretty-printed")
-    if '"followup_ok": false' not in block:
+    if '"user_act": "other"' not in block:
         _fail("planner_json should be pretty-printed")
     if "嗯，我在这儿等您回来哦。" not in block:
         _fail("renderer_text should appear")
@@ -183,7 +183,7 @@ def test_format_planner_reasoning_in_interactive_log() -> None:
     update_trace(
         planner_prompt=[{"role": "system", "content": "你是规划参谋"}],
         planner_reasoning="老师在打招呼，直接回一句就好。",
-        planner_json='{"draft":"老师好。","arona_emotion":"smile","followup_ok":false}',
+        planner_json='{"draft":"老师好。","arona_emotion":"smile","user_act":"other"}',
     )
     block = format_interactive_log(
         {"type": "chat_response", "content": "老师好。"},
@@ -254,7 +254,7 @@ def test_format_renderer_disabled_is_none() -> None:
     )
     update_trace(
         planner_prompt=[{"role": "system", "content": "你是规划参谋"}],
-        planner_json='{"draft":"老师好，我在这儿。","arona_emotion":"smile","followup_ok":false}',
+        planner_json='{"draft":"老师好，我在这儿。","arona_emotion":"smile","user_act":"other"}',
     )
     payload = {
         "type": "chat_response",
@@ -547,7 +547,6 @@ def test_qq_undelivered_skips_relationship_commit() -> None:
             orch.planner.plan = AsyncMock(
                 return_value=IntentCard(
                     items=[DraftItem("text", "在的，老师。")],
-                    followup_ok=False,
                     user_act="other",
                     method="message",
                 )

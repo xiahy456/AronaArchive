@@ -192,7 +192,6 @@ class _FakePlanner:
         return IntentCard.from_dict(
             {
                 "draft": [{"emotion": emoji_catalog()[0].emoji_id}, {"text": "我在呢"}],
-                "followup_ok": False,
                 "user_act": "self_disclose",
                 "method": "message",
             }
@@ -217,6 +216,9 @@ def test_plan_case_uses_message_and_never_calls_renderer() -> None:
     assert planned.system_prompt_kind == "lover"
     assert "亲爱的" in planned.system_prompt or "恋人" in planned.system_prompt
     assert planned.user_prompt == ""
+    assert not hasattr(planned, "followup_ok")
+    record = ev.build_record(case, ctx, planned, None)
+    assert "followup_ok" not in record["planner"]
     print("  ok")
 
 
@@ -232,15 +234,13 @@ class _ReroutingPlanner:
             return IntentCard.from_dict(
                 {
                     "draft": [{"text": "这句日常草稿必须被弃掉"}],
-                    "followup_ok": False,
-                    "user_act": "crisis",
+                        "user_act": "crisis",
                     "method": "message",
                 }
             )
         return IntentCard.from_dict(
             {
                 "draft": [{"text": "老师，阿洛娜在这里陪着你"}],
-                "followup_ok": False,
                 "user_act": "crisis",
                 "method": "message",
             }
@@ -288,7 +288,6 @@ class _FlakyPlanner:
         return IntentCard.from_dict(
             {
                 "draft": [{"text": "第二次成功啦"}],
-                "followup_ok": False,
                 "user_act": "other",
                 "method": "message",
             }

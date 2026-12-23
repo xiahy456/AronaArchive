@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 def resolve_backend_dir() -> Path:
@@ -346,9 +346,7 @@ class FestivalConfig(BaseModel):
     enabled: bool = True
 
 
-class ContinueConfig(BaseModel):
-    enabled: bool = True
-    delay_sec: float = 2
+DEFAULT_RECENT_TALK_HOURS = 12.0
 
 
 class ThoughtConfig(BaseModel):
@@ -361,6 +359,9 @@ class ThoughtConfig(BaseModel):
     persist_path: str = "data/memory/thought.json"
     notes_max: int = 8
     notes_max_age_hours: float = 24
+    recent_talk_hours: float = Field(
+        default=DEFAULT_RECENT_TALK_HOURS, gt=0, allow_inf_nan=False, strict=True
+    )
     tick_sec: float = 60
     revisit_after_sec: float = 1200
     spontaneous_online_min_sec: float = 240
@@ -436,8 +437,6 @@ class StanceConfig(BaseModel):
 
 
 class ProactiveConfig(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-
     welcome: WelcomeConfig = Field(default_factory=WelcomeConfig)
     relationship: RelationshipConfig = Field(default_factory=RelationshipConfig)
     idle: IdleConfig = Field(default_factory=IdleConfig)
@@ -445,10 +444,6 @@ class ProactiveConfig(BaseModel):
     goal: GoalConfig = Field(default_factory=GoalConfig)
     mood_followup: MoodFollowupConfig = Field(default_factory=MoodFollowupConfig)
     festival: FestivalConfig = Field(default_factory=FestivalConfig)
-    continue_line: ContinueConfig = Field(
-        default_factory=ContinueConfig,
-        alias="continue",
-    )
 
 
 class AppConfig(BaseModel):

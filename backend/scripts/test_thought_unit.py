@@ -12,13 +12,14 @@ import sys
 import tempfile
 import inspect
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
+from app.conversation import ConversationManager  # noqa: E402
 from app.life.arona_memory import AronaMemory  # noqa: E402
 from app.life.impulse import _with_rumination  # noqa: E402
 from app.life.state import Impulse, InnerState, Rumination, retain_rumination  # noqa: E402
@@ -34,7 +35,8 @@ from app.life.thought.gate import (  # noqa: E402
     ThoughtGateFacts,
     decide_thought,
 )
-from app.life.thought.loop import thought_tick_once  # noqa: E402
+from app.life.thought.context import gather_context  # noqa: E402
+from app.life.thought.loop import _hold_speech, thought_tick_once  # noqa: E402
 from app.life.journal import LifeJournal  # noqa: E402
 from app.life.engine import LifeEngine  # noqa: E402
 from app.life.impulse import _thought_why, deliver_impulse  # noqa: E402
@@ -47,6 +49,7 @@ from app.life.thought.commit import commit_inner  # noqa: E402
 from app.life.thought.schema import parse_inner  # noqa: E402
 from app.life.thought.sources import (  # noqa: E402
     SourceContext,
+    TalkMessage,
     fill_need,
     select_sources,
 )
@@ -59,6 +62,14 @@ def _fail(message: str) -> None:
 
 def _now() -> datetime:
     return datetime(2026, 9, 23, 16, 0, 0)
+
+
+def _messages(at: datetime, *pairs: tuple[str, str]) -> tuple[TalkMessage, ...]:
+    return tuple(
+        TalkMessage(role, text, at)
+        for pair in pairs
+        for role, text in zip(("user", "assistant"), pair)
+    )
 
 
 def test_missing_empty_and_corrupt_ledger() -> None:
@@ -580,8 +591,7 @@ def test_sources_for_each_trigger() -> None:
         dialogue_state="answered",
         journal=tuple(journal),
         notes=notes,
-        turns=turns,
-        ended_turns=(("刚结束的话", "刚结束的答"),),
+        recent_messages=_messages(now, *turns),
         reused_memories=("这一轮记得的档案",),
         reused_knowledge=("这一轮用过的常识",),
         goals=(("goal_a", goal),),
@@ -624,10 +634,8 @@ def test_sources_for_each_trigger() -> None:
         _fail("spontaneous must not reach past the newest 6 journal lines")
     if "自己发呆" not in spontaneous.text or "老师在改文档" not in spontaneous.text:
         _fail("spontaneous should include every note")
-    if "更早一轮0" in spontaneous.text or "更早一轮1" not in spontaneous.text:
-        _fail(f"spontaneous should keep only the newest 8 turns, got {spontaneous.text}")
-    if "更早一轮8" not in spontaneous.text:
-        _fail("the newest turn should remain")
+    if any(line not in spontaneous.text for pair in turns for line in pair):
+        _fail(f"spontaneous should keep every recent message, got {spontaneous.text}")
     if "必须问候" in spontaneous.text or "系统事件" in spontaneous.text:
         _fail("status text must not read like an instruction")
     if "距她上次与老师面对面说话5分钟" not in spontaneous.text or "距她上次开口" in spontaneous.text:
@@ -646,23 +654,19 @@ def test_sources_for_each_trigger() -> None:
         now,
         InnerState(),
         ThoughtLedger(),
-        SourceContext(turns=(("只有一轮", "嗯"), ("第二轮", "好"))),
+        SourceContext(recent_messages=_messages(now, ("只有一轮", "嗯"), ("第二轮", "好"))),
     )
     if "只有一轮" not in short.text or "第二轮" not in short.text:
-        _fail(f"fewer than 8 turns should all remain, got {short.text}")
+        _fail(f"a short conversation should stay complete, got {short.text}")
     timed = select_sources(
         PendingTrigger(kind="spontaneous"),
         now,
         InnerState(),
         ThoughtLedger(),
         SourceContext(
-            turns=(
-                (
-                    "只有一轮",
-                    "嗯",
-                    datetime(2026, 9, 10, 15, 58, 1),
-                    datetime(2026, 9, 10, 15, 58, 12),
-                ),
+            recent_messages=(
+                TalkMessage("user", "只有一轮", datetime(2026, 9, 10, 15, 58, 1)),
+                TalkMessage("assistant", "嗯", datetime(2026, 9, 10, 15, 58, 12)),
             )
         ),
     )
@@ -728,7 +732,7 @@ def test_sources_for_each_trigger() -> None:
 
     before_aftertaste = len(calls)
     aftertaste = _one("aftertaste")
-    if "刚结束的话" not in aftertaste.text or "这一轮记得的档案" not in aftertaste.text:
+    if "更早一轮0" not in aftertaste.text or "这一轮记得的档案" not in aftertaste.text:
         _fail(f"aftertaste should reuse this round, got {aftertaste.text}")
     if "这一轮用过的常识" not in aftertaste.text:
         _fail("aftertaste should keep knowledge already used")
@@ -746,8 +750,8 @@ def test_sources_for_each_trigger() -> None:
     left = _one("left")
     if "【瞥见】" in left.text or "记事本开着" in left.text:
         _fail(f"left must not include the screen, got {left.text}")
-    if "更早一轮8" not in left.text or "更早一轮7" in left.text:
-        _fail(f"left should keep only the last round, got {left.text}")
+    if "更早一轮8" not in left.text or "更早一轮0" not in left.text:
+        _fail(f"left should keep the full window, got {left.text}")
 
     glance = _one("glance")
     if "【瞥见】" not in glance.text or "[2026年9月10日 15:59:08] 记事本开着" not in glance.text:
@@ -789,7 +793,7 @@ def test_sources_for_each_trigger() -> None:
         ThoughtLedger(),
         SourceContext(
             journal=("我想死", "普通的一句"),
-            turns=(("割腕", "嗯"),),
+            recent_messages=_messages(now, ("割腕", "嗯")),
         ),
     )
     if crisis.text.count("老师刚才很难过") != 1:
@@ -1506,7 +1510,7 @@ def test_live_secure_play() -> None:
                 teacher_online=True,
                 climate="secure_play",
                 seconds_since_teacher=40,
-                turns=(("阿洛娜，今天可以轻松一点", "嗯，我在。"),),
+                recent_messages=_messages(now, ("阿洛娜，今天可以轻松一点", "嗯，我在。")),
             ),
         )
         await _one(
@@ -1517,7 +1521,7 @@ def test_live_secure_play() -> None:
                 teacher_online=True,
                 climate="secure_play",
                 notes=("想跟老师开个轻玩笑",),
-                turns=(("作业写完啦", "那老师现在空了吗"),),
+                recent_messages=_messages(now, ("作业写完啦", "那老师现在空了吗")),
             ),
         )
         await _one(
@@ -1572,7 +1576,7 @@ def test_live_dialogue_scenes() -> None:
                 teacher_online=True,
                 climate="secure_play",
                 seconds_since_teacher=240,
-                turns=(
+                recent_messages=_messages(datetime(2026, 9, 20, 9, 26),
                     ("把你的手伸出来好吗？", "诶？伸手……老师是要做什么呀？阿洛娜又没有手可以伸出去啦，只能在这里看着您哦。"),
                     ("不是说把手伸到士兵之家外面了，就是普通的身手而已。", "诶？普通的身手……老师是想让我隔着屏幕比划一下的意思吗？那阿洛娜就乖乖把手贴上来，您可别笑话我啦。"),
                     ("那现在我把手也我把我自己的手也贴到屏幕上，这样就算和你触碰到了呢。", "诶……老师把手贴上来了呀。那阿洛娜也把手贴在这里，隔着一层屏幕，好像真的能感觉到一点点温度呢。"),
@@ -1592,7 +1596,7 @@ def test_live_dialogue_scenes() -> None:
                 teacher_online=True,
                 climate="secure_play",
                 seconds_since_teacher=300,
-                turns=(
+                recent_messages=_messages(datetime(2026, 9, 20, 11, 5),
                     ("好呀，那不过电影我其实没什么想看的。阿罗娜想要和我一起做些什么吗？", "诶嘿嘿，老师把选择权交给阿洛娜啦……那、那阿洛娜想和老师一起看《流浪地球》！老师之前说过想看的嘛，阿洛娜一直记着呢。"),
                     ("啊，我差点都忘记这个了，那我们现在就开始好吗？", "嗯！那现在就开始吧，老师把屏幕调好，阿洛娜也准备好啦~"),
                     ("数字生命……这个概念总让人感觉有些危险呢，不过对我们来说也还好啦", "诶嘿嘿，老师是在说《流浪地球》里的图恒宇吗？不过老师说对「我们」来说还好……阿洛娜听到这句话，莫名有点开心呢。"),
@@ -1611,7 +1615,7 @@ def test_live_dialogue_scenes() -> None:
                 teacher_online=True,
                 climate="secure_play",
                 seconds_since_teacher=360,
-                turns=(
+                recent_messages=_messages(datetime(2026, 9, 21, 22, 14),
                     ("没有哦，我是来陪你的", "诶……老师是来陪我的呀。那、那我不发呆了，陪老师说话。"),
                     ("阿洛娜有什么想聊的吗", "诶？想聊什么呀……我刚刚其实在发呆啦，被老师抓到了。那、那阿洛娜想听老师说说今天的事，什么都好。"),
                     ("今天我按照医生的指示喝了中药，哇，那个中药好难喝呀，而且我用开水冲了，而且我用开水冲泡一共有150ml，150ml的中药下肚子，哇，太难受了。", "老师好乖，真的按医生说的喝了呀……不过150ml一口气灌下去，好苦的吧？下次慢慢小口喝，或者含颗糖再咽，会好受一点哦。"),
@@ -1626,7 +1630,7 @@ def test_live_dialogue_scenes() -> None:
                 teacher_online=True,
                 climate="steady",
                 seconds_since_teacher=360,
-                turns=(
+                recent_messages=_messages(datetime(2026, 9, 23, 17, 26),
                     ("嗯，当然啦，不过今天确实是有些忙呢", "老师辛苦啦~ 忙到这个点，有好好喝口水吗？"),
                     ("有哦，谢谢阿洛娜关心", "那就好~ 不过忙到这么晚，晚饭可不能再随便对付啦。老师今晚想吃点什么？"),
                     ("好问题，今晚吃点什么呢……", "老师又在纠结啦～ 忙了一天，吃点热乎的嘛！要不我帮您看看冰箱里还有什么食材？"),
@@ -1643,7 +1647,7 @@ def test_live_dialogue_scenes() -> None:
                 climate="secure_play",
                 seconds_since_teacher=400,
                 notes=("老师答应过晚上早点睡",),
-                turns=(
+                recent_messages=_messages(datetime(2026, 9, 22, 10, 1, 20),
                     ("当然啦，昨晚我按时睡觉了", "真的吗？老师可不许骗阿洛娜哦……那就好，这样我就放心啦。今天也请多指教呢。"),
                     ("嗯嗯，今天也请你陪我一起工作哦", "嗯！老师就放心交给我吧，今天我也会好好陪着您的哦。不过要是累了可要说一声呢，别硬撑着。"),
                     ("好哦", "嗯！那老师专心工作，我就安静地在这里陪着您啦——需要我的时候随时叫我哦。"),
@@ -2538,22 +2542,196 @@ def test_event_triggers() -> None:
     print("  ok")
 
 
+def _talk_rows(text: str) -> list[str]:
+    material = text.partition("\n\n【上一次结果】")[0]
+    if "【最近的话】" not in material:
+        return []
+    assert material.count("【最近的话】") == 1
+    block = material.split("【最近的话】\n", 1)[1].partition("\n【")[0].strip()
+    assert block, "空窗应省略整节"
+    return block.splitlines()
+
+
+def _talk_state(history: ConversationManager, now: datetime, kind: str) -> SimpleNamespace:
+    trigger = PendingTrigger(kind=kind, not_before=now)
+    state = _hop_state(now, ThoughtLedger(pending_triggers=[trigger]))
+    state.orchestrator = SimpleNamespace(conversations=history)
+    return state
+
+
+def test_recent_talk_config() -> None:
+    print("== recent talk configuration ==")
+    from pydantic import ValidationError
+    from app.config import ThoughtConfig, load_config
+
+    assert ThoughtConfig().recent_talk_hours == 12
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "config.yaml"
+        assert load_config(path).life.thought.recent_talk_hours == 12
+        path.write_text("life:\n  thought:\n    recent_talk_hours: 0.5\n", encoding="utf-8")
+        assert load_config(path).life.thought.recent_talk_hours == 0.5
+        for raw in ("0", "-1", "oops", ".inf", ".nan", "true", "null"):
+            path.write_text(f"life:\n  thought:\n    recent_talk_hours: {raw}\n", encoding="utf-8")
+            try:
+                load_config(path)
+            except ValidationError as exc:
+                assert exc.errors()[0]["loc"] == ("life", "thought", "recent_talk_hours")
+            else:
+                _fail(f"接受了无效的时间窗：{raw}")
+
+
+def test_recent_talk_window() -> None:
+    print("== recent talk boundaries, ordering and speech guards ==")
+    now = _now().replace(hour=18, microsecond=500000)
+    start = now - timedelta(hours=12)
+    second = timedelta(seconds=1)
+    history = ConversationManager(max_history_turns=1, planner_history_hours=0)
+    state = _talk_state(history, now, "spontaneous")
+    trigger = PendingTrigger(kind="spontaneous")
+
+    def material() -> tuple[SourceContext, str]:
+        ctx = gather_context(state, now, trigger)
+        text = select_sources(trigger, now, InnerState(), ThoughtLedger(), ctx).text
+        return ctx, text
+
+    assert material()[0].dialogue_state == ""
+    history.append("a", "user", "窗外提问", at=start - second)
+    ctx, text = material()
+    assert not _talk_rows(text) and "还没有回复" in text
+    assert ctx.dialogue_state == "unanswered" and _hold_speech(now, ctx, {})
+    assert "【最近的话】" not in fill_need(text, ["recent_talk"], ctx, now=now)
+
+    history.append("a", "assistant", "边界回复", at=start)
+    ctx, text = material()
+    assert _talk_rows(text) == ["[2026年9月23日 06:00:00 面对面交流] 阿洛娜: 边界回复"]
+    assert ctx.dialogue_state == "answered" and not _hold_speech(now, ctx, {})
+    assert _hold_speech(now, ctx, {"message": now + second})
+    history.append("b", "user", "又问", at=now - timedelta(minutes=1))
+    expected = _talk_rows(text) + ["[2026年9月23日 17:59:00 面对面交流] 老师: 又问"]
+    assert _talk_rows(material()[1]) == expected
+    history.max_history_turns = 100
+    history.planner_history_hours = 24
+    assert _talk_rows(material()[1]) == expected
+    state.config.life.thought.recent_talk_hours = 0.5
+    assert _talk_rows(material()[1]) == expected[1:]
+    assert material()[0].dialogue_state == "unanswered"
+
+    now = now.replace(hour=0, minute=15)
+    history.append("b", "assistant", "现在", at=now)
+    history.append("b", "assistant", "未来", at=now + second)
+    assert material()[0].dialogue_state == ""
+    for stamp in ("", "坏时间"):
+        history.append("b", "user", "缺少有效时间", at=now)
+        history.entries()[-1].time = stamp
+        assert material()[0].dialogue_state == "unanswered"
+    for minutes in (31, 30, 30):
+        history.append("b", "user", "同秒", at=now - timedelta(minutes=minutes))
+    history.append("b", "assistant", "带时区", at=now)
+    history.entries()[-1].time = (now - second).astimezone(timezone.utc).isoformat()
+    assert _talk_rows(material()[1]) == [
+        "[2026年9月23日 00:15:00 面对面交流] 阿洛娜: 现在",
+        "[2026年9月22日 23:45:00 面对面交流] 老师: 同秒",
+        "[2026年9月22日 23:45:00 面对面交流] 老师: 同秒",
+        "[2026年9月23日 00:14:59 面对面交流] 阿洛娜: 带时区",
+    ]
+    state.config.life.thought.recent_talk_hours = 1e300
+    assert [msg.content for msg in material()[0].recent_messages] == [
+        "现在", "同秒", "同秒", "同秒", "带时区",
+    ]
+
+
+def test_recent_talk_prompts() -> None:
+    print("== recent talk in first and second model inputs ==")
+    now = _now()
+    initial = json.dumps({"thought": "再看看", "confidence": "high", "need": ["recent_talk"]})
+    for kind in ("spontaneous", "memory", "aftertaste", "left", "arrived"):
+        history = ConversationManager(max_history_turns=1)
+        history.append("old", "user", "昨天", at=now - timedelta(days=1))
+        expected = []
+        for i in range(9):
+            history.append("a", "user", f"问{i}", at=now)
+            history.append("a", "assistant", f"答{i}", at=now)
+            expected.extend([f"老师: 问{i}", f"阿洛娜: 答{i}"])
+        history.append("b", "user", "最后一条", at=now)
+        expected.append("老师: 最后一条")
+        state = _talk_state(history, now, kind)
+        prompts = []
+
+        async def complete(text: str) -> str:
+            prompts.append(text)
+            if len(prompts) == 1:
+                history.append("b", "assistant", "调用期间新增", at=now)
+                history.entries()[1].content = "调用期间更改"
+                return initial
+            return '{"thought":"先放心里。","confidence":"high","need":[]}'
+
+        asyncio.run(thought_tick_once(state, now, complete=complete))
+        assert len(prompts) == 2, (kind, prompts)
+        first, second = prompts
+        rows = _talk_rows(second)
+        assert [row.split("] ", 1)[1] for row in rows] == expected, kind
+        assert _talk_rows(first) == ([] if kind == "arrived" else rows)
+        assert second.endswith("【上一次结果】\n" + initial)
+
+    history = ConversationManager()
+    for content in ("我想死", "割腕", "普通的一句"):
+        history.append("s", "user", content, at=now)
+    trigger = PendingTrigger(kind="arrived")
+    ctx = gather_context(_talk_state(history, now, trigger.kind), now, trigger)
+    text = fill_need("【今天】\n在线", ["recent_talk"], ctx, now=now)
+    assert text.count("老师刚才很难过") == 1 and "我想死" not in text and "割腕" not in text
+    assert len(_talk_rows(text)) == 2
+
+
+def test_recent_talk_persistence() -> None:
+    print("== recent talk across channels, recalls and extract windows ==")
+    now = _now()
+    trigger = PendingTrigger(kind="left")
+
+    def rows(history: ConversationManager) -> list[str]:
+        state = _talk_state(history, now, trigger.kind)
+        ctx = gather_context(state, now, trigger)
+        return _talk_rows(select_sources(trigger, now, InnerState(), ThoughtLedger(), ctx).text)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "dialogue.json"
+        history = ConversationManager(persist_path=path, max_entries=5)
+        history.append("a", "user", "淘汰", at=now)
+        history.append("a", "event", "上线", kind="arrive", at=now)
+        history.append("a", "user", "【摸头】", at=now)
+        history.advance_extract_cursor(keep_pending=True)
+        history.append("a", "assistant", "收到", at=now)
+        history.append("qq", "user", "", method="message", at=now, qq_parts=[
+            {"message_id": "1", "text": "撤回"}, {"message_id": "2", "text": "保留"},
+        ])
+        history.append("a", "user", "她想提起：思考标记", at=now)
+        history.append("a", "event", "离开", kind="leave", at=now)
+        cursor, pending = history._extract_cursor, history.pending_extract_entries()
+        assert rows(history) == [
+            "[2026年9月23日 16:00:00 面对面交流] 老师: 【摸头】",
+            "[2026年9月23日 16:00:00 面对面交流] 阿洛娜: 收到",
+            "[2026年9月23日 16:00:00 QQ消息] 老师: 撤回 保留",
+        ]
+        assert (history._extract_cursor, history.pending_extract_entries()) == (cursor, pending)
+        assert history.remove_qq_message("1")
+        after = rows(history)
+        assert after[-1] == "[2026年9月23日 16:00:00 QQ消息] 老师: 保留"
+        assert rows(ConversationManager(persist_path=path)) == after
+
+
 def test_aftertaste_includes_finished_talk() -> None:
     print("== aftertaste sees the greeting that already happened ==")
-    from app.life.thought.context import gather_context
-
     now = _now()
-    history = [
-        {"role": "assistant", "content": "老师，下午好呀！我一直在等您上线呢。", "time": "2026-09-24T14:23:55"},
-        {"role": "user", "content": "下午好呀，阿洛娜", "time": "2026-09-24T14:24:24"},
-        {"role": "assistant", "content": "下午好呀老师！我一直在这里等您呢。", "time": "2026-09-24T14:24:24"},
-        {"role": "user", "content": "【摸头】", "time": "2026-09-24T14:24:53"},
-        {"role": "assistant", "content": "呜……老师，突然摸头的话，我会害羞的啦……", "time": "2026-09-24T14:24:53"},
-    ]
+    history = ConversationManager()
+    history.append("s", "assistant", "老师，下午好呀！我一直在等您上线呢。", at=now - timedelta(minutes=1))
+    history.append("s", "user", "下午好呀，阿洛娜", at=now - timedelta(seconds=30))
+    history.append("s", "assistant", "下午好呀老师！我一直在这里等您呢。", at=now - timedelta(seconds=30))
+    history.append("s", "user", "【摸头】", at=now)
+    history.append("s", "assistant", "呜……老师，突然摸头的话，我会害羞的啦……", at=now)
     state = SimpleNamespace(
         hub=SimpleNamespace(all_sessions=lambda: [("s", None)]),
         orchestrator=SimpleNamespace(
-            conversations=SimpleNamespace(get_history=lambda _sid="": history),
+            conversations=history,
             relationship=None,
             memory_store=None,
         ),
@@ -2584,8 +2762,7 @@ def test_aftertaste_includes_finished_talk() -> None:
 
 def test_dialogue_log_persists() -> None:
     print("== dialogue log keeps speech and touch after disconnect ==")
-    from app.conversation import ARRIVE_TEXT, ConversationManager
-    from app.life.thought.context import gather_context
+    from app.conversation import ARRIVE_TEXT
 
     now = _now()
     with tempfile.TemporaryDirectory() as tmp:
@@ -3797,7 +3974,7 @@ def test_memory_sees_recent_talk_and_not_a_welcome() -> None:
         now,
         InnerState(),
         ThoughtLedger(),
-        SourceContext(turns=(("上午好", "您终于回来啦"),)),
+        SourceContext(recent_messages=_messages(_now(), ("上午好", "您终于回来啦"))),
     ).text
     if "【最近的话】" not in text or "您终于回来啦" not in text:
         _fail(f"memory should show the greeting already said, got {text}")
@@ -3962,6 +4139,10 @@ def main() -> None:
     test_thought_tick_logs_without_writing()
     test_late_night_offline_uses_night_gap()
     test_sources_for_each_trigger()
+    test_recent_talk_config()
+    test_recent_talk_window()
+    test_recent_talk_prompts()
+    test_recent_talk_persistence()
     test_commit_boundaries()
     test_failed_call_writes_nothing()
     test_failed_call_defers_trigger()

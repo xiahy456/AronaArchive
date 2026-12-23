@@ -165,7 +165,6 @@ def test_honor_reply_ok_false() -> None:
     print("== interact honors empty text + emotion-only draft ==")
     card = IntentCard(
         items=[DraftItem("emotion", "shy")],
-        followup_ok=False,
         user_act="touch",
     )
     orch, conv, planner = _orchestrator(card)
@@ -212,7 +211,6 @@ def test_reply_ok_true_uses_draft() -> None:
             DraftItem("emotion", "shy"),
             DraftItem("text", "呜哇、老师突然摸头……好、好痒啦。"),
         ],
-        followup_ok=False,
         user_act="touch",
     )
     orch, conv, _planner = _orchestrator(card)

@@ -47,7 +47,7 @@ def default_outbound_method(
     client_online: bool = False,
 ) -> str:
     """Used only when the model omits method or writes something illegal."""
-    # QQ-originated turns (including continue) stay on QQ unless the model chooses.
+    # QQ-originated turns stay on QQ unless the model chooses otherwise.
     if normalize_method(inbound) == METHOD_MESSAGE:
         return METHOD_MESSAGE
     if proactive:

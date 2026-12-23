@@ -57,7 +57,6 @@ from .draft import (
     DraftItem,
     delivers,
     has_text,
-    join_texts,
     split_qq_clauses,
     stored_content,
     text_item,
@@ -95,12 +94,6 @@ from .proactive import (
     pick_welcome_closing_hint,
 )
 from .proactive.goal import history_follows_proactive_marker
-from .proactive.followup import (
-    HISTORY_CONTINUE_MARKER,
-    build_continue_instruction,
-    should_skip_continue,
-    too_similar,
-)
 from .prompt import (
     build_messages,
     build_renderer_messages,
@@ -200,7 +193,6 @@ class Orchestrator:
             "idle_count": 0,
             "care_count": 0,
             "goal_count": 0,
-            "continue_count": 0,
             "festival_count": 0,
             "mood_followup_count": 0,
             "interact_count": 0,
@@ -1053,28 +1045,13 @@ class Orchestrator:
                 client_online=client_online,
                 emit_emotion=True,
             )
-            decision = await self.commit_chat(
+            await self.commit_chat(
                 plan,
                 spoken=plan.text if delivered else "",
                 delivered=delivered,
                 qq_parts=qq_parts,
                 on_stored=_committed,
             )
-            if delivered and plan.action == "speak":
-                used = decision if decision is not None else plan.decision
-                await self._maybe_continue(
-                    session_id=session_id,
-                    intent=plan.intent,
-                    previous=plan.text,
-                    send=send,
-                    climate=used.climate if used is not None else None,
-                    decision=used,
-                    abort_check=abort_check,
-                    interrupt_ctx=interrupt_ctx,
-                    on_life_action=on_life_action,
-                    client_online=client_online,
-                    inbound_method=inbound_method,
-                )
             return True
         except asyncio.CancelledError:
             if not sealed:
@@ -1338,15 +1315,13 @@ class Orchestrator:
         climate_block: str = "",
         climate: str | None = None,
         decision: Decision | None = None,
-        continue_previous: str | None = None,
         context_tags: list[str] | None = None,
         interrupt_ctx: InnerState | None = None,
         on_life_action: LifeActionFn | None = None,
         client_online: bool = True,
-        inbound_method: str = "",
         motive_block: str = "",
     ) -> InitiateResult:
-        """Generate a system-event line (welcome / idle / care / goal / continue / interact).
+        """Generate a system-event line (welcome / idle / care / goal / interact).
 
         sent: a line was pushed (including silent interact with empty content).
         declined: care Planner refused (no fallback).
@@ -1527,7 +1502,6 @@ class Orchestrator:
                 # sticker still delivers on message, never on direct.
                 outbound_preview = resolve_outbound_method(
                     intent.method,
-                    inbound=inbound_method,
                     proactive=True,
                     client_online=client_online,
                 )
@@ -1569,20 +1543,9 @@ class Orchestrator:
             reset_trace()
             return "failed"
 
-        spoken_line = join_texts(items)
-        if kind == "continue" and too_similar(continue_previous or "", spoken_line):
-            logger.info(
-                "continue discarded session=%s reason=too_similar previous=%r cont=%r",
-                session_id,
-                continue_previous,
-                spoken_line,
-            )
-            reset_trace()
-            return "failed"
-
         method = self._resolve_outbound(
             intent,
-            inbound=inbound_method,
+            inbound="",
             proactive=True,
             client_online=client_online,
         )
@@ -1624,8 +1587,6 @@ class Orchestrator:
                     decision.user_act if decision is not None else "instrumental"
                 )
                 self.relationship.on_arona_action("speak", used_climate, user_act)
-            elif kind == "continue":
-                self.relationship.on_arona_action("continue", used_climate)
             else:
                 motive = None if kind == "welcome" else kind
                 self.relationship.on_arona_action(
@@ -1635,7 +1596,6 @@ class Orchestrator:
             "welcome": "welcome_count",
             "idle": "idle_count",
             "goal": "goal_count",
-            "continue": "continue_count",
             "festival": "festival_count",
             "mood_followup": "mood_followup_count",
             "interact": "interact_count",
@@ -1869,57 +1829,6 @@ class Orchestrator:
         climate = decision.climate if decision is not None else "steady"
         user_act = decision.user_act if decision is not None else "other"
         self.relationship.on_arona_action(action, climate, user_act)  # type: ignore[arg-type]
-
-    async def _maybe_continue(
-        self,
-        *,
-        session_id: str,
-        intent: IntentCard | None,
-        previous: str,
-        send: SendFn,
-        climate: str | None,
-        decision: Decision | None,
-        abort_check: AbortCheck | None = None,
-        interrupt_ctx: InnerState | None = None,
-        on_life_action: LifeActionFn | None = None,
-        client_online: bool = True,
-        inbound_method: str = "",
-    ) -> None:
-        if intent is None or not intent.followup_ok:
-            return
-        if not self.config.proactive.continue_line.enabled:
-            return
-        if not (previous or "").strip():
-            return
-        if should_skip_continue(previous):
-            logger.info(
-                "continue skipped session=%s reason=already_two_sentences",
-                session_id,
-            )
-            return
-        delay = float(self.config.proactive.continue_line.delay_sec or 0)
-        if delay > 0:
-            logger.info("continue delay session=%s sec=%s", session_id, delay)
-            await asyncio.sleep(delay)
-        if abort_check is not None and abort_check():
-            logger.info("continue aborted session=%s", session_id)
-            return
-        logger.info("continue start session=%s", session_id)
-        await self.handle_initiate(
-            session_id=session_id,
-            kind="continue",
-            instruction=build_continue_instruction(previous),
-            history_marker=HISTORY_CONTINUE_MARKER,
-            send=send,
-            retrieve_memory=False,
-            climate=climate,
-            decision=decision,
-            continue_previous=previous.strip(),
-            interrupt_ctx=interrupt_ctx,
-            on_life_action=on_life_action,
-            client_online=client_online,
-            inbound_method=inbound_method,
-        )
 
     def _stance_args(self) -> dict[str, str]:
         stance = getattr(self, "stance", None)

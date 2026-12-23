@@ -35,7 +35,6 @@ from .festival import (
     needs_rest_followup,
     parse_birthday_md,
 )
-from .followup import HISTORY_CONTINUE_MARKER, build_continue_instruction
 from .mood import (
     HISTORY_MOOD_MARKER,
     build_mood_instruction,
@@ -80,7 +79,6 @@ __all__ = [
     "CARE_MEMORY_QUERY",
     "ConnectionHub",
     "HISTORY_CARE_MARKER",
-    "HISTORY_CONTINUE_MARKER",
     "HISTORY_FESTIVAL_MARKER",
     "HISTORY_GOAL_MARKER",
     "HISTORY_IDLE_MARKER",
@@ -103,7 +101,6 @@ __all__ = [
     "build_care_instruction",
     "care_planner_declined",
     "care_window_specs",
-    "build_continue_instruction",
     "build_festival_instruction",
     "build_goal_instruction",
     "build_idle_instruction",

@@ -118,7 +118,6 @@ def _crisis_card() -> IntentCard:
             DraftItem("emotion", "worried"),
             DraftItem("text", "老师，阿洛娜在这里。"),
         ],
-        followup_ok=False,
         user_act=CRISIS_USER_ACT,
     )
 
@@ -238,7 +237,6 @@ def test_daily_planner_crisis_replans() -> None:
     print("== daily planner crisis discards draft and replans ==")
     daily = IntentCard(
         items=[DraftItem("text", "日常草稿不该发出")],
-        followup_ok=True,
         user_act=CRISIS_USER_ACT,
     )
 

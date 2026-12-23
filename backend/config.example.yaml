@@ -217,9 +217,6 @@ proactive:
     due_soon_sec: 3600
     mute_sec: 604800
     max_per_day: 1
-  continue:
-    enabled: false
-    delay_sec: 2
   festival:
     enabled: false
 
@@ -243,6 +240,7 @@ life:
   glance_interval_sec: 1200
   thought:
     enabled: true
+    recent_talk_hours: 12
     thinking: false
     timeout_sec: 120
     failure_backoff_sec: 600

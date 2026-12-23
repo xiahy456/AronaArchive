@@ -193,12 +193,11 @@ class PlannerClient:
                 )
                 return None
             logger.info(
-                "planner ok model=%s speaks=%s emotion=%s user_act=%s followup_ok=%s",
+                "planner ok model=%s speaks=%s emotion=%s user_act=%s",
                 model,
                 card.speaks,
                 card.emotion,
                 card.user_act,
-                card.followup_ok,
             )
             return card
         except Exception as exc:

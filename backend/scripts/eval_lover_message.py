@@ -153,7 +153,6 @@ class PlannedReply:
     context_used: str = ""
     emotion: str = DEFAULT_EMOTION
     user_act: str = ""
-    followup_ok: bool = False
     fallback: bool = False
     planner_error: str | None = None
     raw_json: str = ""
@@ -613,7 +612,6 @@ async def plan_case(
 
     raw_method = card.method if card is not None else ""
     user_act = card.user_act if card is not None else ""
-    followup_ok = bool(card.followup_ok) if card is not None else False
     kind = "crisis" if used_crisis else "lover"
 
     if used_crisis:
@@ -644,7 +642,6 @@ async def plan_case(
             context_used=context_used,
             emotion=emotion,
             user_act=user_act,
-            followup_ok=followup_ok,
             fallback=fallback,
             planner_error=error,
             raw_json=raw_json,
@@ -668,7 +665,6 @@ async def plan_case(
             context_used=_compose_context_label(ctx, has_reply=True),
             emotion=DEFAULT_EMOTION,
             user_act="",
-            followup_ok=False,
             fallback=False,
             planner_error=error,
             raw_json=raw_json,
@@ -705,7 +701,6 @@ async def plan_case(
         context_used=context_used,
         emotion=card.emotion,
         user_act=user_act,
-        followup_ok=followup_ok,
         fallback=False,
         planner_error=error,
         raw_json=raw_json,
@@ -895,7 +890,6 @@ def build_record(
             "context_used": planned.context_used,
             "emotion": planned.emotion,
             "user_act": planned.user_act,
-            "followup_ok": planned.followup_ok,
             "fallback": planned.fallback,
             "rerouted_to_crisis": planned.rerouted_to_crisis,
             "discarded_raw_json": planned.discarded_raw_json,

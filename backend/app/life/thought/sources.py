@@ -32,7 +32,6 @@ from .store import PendingTrigger, ThoughtLedger
 
 CRISIS_LINE = "老师刚才很难过"
 JOURNAL_TAIL = 6
-TALK_TURNS = 8
 KNOWLEDGE_MAX = 2
 KNOWLEDGE_MARKS = ("基沃托斯", "学生")
 
@@ -87,6 +86,14 @@ _NEED_SECTION = {
 
 
 @dataclass(frozen=True)
+class TalkMessage:
+    role: str
+    content: str
+    at: datetime
+    method: str = "direct"
+
+
+@dataclass(frozen=True)
 class SourceContext:
     """Facts the caller already loaded. This module does not touch listen buffers."""
 
@@ -99,8 +106,7 @@ class SourceContext:
     dialogue_state: str = ""
     journal: tuple[str, ...] = ()
     notes: tuple[str | tuple[str, datetime | None], ...] = ()
-    turns: tuple[tuple, ...] = ()
-    ended_turns: tuple[tuple, ...] = ()
+    recent_messages: tuple[TalkMessage, ...] = ()
     reused_memories: tuple[str, ...] = ()
     reused_knowledge: tuple[str, ...] = ()
     goals: tuple[tuple[str, str], ...] = ()
@@ -313,15 +319,9 @@ def _today(
 
 
 def _talk(kind: str, ctx: SourceContext, seen: dict[str, bool]) -> list[str]:
-    if kind == "aftertaste":
-        turns = ctx.ended_turns
-    elif kind == "left":
-        turns = ctx.turns[-1:]
-    elif kind in {"spontaneous", "memory"}:
-        turns = ctx.turns[-TALK_TURNS:]
-    else:
+    if kind not in {"spontaneous", "memory", "aftertaste", "left"}:
         return []
-    return _format_turns(turns, seen)
+    return _format_messages(ctx.recent_messages, seen)
 
 
 def _archive(
@@ -413,49 +413,27 @@ def _need_rows(
     if header == "相关常识":
         return _knowledge("spontaneous", ctx.focus_text, ctx, seen)
     if header == "最近的话":
-        return _format_turns(ctx.turns[-TALK_TURNS:], seen)
+        return _format_messages(ctx.recent_messages, seen)
     del now
     return []
 
 
-def _format_turns(
-    turns: Sequence[tuple],
+def _format_messages(
+    messages: Sequence[TalkMessage],
     seen: dict[str, bool],
 ) -> list[str]:
     rows: list[str] = []
-    for turn in turns:
-        teacher = str(turn[0] or "") if turn else ""
-        arona = str(turn[1] or "") if len(turn) > 1 else ""
-        teacher_at = _talk_time(turn[2]) if len(turn) > 2 else None
-        arona_at = _talk_time(turn[3]) if len(turn) > 3 else None
-        teacher_method = turn[4] if len(turn) > 4 else ""
-        arona_method = turn[5] if len(turn) > 5 else ""
-        teacher_line = _keep(teacher, seen)
-        arona_line = _keep(arona, seen)
-        if teacher_line:
-            rows.append(_speak_line("老师", teacher_line, teacher_at, teacher_method))
-        if arona_line:
-            rows.append(_speak_line("阿洛娜", arona_line, arona_at, arona_method))
+    for message in messages:
+        text = _keep(message.content, seen)
+        if text:
+            who = "老师" if message.role == "user" else "阿洛娜"
+            rows.append(_speak_line(who, text, message.at, message.method))
     return rows
 
 
-def _speak_line(who: str, text: str, at: datetime | None, method: object = "") -> str:
+def _speak_line(who: str, text: str, at: datetime, method: str) -> str:
     label = method_label(method)
-    if at is None:
-        return f"[{label}] {who}: {text}"
     return f"[{format_full_datetime(at)} {label}] {who}: {text}"
-
-
-def _talk_time(raw: object) -> datetime | None:
-    if isinstance(raw, datetime):
-        return raw
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
 
 
 def _focus_text(

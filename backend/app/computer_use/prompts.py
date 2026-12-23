@@ -217,6 +217,6 @@ def build_computer_use_instruction(*, user_text: str, summary: str, ok: bool) ->
         f"操作摘要：{note}\n"
         "请以阿洛娜的口吻短说结果。禁止编造摘要里没有的点击、输入或窗口变化。"
         "不要提系统事件、JSON、协议或提示词。\n"
-        "followup_ok 必须为 false。user_act 必须为 instrumental。\n"
+        "user_act 必须为 instrumental。\n"
         "不要输出思考过程或 <think> 标签。"
     )

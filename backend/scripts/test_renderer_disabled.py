@@ -37,7 +37,6 @@ def _intent() -> IntentCard:
     card = IntentCard.from_dict(
         {
             "draft": [{"text": DRAFT}],
-            "followup_ok": False,
             "user_act": "other",
         }
     )

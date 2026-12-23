@@ -15,7 +15,7 @@ from types import SimpleNamespace
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
-from app.config import CareConfig, load_config  # noqa: E402
+from app.config import AppConfig, CareConfig, load_config  # noqa: E402
 from app.draft import DraftItem  # noqa: E402
 from app.memory.store import MemoryStore  # noqa: E402
 from app.planner.schema import parse_and_gate_intent  # noqa: E402
@@ -890,7 +890,7 @@ def test_busy_defers_impulse_speak() -> None:
 
 
 def test_config_loads() -> None:
-    print("== config idle / care / goal / continue ==")
+    print("== config idle / care / goal / mood_followup ==")
     cfg = load_config()
     if not cfg.proactive.idle.enabled:
         _fail("idle should default enabled")
@@ -939,12 +939,15 @@ def test_config_loads() -> None:
         _fail(f"mood cooldown {cfg.proactive.mood_followup.cooldown_sec}")
     if cfg.proactive.mood_followup.max_per_day != 1:
         _fail(f"mood max_per_day {cfg.proactive.mood_followup.max_per_day}")
-    if not cfg.proactive.continue_line.enabled:
-        _fail("continue should default enabled")
-    if cfg.proactive.continue_line.delay_sec != 2:
-        _fail(f"delay_sec {cfg.proactive.continue_line.delay_sec}")
     if not cfg.proactive.festival.enabled:
         _fail("festival should default enabled")
+    if hasattr(cfg.proactive, "continue_line"):
+        _fail("continue config should be removed")
+    legacy_cfg = AppConfig.model_validate(
+        {"proactive": {"continue": {"enabled": True, "delay_sec": 0}}}
+    )
+    if hasattr(legacy_cfg.proactive, "continue_line"):
+        _fail("legacy continue config should be ignored")
     print("  ok")
 
 
@@ -1734,8 +1737,8 @@ def test_festival_calendar_and_once(tmp: Path) -> None:
     print("  ok")
 
 
-def test_followup_ok_default_and_gate() -> None:
-    print("== followup_ok default false; draft gate ==")
+def test_followup_ok_ignored_in_intent_parse() -> None:
+    print("== followup_ok is ignored by the intent schema ==")
     legacy = parse_and_gate_intent(
         '{"user_emotion":"平静","topic":"问候","stance":"回应",'
         '"must_say":["问好"],"must_not":[],"facts_to_use":[],'
@@ -1748,8 +1751,8 @@ def test_followup_ok_default_and_gate() -> None:
     card = parse_and_gate_intent(raw)
     if card is None:
         _fail("card should parse")
-    if card.followup_ok:
-        _fail("followup_ok should default false")
+    if hasattr(card, "followup_ok"):
+        _fail("followup_ok should not exist on IntentCard")
     if card.text != "老师好，今天也请多指教":
         _fail(f"unexpected draft: {card.text!r}")
     if not card.speaks:
@@ -1760,43 +1763,28 @@ def test_followup_ok_default_and_gate() -> None:
         '"followup_ok":true}'
     )
     gated = parse_and_gate_intent(raw_ok)
-    if gated is None or not gated.followup_ok:
-        _fail("followup_ok true should survive parse")
+    if gated is None or not gated.speaks:
+        _fail("legacy extra followup_ok should be ignored")
+    if hasattr(gated, "followup_ok"):
+        _fail("legacy followup_ok must not reach IntentCard")
     silent_ok = parse_and_gate_intent('{"draft":[],"followup_ok":true}')
-    if silent_ok is None or silent_ok.followup_ok:
-        _fail("followup_ok must fold false on an empty draft")
+    if silent_ok is None or silent_ok.speaks:
+        _fail("legacy followup_ok must not change an empty draft")
     print("  ok")
 
 
-def test_continue_renderer_split_and_skip() -> None:
-    print("== continue: planner system event; renderer draft only; too_similar ==")
+def test_renderer_payload_gets_draft_only() -> None:
+    print("== renderer gets only the draft, never teacher or previous line ==")
     from app.planner.schema import IntentCard
     from app.prompt import build_renderer_messages
-    from app.proactive.followup import (
-        build_continue_instruction,
-        last_teacher_utterance,
-        should_skip_continue,
-        too_similar,
-    )
 
     previous = "老师今天过得真好！"
     history = [
         {"role": "user", "content": "我今天过得很好"},
         {"role": "assistant", "content": previous},
     ]
-    if last_teacher_utterance(history) != "我今天过得很好":
-        _fail("last teacher should skip Arona's previous line")
-
-    instruction = build_continue_instruction(previous)
-    if "【系统事件】" not in instruction or "上一句是：" not in instruction:
-        _fail("Planner continue instruction still needs system event + previous line")
-    if "与上一句不同的新信息" not in instruction:
-        _fail("continue instruction must require new information")
-    if "已经回答过的问题" not in instruction:
-        _fail("continue instruction must forbid re-asking answered questions")
-
     draft = "那明天要不要一起去买草莓牛奶？"
-    card = IntentCard(items=[DraftItem("text", draft)], followup_ok=False)
+    card = IntentCard(items=[DraftItem("text", draft)])
     cfg = load_config()
     msgs = build_renderer_messages(
         cfg,
@@ -1819,24 +1807,6 @@ def test_continue_renderer_split_and_skip() -> None:
         _fail("Renderer payload must not contain JSON intent card header")
     if "我今天过得很好" in payload or previous in payload:
         _fail("Renderer must not see teacher utterance or previous Arona line")
-
-    if not should_skip_continue("老师今天过得真好！还去了哪里呢？"):
-        _fail("two-sentence first reply should skip continue")
-    if not should_skip_continue("老师今天过得真好\n还去了哪里呢"):
-        _fail("newline-separated clauses should skip continue")
-    if should_skip_continue("老师今天过得真好！"):
-        _fail("one-sentence first reply should still allow continue")
-    if should_skip_continue(""):
-        _fail("empty previous is not a two-sentence skip")
-
-    if not too_similar("老师今天过得真好！", "老师今天过得真好"):
-        _fail("punctuation-only difference is similar")
-    if not too_similar("老师今天过得真好！", "老师今天过得真好呀~"):
-        _fail("near restatement should be similar")
-    if too_similar("老师今天过得真好！", "那明天要不要一起去买草莓牛奶？"):
-        _fail("new information should not be similar")
-    if too_similar("", "补一句"):
-        _fail("empty previous is not similar")
     print("  ok")
 
 
@@ -2155,8 +2125,8 @@ def main() -> None:
     test_list_by_category()
     test_goal_fire_rules()
     test_goal_importance_cooldown()
-    test_followup_ok_default_and_gate()
-    test_continue_renderer_split_and_skip()
+    test_followup_ok_ignored_in_intent_parse()
+    test_renderer_payload_gets_draft_only()
     with tempfile.TemporaryDirectory() as tmp:
         test_scheduler_persist_and_priority(Path(tmp))
         test_welcome_does_not_eat_idle_cooldown(Path(tmp))

@@ -786,7 +786,7 @@ async def test_emotion_only_message_delivers() -> None:
     if lookup_emoji(sticker_id) is None:
         _fail("missing sample sticker")
     card = parse_and_gate_intent(
-        '{"draft":[{"emotion":"%s"}],"followup_ok":true,'
+        '{"draft":[{"emotion":"%s"}],'
         '"user_act":"depart","method":"message"}' % sticker_id
     )
     if card is None or card.speaks:
@@ -1043,14 +1043,14 @@ def test_outbound_qq_fallback() -> None:
     )
     if got_online != METHOD_DIRECT:
         _fail(f"online client may keep direct, got {got_online}")
-    # continue after QQ: default stays on message even if client online
+    # proactive after QQ: default stays on message even if client online
     cont = default_outbound_method(
         inbound=METHOD_MESSAGE,
         proactive=True,
         client_online=True,
     )
     if cont != METHOD_MESSAGE:
-        _fail(f"QQ continue default must be message, got {cont}")
+        _fail(f"QQ proactive default must be message, got {cont}")
     print("outbound qq fallback ok")
 
 

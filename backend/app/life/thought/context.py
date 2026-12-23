@@ -23,9 +23,10 @@ import logging
 from datetime import datetime
 from typing import TYPE_CHECKING
 
+from ...config import DEFAULT_RECENT_TALK_HOURS
 from ..journal import journal_of
-from .sources import SourceContext
 from .schema import is_thought_history_marker
+from .sources import SourceContext, TalkMessage
 from .store import PendingTrigger
 
 if TYPE_CHECKING:
@@ -64,7 +65,9 @@ def gather_context(
                 continue
             at = getattr(note, "at", None)
             notes.append((text, at if isinstance(at, datetime) else None))
-    turns = _turns(state)
+    life_cfg = getattr(getattr(state, "config", None), "life", None)
+    hours = getattr(getattr(life_cfg, "thought", None), "recent_talk_hours", DEFAULT_RECENT_TALK_HOURS)
+    recent_messages, dialogue_state = _dialogue(state, now, hours)
     since_teacher = None
     if isinstance(teacher_at, datetime):
         since_teacher = max(0.0, (now - teacher_at).total_seconds())
@@ -79,11 +82,10 @@ def gather_context(
         seconds_since_teacher=since_teacher,
         seconds_since_arona_direct=_since(now, spoke.get("direct")),
         seconds_since_arona_message=_since(now, spoke.get("message")),
-        dialogue_state=_dialogue_state(turns),
+        dialogue_state=dialogue_state,
         journal=tuple(summaries),
         notes=tuple(notes),
-        turns=turns,
-        ended_turns=turns[-4:],
+        recent_messages=recent_messages,
         goals=goals,
         glance_text=_picked_glance[0],
         glance_at=_picked_glance[1],
@@ -98,20 +100,6 @@ def _since(now: datetime, stamp: object) -> float | None:
     if not isinstance(stamp, datetime):
         return None
     return max(0.0, (now - stamp).total_seconds())
-
-
-def _dialogue_state(turns: tuple[tuple, ...]) -> str:
-    """Whether the teacher's last logged line already has an Arona reply after it.
-
-    _turns pairs a teacher line with the next assistant line, so the trailing
-    pair is the whole answer: teacher text with no reply means the round is open.
-    """
-    if not turns:
-        return ""
-    last = turns[-1]
-    if not str(last[0] or "").strip():
-        return ""
-    return "answered" if str(last[1] or "").strip() else "unanswered"
 
 
 def _state_lines(state: "AppState") -> tuple[str, ...]:
@@ -168,55 +156,47 @@ def _memory_text(state: "AppState", trigger: PendingTrigger) -> str:
     return ""
 
 
-def _turns(state: "AppState") -> tuple[tuple, ...]:
+def _local_second(at: datetime) -> datetime:
+    if at.tzinfo is not None:
+        at = at.astimezone().replace(tzinfo=None)
+    return at.replace(microsecond=0)
+
+
+def _dialogue(
+    state: "AppState", now: datetime, hours: float
+) -> tuple[tuple[TalkMessage, ...], str]:
     conversation = getattr(getattr(state, "orchestrator", None), "conversations", None)
     if conversation is None:
-        return ()
+        return (), ""
     try:
-        history = list(conversation.get_history("") or [])
+        entries = conversation.entries()
     except Exception:
         logger.exception("thought dialogue read failed")
-        return ()
-    pairs: list[tuple] = []
-    pending_user = ""
-    pending_at: datetime | None = None
-    pending_method = ""
-    for msg in history:
-        role = str(msg.get("role") or "")
-        content = str(msg.get("content") or "").strip()
-        spoken_at = _message_time(msg)
-        spoken_method = str(msg.get("method") or "")
+        return (), ""
+
+    anchor = _local_second(now)
+    window_seconds = hours * 3600
+    messages: list[TalkMessage] = []
+    dialogue_state = ""
+    for entry in entries:
+        role = entry.role
+        content = (entry.content or "").strip()
+        if role not in {"user", "assistant"} or not content or is_thought_history_marker(content):
+            continue
+
+        # 回复状态取决于日志末尾的有效发言，过期或缺失时间都不解除待回复状态。
         if role == "user":
-            if is_thought_history_marker(content):
-                continue
-            if pending_user:
-                pairs.append((pending_user, "", pending_at, None, pending_method, ""))
-            pending_user = content
-            pending_at = spoken_at
-            pending_method = spoken_method
-        elif role == "assistant" and content:
-            if pending_user:
-                pairs.append(
-                    (pending_user, content, pending_at, spoken_at, pending_method, spoken_method)
-                )
-                pending_user = ""
-                pending_at = None
-                pending_method = ""
-            else:
-                pairs.append(("", content, None, spoken_at, "", spoken_method))
-    if pending_user:
-        pairs.append((pending_user, "", pending_at, None, pending_method, ""))
-    return tuple(pairs)
+            dialogue_state = "unanswered"
+        else:
+            dialogue_state = "answered" if dialogue_state == "unanswered" else ""
 
-
-def _message_time(msg: dict) -> datetime | None:
-    raw = str(msg.get("time") or "").strip()
-    if not raw:
-        return None
-    try:
-        return datetime.fromisoformat(raw)
-    except ValueError:
-        return None
+        try:
+            at = _local_second(datetime.fromisoformat((entry.time or "").strip()))
+        except (ValueError, OverflowError, OSError):
+            continue
+        if 0 <= (anchor - at).total_seconds() <= window_seconds:
+            messages.append(TalkMessage(role, content, at, entry.method))
+    return tuple(messages), dialogue_state
 
 
 def _goals(state: "AppState") -> tuple[tuple[str, str], ...]:

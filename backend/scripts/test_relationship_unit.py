@@ -353,8 +353,6 @@ def test_welcome_not_teased_and_speak_not_ratchet() -> None:
         _fail("goal initiate should be checked_in")
     if map_arona_act("initiate", "secure_play", motive_kind="mood_followup") != "checked_in":
         _fail("mood_followup initiate should be checked_in")
-    if map_arona_act("continue", "secure_play") != "followed_up":
-        _fail("continue should be followed_up")
     if map_arona_act("initiate", "secure_play", motive_kind="festival") != "greeted":
         _fail("festival initiate should be greeted")
     if ARONA_DELTAS["checked_in"][1] != 0.0 or ARONA_DELTAS["cared"][1] != 0.0:
@@ -367,8 +365,8 @@ def test_welcome_not_teased_and_speak_not_ratchet() -> None:
         _fail("depart speak should be gave_space")
     if map_arona_act("speak", "cling_risk", "other") != "followed_up":
         _fail("cling_risk speak should be followed_up, not gave_space")
-    if map_arona_act("continue", "fragile", "other") != "followed_up":
-        _fail("fragile continue should be followed_up, not gave_space")
+    if map_arona_act("speak", "fragile", "other") != "followed_up":
+        _fail("fragile speak should be followed_up, not gave_space")
     if map_arona_act("silence", "cling_risk", "short_ack") != "gave_space":
         _fail("cling_risk silence should still be gave_space")
     if ARONA_DELTAS["greeted"][2] != 0.0:
@@ -390,8 +388,7 @@ def test_intent_draft_gate() -> None:
         _fail("legacy must_say card without draft must fail")
 
     draft = parse_and_gate_intent(
-        '{"draft":[{"text":"我想先跟老师聊聊草莓牛奶，说说为什么喜欢它。"}],'
-        '"followup_ok":false}'
+        '{"draft":[{"text":"我想先跟老师聊聊草莓牛奶，说说为什么喜欢它。"}]}'
     )
     if draft is None:
         _fail("draft card should parse")

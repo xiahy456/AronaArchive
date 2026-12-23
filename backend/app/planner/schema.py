@@ -47,20 +47,11 @@ logger = logging.getLogger(__name__)
 _JSON_OBJECT_RE = re.compile(r"\{[\s\S]*\}")
 
 
-def _as_bool(value: object | None, default: bool = False) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"true", "1", "yes"}
-    return default
-
-
 @dataclass
 class IntentCard:
-    """V2.5 intent: an ordered draft element array + followup_ok + user_act."""
+    """V2.5 intent: an ordered draft element array + user_act + method."""
 
     items: list[DraftItem] = field(default_factory=list)
-    followup_ok: bool = False
     user_act: str = DEFAULT_USER_ACT
     method: str = ""
 
@@ -80,12 +71,8 @@ class IntentCard:
             return None
         method = normalize_method(data.get("method"))
         items = parse_draft(data.get("draft"), method=method or "direct")
-        followup_ok = _as_bool(data.get("followup_ok"), False)
-        if not has_text(items):
-            followup_ok = False
         return cls(
             items=items,
-            followup_ok=followup_ok,
             user_act=normalize_user_act(data.get("user_act")),
             method=method,
         )

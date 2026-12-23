@@ -13,7 +13,7 @@
 | **对话编排**      | `app/orchestrator.py`                    | 老师输入先快照内状态再进循环；关系决策 → Planner（含【阿洛娜此刻】）或本地 → 循环动作由 draft 推导 → 生成 / 空 ack |
 | **关系气候**      | `app/relationship/`                      | 信任/依赖/张力状态、事件 Δ 表、规则分类、气候分区与行动策略、JSON 落盘                  |
 | **生命循环**      | `app/life/`                              | 阿洛娜内状态、自己的一天、匣外瞥屏与可打断的电脑操作；墙钟 tick 无冲动只换脸 |
-| **主动事件**      | `app/proactive/`                         | 上线欢迎、空闲轻搭话、吃饭与睡觉照料、goal 回访、节日问候、同轮补充；连接表 + 调度落盘           |
+| **主动事件**      | `app/proactive/`                         | 上线欢迎、空闲轻搭话、吃饭与睡觉照料、goal 回访、节日问候；连接表 + 调度落盘           |
 | **Planner**   | `app/planner/`                           | DeepSeek 意图卡、情感白名单；只读气候档位与姿态，不见 A/B/C 数字                  |
 | **模型加载**      | `app/model_loader.py`                    | llama-cpp-python 加载 GGUF；启动时用 Renderer prompt 预热并复用前缀 KV  |
 | **WebSocket** | `app/ws_handler.py`                      | 会话连接、上线欢迎、消息分发、ASR 过滤接入                                   |
@@ -135,7 +135,7 @@ python scripts/eval_lover_message.py --out-dir eval/results/lover_message_202612
 
 [`scripts/eval_lover_message.py`](scripts/eval_lover_message.py) 读取 [`eval/lover_message_cases.json`](eval/lover_message_cases.json) 的 30 条独立单轮用户输入（日常、工作、亲密、危机边缘），并固定以下条件：
 
-- 只调用 Planner，`renderer_enabled=false`，不加载也不运行 Renderer；不跑同轮 continue 补句。若 Planner 把 `user_act` 判为 `crisis`，按后端 `prepare_chat` 的既有逻辑弃掉日常 draft 并再走一次危机 Planner，最终只保留并评审该轮最终回复。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
+- 只调用 Planner，`renderer_enabled=false`，不加载也不运行 Renderer。若 Planner 把 `user_act` 判为 `crisis`，按后端 `prepare_chat` 的既有逻辑弃掉日常 draft 并再走一次危机 Planner，最终只保留并评审该轮最终回复。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
 - 固定 `stage="恋人"`、`personal_patch=""`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md)；不读取或回写当前 stance/dialogue/relationship/life 状态。
 - 通道固定为 `message`（QQ）：`teacher_method="message"`，桌面端不在线、QQ 可用，出站同样解析为 message。
 - 历史固定为空；非危机输入每条独立检索当前长期记忆（memory_v2）与知识库 RAG，背景状态块来自 memory_v2 的常驻状态。明确危机关键词和 Planner 判定的危机轮按后端行为不注入知识库（后一种保留本轮已检索到的记忆）。
@@ -183,7 +183,7 @@ python scripts/eval_lover_message.py --out-dir eval/results/lover_message_202612
 
 Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/B/C 浮点或「提升信任度」。禁止把【阿洛娜此刻】或【未出口的心事】写进 draft。
 
-`action` 目前实际用到的是 `speak`（开口）、`silence`（沉默）、`initiate`（欢迎 / 空闲 / 照料 / goal 回访 / 节日）与 `continue`（同轮补一句）。欢迎与节日回写 `greeted`，空闲与 goal 回写 `checked_in`，照料回写 `cared`（均不抬依赖）；同轮补充回写 `followed_up`。
+`action` 目前实际用到的是 `speak`（开口）、`silence`（沉默）、`refuse`（拒绝）与 `initiate`（欢迎 / 空闲 / 照料 / goal 回访 / 节日）。欢迎与节日回写 `greeted`，空闲与 goal 回写 `checked_in`，照料回写 `cared`（均不抬依赖）；普通开口按 `user_act` 回写 `followed_up` / `gave_space` / `teased`。
 
 ## Prompt 部件
 
@@ -196,7 +196,7 @@ Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/
 | Renderer prompt | `build_renderer_messages()` | `[app/prompt.py](app/prompt.py)`                 |
 
 
-调用方是 `[app/orchestrator.py](app/orchestrator.py)`：客户端用户输入走 `handle_chat()`；主动开口效应器走 `handle_initiate()`（欢迎 / 节日 / 照料 / 回访经冲动入队后同一条嘴）；同轮补充走 `_maybe_continue()`。Planner 关闭或失败时走 `build_messages()`（本地单模型），不拼 Renderer prompt。
+调用方是 `[app/orchestrator.py](app/orchestrator.py)`：客户端用户输入走 `handle_chat()`；主动开口效应器走 `handle_initiate()`（欢迎 / 节日 / 照料 / 回访经冲动入队后同一条嘴）。Planner 关闭或失败时走 `build_messages()`（本地单模型），不拼 Renderer prompt。
 
 ```text
 用户 chat / 系统 instruction
@@ -229,7 +229,6 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
     {"emotion": "94c8ffa6977fd17e8b180b312cdddc28"},
     {"text": "老师想要先休息休息，还是有什么事情要做呢？"}
   ],
-  "followup_ok": false,
   "user_act": "self_disclose",
   "method": "message"
 }
@@ -237,7 +236,7 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
 
 - `draft` 是按语义分好句的元素数组：`{"text": ...}` 是一句台词（句尾 `。` `.` `，` `,` 已去除），`{"emotion": ...}` 是一次表情切换。空数组即本轮沉默。
 - `method=direct` 时 emotion 从 Spine 英文白名单选（`app/emotions.py`），第一个元素应是 emotion；`method=message` 时 emotion 填 QQ 表情包 `emoji_id`（对照 `data/knowledge/emoji/arona_emoji.json` 的 description），text 与 emotion 无数量与顺序要求，也可只发表情包。
-- 旧的 `arona_emotion` / `reply_ok` / `life_action` 字段已删除：是否开口由 draft 是否为空决定，`emotion_only` / `continue_activity` 由后端从 draft 推导。
+- 旧的 `arona_emotion` / `reply_ok` / `life_action` / `followup_ok` 字段已删除：是否开口由 draft 是否为空决定，`emotion_only` / `continue_activity` 由后端从 draft 推导。一轮回复内的多个文本和表情元素仍按序完整发送，不会因 `followup_ok` 再发起第二轮生成。
 
 
 | 部件                                     | 位置                                                   |
@@ -268,7 +267,6 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
 | 早/午/晚饭 / 睡觉提醒 | `build_care_instruction()` + `_CARE_INTENTS` | `[app/proactive/care.py](app/proactive/care.py)`         |
 | 节日 / 生日   | `build_festival_instruction()`               | `[app/proactive/festival.py](app/proactive/festival.py)` |
 | goal 回访   | `build_goal_instruction()`                   | `[app/proactive/goal.py](app/proactive/goal.py)`         |
-| 同轮补充      | `build_continue_instruction()`               | `[app/proactive/followup.py](app/proactive/followup.py)` |
 | 主动开口（冲动动机） | `【对话状态】` + `build_thought_motive_block()`，无 `【老师本轮消息】` | `[app/planner/prompts.py](app/planner/prompts.py)`       |
 
 
@@ -399,10 +397,9 @@ WebSocket 连接并发送 `connected` 后，若 `proactive.welcome.enabled` 为�
 | 午饭照料    | 11:30–13:00，每天一次                    | 短提醒吃饭，不催；闸门与间隔同早饭照料 |
 | 晚饭照料    | 17:30–19:00，每天一次                    | 短提醒吃晚饭，不催；闸门与间隔同早饭照料 |
 | 睡觉照料    | 23:00–23:20，每天一次                    | 提醒休息；允许在休息时段触发；历史 `【提醒】`；与午饭相同，相对欢迎再等 `idle.after_sec`；节日欢迎里的休息补发仍同一轮发出、不等间隔；Planner 见老师已交代过今晚休息则当天不再提醒；Planner 不可用时仍会提醒 |
-| 同轮补充    | Planner `followup_ok`（按「能否扩展」）      | 仅用户 chat 双模型路径、首句成功后最多再扩 1 句；本地回落 / 欢迎 / idle / care / goal / festival 不续说；历史 `【补充】`                                  |
 
 
-调度状态落 `data/memory/proactive.json`（含 `festival_done`）。跨日清当日节日标记。节日成功才标记；失败可下次再试。关闭：`proactive.idle.enabled` / `proactive.care.enabled` / `proactive.goal.enabled` / `proactive.continue.enabled` / `proactive.festival.enabled`。
+调度状态落 `data/memory/proactive.json`（含 `festival_done`）。跨日清当日节日标记。节日成功才标记；失败可下次再试。关闭：`proactive.idle.enabled` / `proactive.care.enabled` / `proactive.goal.enabled` / `proactive.festival.enabled`。
 
 ## ASR 脏文本过滤
 
@@ -490,7 +487,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `planner`      | 双模型 Planner（DeepSeek 意图卡）与轮次路由器                 |
 | `listen`       | 连续听写的静音提交与接话窗口                                  |
 | `life`         | 生命循环：内状态、自己的一天、阿洛娜侧记忆、低频瞥屏、电脑操作作为可打断活动 |
-| `proactive`    | 上线欢迎、关系气候、空闲搭话、照料、goal 回访、节日、同轮补充               |
+| `proactive`    | 上线欢迎、关系气候、空闲搭话、照料、goal 回访、节日               |
 | `napcat`       | QQ 私聊：老师 QQ 号、反向 WebSocket 路径与令牌                     |
 | `token_budget` | 注入 prompt 的 state / memory / knowledge / history 预算     |
 | `logging`      | 日志目录、文件名、级别与滚动                                  |
@@ -737,6 +734,10 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 ### `life`
 
+内心思考的【最近的话】以本次思考开始时刻为准，按本地时间精确到秒，包含窗口两端。自发、记忆、回味和离开时，首轮按日志顺序展示窗内已提交的面对面和 QQ 消息；其他触发可通过 `need=["recent_talk"]` 补取同一份快照。逐条判断，不补齐问答，空窗省略整节。回复状态仍根据保留的有效发言判断。
+
+窗口只覆盖 `conversation.max_entries` 保留的记录（事件也占用条数），独立于 `conversation.max_history_turns` 和 `conversation.planner_history_hours`。聊天密集时可缩短窗口以减少输入长度。修改 `config.yaml` 后重启后端生效。
+
 墙钟驱动的阿洛娜内状态（教室发呆 / 看着老师 / 想事 / 休息 / 操作电脑）。老师的 `chat` / `transcript` / `interact` 是世界事件：投递前先快照，快照进 Planner 的【阿洛娜此刻】。墙钟 tick 无待处理冲动时只推进内状态并推 `presence`（Track 1），不调 Planner、不 `speak`。主动事件写入至多一条冲动，由循环决定开口或只换脸。听写打开不冻结生活。`interrupt` 投递 `teacher_interrupt`，不把活动改成看着老师。老师原文不写入 `life.json`。与关系气候分文件落盘。
 
 开口时间戳按通道记在 `life.json` 的 `spoke_at`（`direct` / `message` 各一支），只在台词真实送达时盖章：面对面在 `Orchestrator._deliver_spoken()`（经 ws `send` 成功后），QQ 在 `_deliver_spoken()` 的 `link.send_items` 成功后与 QQ 管线 `_finish()` 送达后。思考材料按通道渲染「距她上次与老师面对面说话 / 距她上次在QQ上说话」，并写出面对面窗口与 QQ 的连接现状、对话状态（老师的最后一条消息已回复 / 未回复）。思考开口的两条硬保护：思考调用进行中她又说了话、老师的最后一条消息还没有回复时，`urge` 不入冲动；此外不设开口静默时间窗。
@@ -758,6 +759,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `think_hold_sec` | `120` | 「想某件事」活动最多持续秒数；心事条目本身保留 |
 | `glance_interval_sec` | `1200` | 两次瞥屏的最短间隔（秒）；听写不缩短 |
 | `thought.thinking` | `false` | 内心思考 LLM 是否开启思考；开启后输出上限不足 8192 时抬到 8192 |
+| `thought.recent_talk_hours` | `12` | 仅控制思考材料【最近的话】的回看小时数，须为有限正数，支持 `0.5` 等小数 |
 
 
 
@@ -840,17 +842,6 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `due_soon_sec`            | `3600`   | 老师应过后，带钟点的非照料事项可在约定前该秒数内再提一次；睡觉/早午晚饭类不走二次 goal |
 | `mute_sec`                | `604800` | 老师说「先别提」后静音该条的秒数（默认 7 天）  |
 | `max_per_day`        | `1`      | 每天最多回访次数                  |
-
-
-
-
-#### `continue`
-
-
-| 配置项         | 默认     | 说明                              |
-| ----------- | ------ | ------------------------------- |
-| `enabled`   | `true` | Planner 标 `followup_ok` 时是否再补一句 |
-| `delay_sec` | `2`    | 首句发出后再补一句的延迟（秒）                 |
 
 
 
@@ -946,7 +937,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 `interact` 的回复同样是 `chat_response`，`context_used` 含 `interact+pat_head`；Planner 判沉默（draft 只含一个 emotion 或为空）时 `content` 为空数组且带 `silence`，但 `emotion` 仍可用于换脸。对话进行中到达的 `interact` 会被丢弃；`interact` 生成中到达的 `chat` 会取消前者。
 
-连接后若欢迎开启，服务端会再推一条 `chat_response`（`context_used` 含 `welcome`，节日当天首次则为 `festival`；凌晨/深夜节日可能再跟一条 `sleep`）。空闲搭话 / 照料 / goal 回访同样推 `chat_response`（`context_used` 含 `idle` / `breakfast` / `lunch` / `dinner` / `sleep` / `goal`）。Planner 标 `followup_ok` 时，同一轮用户消息后可能再跟一条 `chat_response`（`context_used` 含 `continue`）。关系层决定沉默或 Planner draft 为空时仍发 `chat_response`，但 `content` 为空数组、`context_used` 为 `silence` / `refuse`，前端保持安静并解除等待。
+连接后若欢迎开启，服务端会再推一条 `chat_response`（`context_used` 含 `welcome`，节日当天首次则为 `festival`；凌晨/深夜节日可能再跟一条 `sleep`）。空闲搭话 / 照料 / goal 回访同样推 `chat_response`（`context_used` 含 `idle` / `breakfast` / `lunch` / `dinner` / `sleep` / `goal`）。关系层决定沉默或 Planner draft 为空时仍发 `chat_response`，但 `content` 为空数组、`context_used` 为 `silence` / `refuse`，前端保持安静并解除等待。
 
 若 `content` 被判定为 ASR 脏文本，仍返回 `chat_response`，但 `context_used` 为 `"asr_filter"`，且不会进入双模型链路。
 
@@ -961,4 +952,4 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 老师想要先休息休息，还是有什么事情要做呢？
 ```
 
-记忆抽取、`【近期对话】`、同轮补充等所有下游读的都是这份落库文本，不需要感知元素数组。
+记忆抽取、`【近期对话】` 等所有下游读的都是这份落库文本，不需要感知元素数组。
