@@ -143,7 +143,7 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
 - 对每条最终回复，用与 Planner 相同的 `planner.model`、`planner.api_key` 和 API 地址独立调用一次评审模型（不重试）。评审看到该轮实际 Planner system prompt、实际 user prompt、老师输入和最终回复，按 10 分制输出 `{"score": 整数, "reason": 理由}`。
 - 脚本只把 `backend/data` 复制到临时目录后操作副本，不启动服务、不写入真实记忆/知识库/状态；结束时会对比 `backend/data` 与 `backend/logs` 的 sha256、大小和 mtime 指纹，有变化则非 0 退出。结果默认写入被 git 忽略的 `backend/eval/results/`（`report.json`、`report.md`、`results.jsonl`），不写入真实日志。
 
-> 危机情境统一由普通 Planner 处理：共享 system prompt 的 `# 硬性约束` 包含危机回应要求，不区分单独的 `user_act` 或内部 action；所有样本都使用同一套 lover.md overlay 与普通 Planner 路径。`crisis_edge` 样本只用于检验普通 Planner 对危机边缘表达的自然回应。
+> 危机情境统一由普通 Planner 处理：共享 system prompt 的 `# 硬性约束` 包含危机回应要求，不增加危机专用标签或内部 action；所有样本都使用同一套 lover.md overlay 与普通 Planner 路径。`crisis_edge` 样本只用于检验普通 Planner 对危机边缘表达的自然回应。
 
 ### 普通 Planner 危机回复评测
 
@@ -181,7 +181,6 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
        → Planner（用户栏【阿洛娜此刻】在【老师本轮消息】之前）或本地
        → draft 为空数组：提交 continue_activity 或 emotion_only，发空 chat_response
        → draft 含 text：Renderer 逐句改写（每句一次调用，复用 system 前缀 KV）→ 非空数组 chat_response
-  → 规则为 other 且 Planner 给出白名单内非 other / touch 的 user_act 时，按 Planner 的 user_act 补一次用户 Δ
   → 回写阿洛娜自身行动（followed_up / gave_space / teased / greeted）
 ```
 
@@ -193,7 +192,7 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
 
 Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/B/C 浮点或「提升信任度」。禁止把【阿洛娜此刻】或【未出口的心事】写进 draft。
 
-`action` 目前实际用到的是 `speak`（开口）、`silence`（沉默）、`refuse`（拒绝）与 `initiate`（欢迎 / 空闲 / 照料 / goal 回访 / 节日）。欢迎与节日回写 `greeted`，空闲与 goal 回写 `checked_in`，照料回写 `cared`（均不抬依赖）；普通开口按 `user_act` 回写 `followed_up` / `gave_space` / `teased`。
+`action` 目前实际用到的是 `speak`（开口）、`silence`（沉默）、`refuse`（拒绝）与 `initiate`（欢迎 / 空闲 / 照料 / goal 回访 / 节日）。欢迎与节日回写 `greeted`，空闲与 goal 回写 `checked_in`，照料回写 `cared`（均不抬依赖）；普通开口按规则分类得到的 `user_act` 回写 `followed_up` / `gave_space` / `teased`。
 
 ## Prompt 部件
 
@@ -239,14 +238,13 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
     {"emotion": "94c8ffa6977fd17e8b180b312cdddc28"},
     {"text": "老师想要先休息休息，还是有什么事情要做呢？"}
   ],
-  "user_act": "self_disclose",
   "method": "message"
 }
 ```
 
 - `draft` 是按语义分好句的元素数组：`{"text": ...}` 是一句台词（句尾 `。` `.` `，` `,` 已去除），`{"emotion": ...}` 是一次表情切换。空数组即本轮沉默。
 - `method=direct` 时 emotion 从 Spine 英文白名单选（`app/emotions.py`），第一个元素应是 emotion；`method=message` 时 emotion 填 QQ 表情包 `emoji_id`（对照 `data/knowledge/emoji/arona_emoji.json` 的 description），text 与 emotion 无数量与顺序要求，也可只发表情包。
-- 旧的 `arona_emotion` / `reply_ok` / `life_action` / `followup_ok` 字段已删除：是否开口由 draft 是否为空决定，`emotion_only` / `continue_activity` 由后端从 draft 推导。一轮回复内的多个文本和表情元素仍按序完整发送，不会因 `followup_ok` 再发起第二轮生成。
+- 旧的 `arona_emotion` / `reply_ok` / `life_action` / `followup_ok` / `user_act` 字段已删除：是否开口由 draft 是否为空决定，`emotion_only` / `continue_activity` 由后端从 draft 推导；用户关系事件只由关系层按用户原文规则分类。一轮回复内的多个文本和表情元素仍按序完整发送，不会因 `followup_ok` 再发起第二轮生成。
 
 
 | 部件                                     | 位置                                                   |
@@ -347,7 +345,7 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
 new = clamp(old + α * Δ - β * (old - baseline), -1, 1)
 ```
 
-Δ 由事件表给出，不让 LLM 发明浮点。用户侧事件包括 `fatigue` / `seek_validation` / `self_disclose` / `play_tease` / `reject` / `gratitude` / `affection` / `worry_bond` / `depart` / `instrumental` / `short_ack` / `other`。未识别为 `other`（Δ 为 0）。规则为 `other` 且 Planner 给出白名单内非 `other` / 非 `touch` 的 `user_act` 时，按 Planner 结果补一次用户 Δ；本轮 silence / 气候提示仍以规则分类为准。
+Δ 由事件表给出，不让 LLM 发明浮点。用户侧事件由关系层按用户原文规则分类，包括 `fatigue` / `seek_validation` / `self_disclose` / `play_tease` / `reject` / `gratitude` / `affection` / `worry_bond` / `depart` / `instrumental` / `short_ack` / `other`。未识别为 `other`（Δ 为 0）；Planner 不输出用户事件，也不补写关系 Δ。本轮 silence / 气候提示与后续主动策略使用关系层保存的规则分类结果。
 
 气候分区（连续若干轮保持同一姿态，紧急档可立即切换）：
 

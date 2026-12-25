@@ -38,7 +38,6 @@ from app.prompt import (
     clip_inject_chunks,
 )
 from app.protocol import msg_chat_response
-from app.relationship.events import USER_ACT_WHITELIST, USER_ACT_WHITELIST_CSV, USER_DELTAS
 
 
 def main() -> None:
@@ -172,7 +171,8 @@ def main() -> None:
     assert legacy is None
 
     raw = (
-        '{"draft":[{"emotion":"smile"},{"text":"考试让老师很沮丧，我陪在老师身边。"}]}'
+        '{"draft":[{"emotion":"smile"},{"text":"考试让老师很沮丧，我陪在老师身边。"}],'
+        '"user_act":"affection"}'
     )
     card = parse_and_gate_intent(raw)
     assert card is not None
@@ -180,7 +180,7 @@ def main() -> None:
     assert card.emotion == "smile"
     assert card.speaks is True
     assert not hasattr(card, "followup_ok")
-    assert card.user_act == "other"
+    assert not hasattr(card, "user_act")
     assert card.items[0].kind == "emotion"
     assert card.items[1].value == "考试让老师很沮丧，我陪在老师身边"
 
@@ -232,12 +232,11 @@ def main() -> None:
     assert not hasattr(follow, "followup_ok")
 
     silent_face = parse_and_gate_intent(
-        '{"draft":[{"emotion":"smile"}],"followup_ok":true,'
-        '"user_act":"depart"}'
+        '{"draft":[{"emotion":"smile"}],"followup_ok":true}'
     )
     assert silent_face is not None
     assert silent_face.speaks is False
-    assert silent_face.user_act == "depart"
+    assert not hasattr(silent_face, "user_act")
     assert not hasattr(silent_face, "followup_ok")
     assert silent_face.emotion == "smile"
     assert resolve_life_action(silent_face) == "emotion_only"
@@ -249,15 +248,16 @@ def main() -> None:
     assert resolve_life_action(None) == "speak"
 
     # 缺 draft 键：硬失败，走本地回落
-    assert parse_and_gate_intent('{"followup_ok":false,"user_act":"other"}') is None
+    assert parse_and_gate_intent('{"followup_ok":false}') is None
 
-    bad_act = parse_and_gate_intent(
+    extra_field = parse_and_gate_intent(
         '{"draft":[{"text":"好的老师。"}],"followup_ok":false,'
-        '"user_act":"not_a_real_act"}'
+        '"user_act":"affection","method":"direct"}'
     )
-    assert bad_act is not None
-    assert bad_act.user_act == "other"
-    assert bad_act.text == "好的老师"  # 句尾标点被去除
+    assert extra_field is not None
+    assert not hasattr(extra_field, "user_act")
+    assert extra_field.method == "direct"
+    assert extra_field.text == "好的老师"  # 句尾标点被去除
 
     m = msg_chat_response("ok", emotion="shy")
     assert m["emotion"] == "shy"
@@ -296,17 +296,12 @@ def main() -> None:
         select_planner_system(renderer_enabled=False, initiative=True),
     ):
         assert "followup_ok" not in prompt
-    assert 'JSON：{"draft": [{"text": "..."}, ...], "user_act": string, "method": "direct" | "message"}' in PLANNER_SYSTEM
+        assert "user_act" not in prompt
+    assert 'JSON：{"draft": [{"text": "..."}, ...], "method": "direct" | "message"}' in PLANNER_SYSTEM
     assert "打电话" in PLANNER_SYSTEM
     assert "屏幕互动" in PLANNER_SYSTEM
-    assert "touch" in PLANNER_SYSTEM
-    assert "user_act" in PLANNER_SYSTEM
     assert "【当前时间】" in PLANNER_SYSTEM
     assert "非必要时不把完整公历年月日念出来" in PLANNER_SYSTEM
-    assert set(USER_ACT_WHITELIST) == set(USER_DELTAS)
-    for act in USER_ACT_WHITELIST:
-        assert act in PLANNER_SYSTEM
-    assert USER_ACT_WHITELIST_CSV
     assert PLANNER_SYSTEM == PLANNER_PREFIX_RENDERER + PLANNER_SYSTEM_BASE
     assert PLANNER_SYSTEM_DIRECT == PLANNER_PREFIX_DIRECT + PLANNER_SYSTEM_BASE
     assert PLANNER_SYSTEM_BASE in PLANNER_SYSTEM
@@ -325,7 +320,6 @@ def main() -> None:
         renderer_enabled=True, stage="挚友", patch="老师希望被叫小老师。"
     )
     assert "老师希望被叫小老师。" in patched
-    assert "crisis" not in USER_ACT_WHITELIST
     assert "明确或隐晦的自伤" in PLANNER_SYSTEM
     assert "明确或隐晦的自伤" in PLANNER_SYSTEM_DIRECT
     assert "draft 不得为空" in PLANNER_SYSTEM

@@ -39,7 +39,6 @@ from ..draft import (
     stored_content,
     text_item,
 )
-from ..relationship.events import DEFAULT_USER_ACT, normalize_user_act
 from .emotions import DEFAULT_EMOTION
 
 logger = logging.getLogger(__name__)
@@ -49,10 +48,9 @@ _JSON_OBJECT_RE = re.compile(r"\{[\s\S]*\}")
 
 @dataclass
 class IntentCard:
-    """V2.5 intent: an ordered draft element array + user_act + method."""
+    """V2.5 intent: an ordered draft element array and delivery method."""
 
     items: list[DraftItem] = field(default_factory=list)
-    user_act: str = DEFAULT_USER_ACT
     method: str = ""
 
     def __post_init__(self) -> None:
@@ -73,7 +71,6 @@ class IntentCard:
         items = parse_draft(data.get("draft"), method=method or "direct")
         return cls(
             items=items,
-            user_act=normalize_user_act(data.get("user_act")),
             method=method,
         )
 

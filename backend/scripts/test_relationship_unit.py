@@ -515,111 +515,33 @@ def test_preview_does_not_persist_recover_window(tmp: Path) -> None:
     print("  ok")
 
 
-def test_planner_user_act_backfill(tmp: Path) -> None:
-    print("== planner user_act backfill when rules say other ==")
-    other_line = "今天天气不错呢"
-
+def test_rule_classification_is_only_user_relationship_source(tmp: Path) -> None:
+    print("== rule classification alone updates user relationship state ==")
     engine = RelationshipEngine.from_path(
-        tmp / "rel_backfill.json", RelationshipSettings(beta=0.0)
+        tmp / "rel_rule_only.json", RelationshipSettings(beta=0.0)
     )
-    before = engine.state.trust
-    act, _ = engine.on_user_text(other_line)
-    if act != "other":
-        _fail(f"expected other, got {act}")
-    if abs(engine.state.trust - before) > 1e-9:
-        _fail("other should not change trust before backfill")
-    noted, backfilled = engine.note_planner_user_act("affection")
-    if noted != "affection" or not backfilled:
-        _fail(f"expected backfill affection, got {noted} {backfilled}")
-    if engine.state.last_user_act != "affection":
+    before = (engine.state.trust, engine.state.dependence, engine.state.tension)
+    act, decision = engine.on_user_text("今天天气不错呢")
+    if act != "other" or decision.user_act != "other":
+        _fail(f"expected other classification, got {act} {decision.user_act}")
+    after_other = (
+        engine.state.trust,
+        engine.state.dependence,
+        engine.state.tension,
+    )
+    if after_other != before:
+        _fail(f"other should not change A/B/C: {before} -> {after_other}")
+    if engine.state.last_user_act != "other":
         _fail(f"last_user_act={engine.state.last_user_act}")
-    if engine.state.trust <= before:
-        _fail("affection backfill should raise trust")
-    after_backfill = engine.state.trust
-    noted2, backfilled2 = engine.note_planner_user_act("affection")
-    if backfilled2:
-        _fail("second note_planner_user_act must not apply Δ again")
-    if abs(engine.state.trust - after_backfill) > 1e-9:
-        _fail("second note must not change trust")
 
-    stacked = RelationshipEngine.from_path(
-        tmp / "rel_no_stack.json", RelationshipSettings(beta=0.0)
-    )
-    _act, _ = stacked.on_user_text("谢谢")
-    after_rule = stacked.state.trust
-    noted, backfilled = stacked.note_planner_user_act("affection")
-    if backfilled:
-        _fail("must not backfill when rules already classified")
-    if stacked.state.last_user_act != "affection":
-        _fail("planner still overwrites last_user_act when rules hit")
-    if abs(stacked.state.trust - after_rule) > 1e-9:
-        _fail("must not stack affection Δ on gratitude")
-
-    noop = RelationshipEngine.from_path(
-        tmp / "rel_noop.json", RelationshipSettings(beta=0.0)
-    )
-    noop.on_user_text(other_line)
-    after_other = noop.state.trust
-    noted, backfilled = noop.note_planner_user_act("other")
-    if noted != "other" or backfilled:
-        _fail(f"other+other should not backfill, got {noted} {backfilled}")
-    if abs(noop.state.trust - after_other) > 1e-9:
-        _fail("other+other must not change trust")
-
-    invalid = RelationshipEngine.from_path(
-        tmp / "rel_invalid.json", RelationshipSettings(beta=0.0)
-    )
-    invalid.on_user_text(other_line)
-    after_invalid_rule = invalid.state.trust
-    noted, backfilled = invalid.note_planner_user_act("not_a_real_act")
-    if noted != "other" or backfilled:
-        _fail(f"invalid act should normalize to other, got {noted} {backfilled}")
-    if abs(invalid.state.trust - after_invalid_rule) > 1e-9:
-        _fail("invalid planner act must not change climate")
-
-    legacy = RelationshipEngine.from_path(
-        tmp / "rel_legacy.json", RelationshipSettings(beta=0.0)
-    )
-    legacy.on_user_text(other_line)
-    after_legacy_rule = (
-        legacy.state.trust,
-        legacy.state.dependence,
-        legacy.state.tension,
-    )
-    noted, backfilled = legacy.note_planner_user_act("crisis")
-    if noted != "other" or backfilled:
-        _fail("removed crisis act must normalize to other without backfill")
-    if legacy.state.last_user_act != "other":
-        _fail(f"expected last_user_act other, got {legacy.state.last_user_act}")
-    after_legacy = (
-        legacy.state.trust,
-        legacy.state.dependence,
-        legacy.state.tension,
-    )
-    if after_legacy != after_legacy_rule:
-        _fail("unknown act must not change A/B/C")
-
-    touch = RelationshipEngine.from_path(
-        tmp / "rel_touch.json", RelationshipSettings(beta=0.0)
-    )
-    touch.on_user_text(other_line)
-    after_touch_rule = touch.state.trust
-    noted, backfilled = touch.note_planner_user_act("touch")
-    if backfilled or touch.state.last_user_act != "other":
-        _fail("touch must not backfill an everyday chat")
-    if abs(touch.state.trust - after_touch_rule) > 1e-9:
-        _fail("touch skip must not change trust")
-
-    preview = RelationshipEngine.from_path(
-        tmp / "rel_preview_note.json", RelationshipSettings(beta=0.0)
-    )
-    preview_before = preview.state.trust
-    preview.preview_user_text(other_line)
-    noted, backfilled = preview.note_planner_user_act("affection")
-    if backfilled:
-        _fail("preview must not arm planner backfill")
-    if abs(preview.state.trust - preview_before) > 1e-9:
-        _fail("preview + note_planner must not apply Δ")
+    act, decision = engine.on_user_text("谢谢你还记得")
+    if act != "gratitude" or decision.user_act != "gratitude":
+        _fail(f"expected gratitude classification, got {act} {decision.user_act}")
+    if engine.state.trust <= before[0]:
+        _fail("rule-classified gratitude should apply its trust delta")
+    loaded = RelationshipStore(tmp / "rel_rule_only.json").load()
+    if loaded.last_user_act != "gratitude":
+        _fail(f"last_user_act should persist rule result, got {loaded.last_user_act}")
     print("  ok")
 
 
@@ -865,7 +787,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         test_preview_user_text_does_not_apply(Path(tmp))
         test_preview_does_not_persist_recover_window(Path(tmp))
-        test_planner_user_act_backfill(Path(tmp))
+        test_rule_classification_is_only_user_relationship_source(Path(tmp))
         test_engine_depart_then_ack(Path(tmp))
         test_engine_wait_then_hao(Path(tmp))
     test_config_loads()

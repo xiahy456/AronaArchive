@@ -785,8 +785,7 @@ async def test_emotion_only_message_delivers() -> None:
     if lookup_emoji(sticker_id) is None:
         _fail("missing sample sticker")
     card = parse_and_gate_intent(
-        '{"draft":[{"emotion":"%s"}],'
-        '"user_act":"depart","method":"message"}' % sticker_id
+        '{"draft":[{"emotion":"%s"}],"method":"message"}' % sticker_id
     )
     if card is None or card.speaks:
         _fail(f"emotion-only message card should parse as non-speaking: {card}")

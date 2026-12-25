@@ -37,7 +37,6 @@ def _intent() -> IntentCard:
     card = IntentCard.from_dict(
         {
             "draft": [{"text": DRAFT}],
-            "user_act": "other",
         }
     )
     if card is None:

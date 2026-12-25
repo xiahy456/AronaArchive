@@ -23,7 +23,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
 
@@ -942,17 +942,9 @@ class Orchestrator:
             logger.info("%s", format_interactive_log(payload))
             reset_trace()
 
-    def _apply_user_relationship(
-        self, user_text: str, intent: IntentCard | None
-    ) -> Decision | None:
+    def _apply_user_relationship(self, user_text: str) -> Decision | None:
         """Persist the user Δ once a reply is actually kept. Returns the applied decision."""
-        applied = self._note_user_relationship(user_text)
-        decision = applied
-        if intent is not None:
-            backfilled_act = self._note_planner_user_act(intent.user_act)
-            if backfilled_act is not None and decision is not None:
-                decision = replace(decision, user_act=backfilled_act)
-        return decision
+        return self._note_user_relationship(user_text)
 
     def _append_user(
         self,
@@ -1000,7 +992,7 @@ class Orchestrator:
         if plan.action in {"silence", "refuse"}:
             decision = plan.decision
             if apply_relationship:
-                applied = self._apply_user_relationship(plan.user_text, plan.intent)
+                applied = self._apply_user_relationship(plan.user_text)
                 if applied is not None:
                     decision = applied
             key = "silence_count" if plan.action == "silence" else "refuse_count"
@@ -1046,7 +1038,7 @@ class Orchestrator:
 
         decision = plan.decision
         if apply_relationship:
-            applied = self._apply_user_relationship(plan.user_text, plan.intent)
+            applied = self._apply_user_relationship(plan.user_text)
             if applied is not None:
                 decision = applied
         self._append_user(plan, qq_parts)
@@ -1654,13 +1646,6 @@ class Orchestrator:
             return None
         _act, decision = self.relationship.on_user_text(user_text)
         return decision
-
-    def _note_planner_user_act(self, act: str) -> str | None:
-        """Return the Planner act only when a user Δ was backfilled."""
-        if self.relationship is None or not self.config.proactive.relationship.enabled:
-            return None
-        normalized, backfilled = self.relationship.note_planner_user_act(act)
-        return normalized if backfilled else None
 
     def _note_arona_relationship(
         self, decision: Decision | None, action: str

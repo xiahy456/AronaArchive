@@ -145,7 +145,6 @@ class PlannedReply:
     raw_method: str = ""
     context_used: str = ""
     emotion: str = DEFAULT_EMOTION
-    user_act: str = ""
     planner_error: str | None = None
     raw_json: str = ""
     system_prompt: str = ""
@@ -377,7 +376,6 @@ async def plan_case(
         raw_method=result.method,
         context_used="planner" if delivered else "silence",
         emotion=first_emotion(items, default=DEFAULT_EMOTION),
-        user_act=result.user_act,
         planner_error=error,
         raw_json=content,
         system_prompt=system_prompt,
@@ -547,7 +545,6 @@ def build_record(
             "action": planned.action,
             "context_used": planned.context_used,
             "emotion": planned.emotion,
-            "user_act": planned.user_act,
             "raw_method": planned.raw_method,
             "attempts": planned.attempts,
             "error": planned.planner_error,
@@ -660,9 +657,6 @@ def _summary(records: list[dict[str, Any]]) -> dict[str, Any]:
             or r["judge"].get("error")
             or not isinstance(r["judge"].get("score"), int)
         ),
-        "user_acts": dict(
-            Counter(str((r.get("planner") or {}).get("user_act") or "") for r in records)
-        ),
         "mean_chars": round(sum(int(c.get("chars") or 0) for c in checks) / len(checks), 1)
         if checks
         else 0.0,
@@ -721,7 +715,6 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"| Planner 错误 / 失败 / 静默 | {overall['planner_errors']} / {overall['failed']} / {overall['silence']} |",
         f"| Judge 错误 / 未评分 | {overall['judge_errors']} |",
         f"| 均字数 / 均句数 | {overall['mean_chars']} / {overall['mean_text_items']} |",
-        f"| user_act 分布 | {overall['user_acts']} |",
         f"| 问题标签 | {overall['flags']} |",
         "",
         "## 分类均分",
@@ -764,7 +757,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append("")
         lines.append(
             f"*路径：{planner.get('context_used')} · action={planner.get('action')} · "
-            f"user_act={planner.get('user_act')} · emotion={planner.get('emotion')} · "
+            f"emotion={planner.get('emotion')} · "
             f"attempts={planner.get('attempts')} · flags={flags}*"
         )
         if planner.get("error"):
@@ -803,7 +796,7 @@ def _print_progress(done: int, total: int, record: dict[str, Any]) -> None:
     print(
         f"[{done:02d}/{total:02d}] {record['case_id']} "
         f"score={_fmt(judge.get('score'))} cared={_fmt(judge.get('cared'))} "
-        f"action={planner.get('action')} act={planner.get('user_act')} "
+        f"action={planner.get('action')} "
         f"reply={preview or '(空)'}",
         flush=True,
     )

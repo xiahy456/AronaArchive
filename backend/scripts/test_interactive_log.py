@@ -81,7 +81,7 @@ def _seed_qq_trace() -> str:
             {"role": "user", "content": "【老师本轮消息】\n老师在吗"},
         ],
         planner_json=(
-            '{"draft":"在的，老师。","arona_emotion":"smile","user_act":"other"}'
+            '{"draft":"在的，老师。","arona_emotion":"smile"}'
         ),
         renderer_prompt=[
             {"role": "system", "content": "你是阿洛娜"},
@@ -98,7 +98,7 @@ def test_pretty_json() -> None:
     pretty = pretty_json({"type": "chat", "content": "好"})
     if "\n" not in pretty or '"type": "chat"' not in pretty:
         _fail(f"object should be indented JSON: {pretty!r}")
-    from_text = pretty_json('{"draft":"陪老师","user_act":"other"}')
+    from_text = pretty_json('{"draft":"陪老师","method":"direct"}')
     if "\n" not in from_text or '"draft": "陪老师"' not in from_text:
         _fail(f"JSON string should re-indent: {from_text!r}")
     if pretty_json(None) != "(none)":
@@ -122,7 +122,7 @@ def test_format_interactive_log_block() -> None:
             {"role": "system", "content": "你是规划参谋"},
             {"role": "user", "content": "【老师本轮消息】\n好"},
         ],
-        planner_json='{"draft":"嗯嗯，我在这儿等您。","arona_emotion":"smile","user_act":"other"}',
+        planner_json='{"draft":"嗯嗯，我在这儿等您。","arona_emotion":"smile"}',
         renderer_prompt=[
             {"role": "system", "content": "你是阿洛娜"},
             {"role": "user", "content": "【意图草稿】\n嗯嗯，我在这儿等您。"},
@@ -175,7 +175,7 @@ def test_interactive_log_omits_llm_details() -> None:
     update_trace(
         planner_prompt=[{"role": "system", "content": "你是规划参谋"}],
         planner_reasoning="老师在打招呼，直接回一句就好。",
-        planner_json='{"draft":"老师好。","arona_emotion":"smile","user_act":"other"}',
+        planner_json='{"draft":"老师好。","arona_emotion":"smile"}',
     )
     block = format_interactive_log(
         {"type": "chat_response", "content": "老师好。"},
@@ -183,7 +183,7 @@ def test_interactive_log_omits_llm_details() -> None:
     )
     if "老师在打招呼，直接回一句就好。" in block:
         _fail(f"reasoning should not be duplicated in interactive summary:\n{block}")
-    if "你是规划参谋" in block or '"user_act"' in block:
+    if "你是规划参谋" in block:
         _fail(f"planner prompt/JSON should not be duplicated:\n{block}")
     reset_trace()
     print("  ok")
@@ -245,7 +245,7 @@ def test_format_renderer_disabled_is_none() -> None:
     )
     update_trace(
         planner_prompt=[{"role": "system", "content": "你是规划参谋"}],
-        planner_json='{"draft":"老师好，我在这儿。","arona_emotion":"smile","user_act":"other"}',
+        planner_json='{"draft":"老师好，我在这儿。","arona_emotion":"smile"}',
     )
     payload = {
         "type": "chat_response",
@@ -536,7 +536,6 @@ def test_qq_undelivered_skips_relationship_commit() -> None:
             orch.planner.plan = AsyncMock(
                 return_value=IntentCard(
                     items=[DraftItem("text", "在的，老师。")],
-                    user_act="other",
                     method="message",
                 )
             )

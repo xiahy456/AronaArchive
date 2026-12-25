@@ -55,8 +55,8 @@ def test_prompts_include_shared_crisis_guidance() -> None:
                 _fail(f"{label} prompt missing {needle!r}")
     if "PLANNER_SYSTEM_CRISIS" in globals():
         _fail("dedicated crisis prompt should not exist")
-    if "→ crisis" in PLANNER_SYSTEM_DIRECT:
-        _fail("user_act guidance must not contain crisis enum")
+    if "user_act" in PLANNER_SYSTEM or "user_act" in PLANNER_SYSTEM_DIRECT:
+        _fail("Planner prompt must not include user_act")
     print("  ok")
 
 
@@ -70,11 +70,6 @@ def test_crisis_enum_removed() -> None:
         _fail("crisis must not remain in follow-up skip reasons")
     if classify_user_act("阿洛娜，我不想活了。") == "crisis":
         _fail("rule classifier must not produce crisis")
-    normalized = IntentCard.from_dict(
-        {"draft": [{"text": "老师"}], "user_act": "crisis", "method": "direct"}
-    )
-    if normalized is None or normalized.user_act != "other":
-        _fail(f"unknown crisis user_act must normalize to other: {normalized!r}")
     print("  ok")
 
 
@@ -133,7 +128,6 @@ def _orch(*, planner: MagicMock) -> Orchestrator:
     )
     relationship.preview_user_text.return_value = ("other", preview)
     relationship.on_user_text.return_value = ("other", preview)
-    relationship.note_planner_user_act.return_value = ("other", False)
     relationship.on_arona_action.return_value = "followed_up"
     cfg = AppConfig(model=ModelConfig(enabled=False))
     cfg.proactive.relationship.enabled = True
@@ -161,7 +155,6 @@ def test_keyword_input_uses_single_ordinary_planner() -> None:
                 DraftItem("emotion", "worried"),
                 DraftItem("text", "老师，我在。"),
             ],
-            user_act="other",
             method="direct",
         )
     )

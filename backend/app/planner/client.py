@@ -206,11 +206,10 @@ class PlannerClient:
             logger.warning("planner parse/gate failed model=%s", model)
             return None
         logger.info(
-            "planner ok model=%s speaks=%s emotion=%s user_act=%s",
+            "planner ok model=%s speaks=%s emotion=%s",
             model,
             card.speaks,
             card.emotion,
-            card.user_act,
         )
         return card
 

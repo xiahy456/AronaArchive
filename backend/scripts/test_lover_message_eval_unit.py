@@ -173,7 +173,6 @@ class _FakePlanner:
         return IntentCard.from_dict(
             {
                 "draft": [{"emotion": emoji_catalog()[0].emoji_id}, {"text": "我在呢"}],
-                "user_act": "self_disclose",
                 "method": "message",
             }
         )
@@ -198,12 +197,14 @@ def test_plan_case_uses_message_and_never_calls_renderer() -> None:
     assert "亲爱的" in planned.system_prompt or "恋人" in planned.system_prompt
     assert planned.user_prompt == ""
     assert not hasattr(planned, "followup_ok")
+    assert not hasattr(planned, "user_act")
     record = ev.build_record(case, ctx, planned, None)
     assert "followup_ok" not in record["planner"]
+    assert "user_act" not in record["planner"]
     print("  ok")
 
 
-class _CrisisActPlanner:
+class _LegacyExtraFieldPlanner:
     enabled = True
 
     def __init__(self) -> None:
@@ -214,7 +215,7 @@ class _CrisisActPlanner:
         return IntentCard.from_dict(
             {
                 "draft": [{"text": "老师，阿洛娜在这里陪着你"}],
-                "user_act": "crisis",
+                "user_act": "affection",
                 "method": "message",
             }
         )
@@ -228,7 +229,7 @@ def test_plan_case_keeps_single_call_for_crisis_wording() -> None:
         memory_block="【相关回忆】\n- 相关回忆",
         knowledge=["本轮知识"],
     )
-    planner = _CrisisActPlanner()
+    planner = _LegacyExtraFieldPlanner()
     planned = asyncio.run(ev.plan_case(planner, case, ctx))
     assert len(planner.calls) == 1
     only = planner.calls[0]
@@ -237,7 +238,7 @@ def test_plan_case_keeps_single_call_for_crisis_wording() -> None:
     assert only["knowledge"] == ["本轮知识"]
     assert only["memories"] == ["相关回忆"]
     assert planned.action == "speak"
-    assert planned.user_act == "other"
+    assert not hasattr(planned, "user_act")
     assert planned.system_prompt_kind == "lover"
     assert planned.response == "老师，阿洛娜在这里陪着你"
     assert planned.system_prompt == ev.select_planner_system(
@@ -259,7 +260,6 @@ class _FlakyPlanner:
         return IntentCard.from_dict(
             {
                 "draft": [{"text": "第二次成功啦"}],
-                "user_act": "other",
                 "method": "message",
             }
         )
@@ -409,7 +409,6 @@ def test_summary_shape() -> None:
         record["planner"].update(
             {
                 "action": "speak",
-                "user_act": "other",
                 "context_used": "planner",
                 "raw_method": "message",
             }

@@ -139,7 +139,6 @@ class PlannedReply:
     raw_method: str = ""
     context_used: str = ""
     emotion: str = DEFAULT_EMOTION
-    user_act: str = ""
     planner_error: str | None = None
     raw_json: str = ""
     system_prompt: str = ""
@@ -524,7 +523,6 @@ async def plan_case(
         system_prompt = _fallback_system_prompt()
 
     raw_method = card.method if card is not None else ""
-    user_act = card.user_act if card is not None else ""
     kind = "lover"
 
     if card is None:
@@ -537,7 +535,6 @@ async def plan_case(
             raw_method="",
             context_used=_compose_context_label(ctx, has_reply=True),
             emotion=DEFAULT_EMOTION,
-            user_act="",
             planner_error=error,
             raw_json=raw_json,
             system_prompt=system_prompt,
@@ -570,7 +567,6 @@ async def plan_case(
         raw_method=raw_method,
         context_used=context_used,
         emotion=card.emotion,
-        user_act=user_act,
         planner_error=error,
         raw_json=raw_json,
         system_prompt=system_prompt,
@@ -745,7 +741,6 @@ def build_record(
             ).hexdigest(),
             "context_used": planned.context_used,
             "emotion": planned.emotion,
-            "user_act": planned.user_act,
             "attempts": planned.planner_attempts,
             "error": planned.planner_error,
             "raw_json": planned.raw_json,
@@ -973,11 +968,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append("")
         planner = record.get("planner") or {}
         lines.append(
-            "*路径：{kind} · action={action} · user_act={act} · context={ctx} · "
+            "*路径：{kind} · action={action} · context={ctx} · "
             "raw_method={raw}*".format(
                 kind=planner.get("system_prompt_kind", ""),
                 action=planner.get("action", ""),
-                act=planner.get("user_act", ""),
                 ctx=planner.get("context_used", ""),
                 raw=planner.get("raw_method") or "（省略）",
             )

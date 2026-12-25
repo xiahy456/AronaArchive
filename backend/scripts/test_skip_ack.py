@@ -164,7 +164,6 @@ def test_relationship_silence_emits_continue_activity() -> None:
     relationship = MagicMock()
     relationship.preview_user_text.return_value = ("short_ack", preview)
     relationship.on_user_text.return_value = ("short_ack", preview)
-    relationship.note_planner_user_act.return_value = ("short_ack", False)
     orch.relationship = relationship
     planner = MagicMock()
     planner.enabled = True
@@ -203,7 +202,6 @@ def test_reply_ok_false_emits_life_action() -> None:
     orch.conversations.planner_history_hours = 6.0
     card = IntentCard(
         items=[DraftItem("emotion", "smile")],
-        user_act="short_ack",
     )
     planner = MagicMock()
     planner.enabled = True
@@ -363,12 +361,12 @@ def test_one_reply_per_turn_even_with_legacy_followup_config() -> None:
 
     single_legacy = (
         '{"draft":[{"text":"只有一句。"}],"followup_ok":true,'
-        '"user_act":"other","method":"direct"}'
+        '"method":"direct"}'
     )
     multi_legacy = (
         '{"draft":[{"emotion":"smile"},{"text":"第一句。"},'
         '{"emotion":"shy"},{"text":"第二句。"}],'
-        '"followup_ok":true,"user_act":"other","method":"direct"}'
+        '"followup_ok":true,"method":"direct"}'
     )
     for enabled in (False, True):
         asyncio.run(
