@@ -99,8 +99,8 @@ def test_compose_uses_draft_when_disabled() -> None:
         emotion="smile",
     )
     block = format_interactive_log(payload, elapsed=0.12)
-    if "renderer_text:\n(none)" not in block:
-        _fail(f"interactive log renderer_text should be (none):\n{block}")
+    if "renderer_text:" in block or "renderer_prompt:" in block:
+        _fail(f"renderer details should stay in llm-renderer.log:\n{block}")
     if f'"text": "{DRAFT_ITEM}"' not in block:
         _fail(f"interactive log response content should be draft:\n{block}")
     reset_trace()

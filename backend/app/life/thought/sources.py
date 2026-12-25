@@ -38,7 +38,6 @@ KNOWLEDGE_MARKS = ("基沃托斯", "学生")
 SECTION_ORDER = (
     "当前时间",
     "老师当前情况",
-    "触发",
     "阿洛娜此刻",
     "上一次想法",
     "她的笔记",
@@ -49,18 +48,6 @@ SECTION_ORDER = (
     "现状",
     "瞥见",
 )
-
-_WHY = {
-    "aftertaste": "回味已到点",
-    "arrived": "老师刚接上",
-    "left": "老师刚离开",
-    "glance": "刚瞥见屏幕",
-    "memory": "有一条还没在笔记里点名的档案",
-    "climate": "气氛刚变了",
-    "revisit": "这件事放得够久",
-    "spontaneous": "自发间隔到了",
-    "consolidate": "到了休息整理的时候",
-}
 
 _MOOD = {
     "calm": "平静",
@@ -185,8 +172,6 @@ def _sections(
     sections: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
     sections["当前时间"] = [_keep(format_clock_stamp(now), seen)]
     sections["老师当前情况"] = _state_rows(ctx, seen)
-    why = _WHY.get(kind, "到了该想一想的时候")
-    sections["触发"] = [_keep(f"{kind}。{why}", seen)]
     sections["阿洛娜此刻"] = _here(kind, inner, trigger, ctx, seen)
     sections["上一次想法"] = _previous(ledger, seen)
     sections["她的笔记"] = _notes(kind, ctx, seen)

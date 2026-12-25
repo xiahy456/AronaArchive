@@ -26,6 +26,7 @@ from dataclasses import dataclass
 import httpx
 
 from ..config import ExtractorConfig
+from ..logging_utils import LlmPurpose, log_llm_exchange
 from .prompts import ALL_EXTRACT_KINDS, GATE_SYSTEM
 
 logger = logging.getLogger(__name__)
@@ -70,12 +71,39 @@ async def decide_gate(config: ExtractorConfig, user_text: str) -> GateDecision:
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
+    extra = {
+        "temperature": payload["temperature"],
+        "max_tokens": payload["max_tokens"],
+    }
     try:
         async with httpx.AsyncClient(timeout=config.gate_timeout_sec) as client:
             resp = await client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
             data = resp.json()
-        content = data["choices"][0]["message"]["content"] or "{}"
+        message = data["choices"][0]["message"] or {}
+    except Exception as exc:
+        log_llm_exchange(
+            LlmPurpose.MEMORY_GATE,
+            prompt=payload["messages"],
+            response=None,
+            model=model,
+            error=exc,
+            extra=extra,
+        )
+        logger.warning("memory gate failed: %s", exc)
+        return GateDecision(remember=False, kinds=(), failed=True)
+
+    content = message.get("content") or "{}"
+    reasoning = message.get("reasoning_content") or ""
+    log_llm_exchange(
+        LlmPurpose.MEMORY_GATE,
+        prompt=payload["messages"],
+        response=content,
+        reasoning=reasoning if str(reasoning).strip() else None,
+        model=model,
+        extra=extra,
+    )
+    try:
         parsed = json.loads(content)
     except Exception as exc:
         logger.warning("memory gate failed: %s", exc)

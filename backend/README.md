@@ -898,7 +898,14 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 - 阿洛娜侧记忆：`data/memory/arona.json`
 - 主动调度：`data/memory/proactive.json`
 - 知识向量库：`data/knowledge/chroma/`（由 ingest 生成）
-- 运行日志：`logs/arona-backend.log`
+- 运行日志：`logs/arona-backend.log`（所有 LLM 调用都会写入 response；失败记录失败状态）
+- LLM 详细日志：完整记录 prompt、reasoning（缺省记为 `(none)`）与 response，按用途分开轮转，沿用 `logging.max_bytes` / `logging.backup_count`：
+  - `logs/llm-planner.log`、`logs/llm-thought.log`、`logs/llm-renderer.log`
+  - `logs/llm-computer-use-vision.log`、`logs/llm-computer-use-route.log`、`logs/llm-screen-glance.log`
+  - `logs/llm-turntaking-router.log`、`logs/llm-stance.log`
+  - `logs/llm-memory-gate.log`、`logs/llm-memory-filter.log`、`logs/llm-memory-summary.log`
+  - `logs/llm-memory-event.log`、`logs/llm-memory-state.log`、`logs/llm-memory-commitment.log`
+- 图片 prompt 在日志中只保留脱敏后的占位符，不写入二进制或 data URL。
 
 
 

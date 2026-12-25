@@ -28,6 +28,7 @@ import httpx
 
 from ..channel import method_label
 from ..config import PlannerConfig
+from ..logging_utils import LlmPurpose, log_llm_exchange
 from .rules import ACTION_IGNORE, ACTION_REPLY, ACTION_WAIT
 
 logger = logging.getLogger(__name__)
@@ -123,18 +124,41 @@ class LlmTurnRouter:
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
         }
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+        }
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-            content = data["choices"][0]["message"]["content"] or ""
-            action = _parse_action(content)
-            if action is None:
-                logger.warning("router parse failed raw=%s", content)
-                return None
-            logger.info("router llm action=%s raw=%s", action, content)
-            return action
+            message = data["choices"][0]["message"] or {}
         except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.TURNTAKING_ROUTER,
+                prompt=payload["messages"],
+                response=None,
+                model=payload["model"],
+                error=exc,
+                extra=extra,
+            )
             logger.warning("router llm call failed: %s", exc)
             return None
+
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or ""
+        log_llm_exchange(
+            LlmPurpose.TURNTAKING_ROUTER,
+            prompt=payload["messages"],
+            response=content,
+            reasoning=reasoning if str(reasoning).strip() else None,
+            model=payload["model"],
+            extra=extra,
+        )
+        action = _parse_action(content)
+        if action is None:
+            logger.warning("router parse failed model=%s", payload["model"])
+            return None
+        logger.info("router llm action=%s", action)
+        return action

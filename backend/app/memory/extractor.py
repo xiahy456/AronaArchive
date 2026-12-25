@@ -29,6 +29,7 @@ from typing import Any
 import httpx
 
 from ..config import ExtractorConfig, MemoryConfig
+from ..logging_utils import LlmPurpose, log_llm_exchange
 from ..query_time import format_extract_now, parse_content_datetimes
 from ..safety import is_crisis_text, turns_contain_crisis
 from ..taxonomy import normalize_memory_category
@@ -538,6 +539,12 @@ class MemoryExtractor:
             )
 
     async def _call_llm(self, system: str, user_payload: str) -> dict[str, Any]:
+        if system == STATE_SYSTEM:
+            purpose = LlmPurpose.MEMORY_STATE
+        elif system == COMMITMENT_SYSTEM:
+            purpose = LlmPurpose.MEMORY_COMMITMENT
+        else:
+            purpose = LlmPurpose.MEMORY_EVENT
         url = self.config.base_url.rstrip("/") + "/chat/completions"
         payload: dict[str, Any] = {
             "model": self.config.model,
@@ -554,11 +561,38 @@ class MemoryExtractor:
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=self.config.timeout_sec) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-        content = data["choices"][0]["message"]["content"] or "{}"
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=self.config.timeout_sec) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+                resp.raise_for_status()
+                data = resp.json()
+            message = data["choices"][0]["message"] or {}
+        except Exception as exc:
+            log_llm_exchange(
+                purpose,
+                prompt=payload["messages"],
+                response=None,
+                model=payload["model"],
+                error=exc,
+                extra=extra,
+            )
+            raise
+
+        raw_content = message.get("content")
+        content = str(raw_content or "{}")
+        reasoning = message.get("reasoning_content") or ""
+        log_llm_exchange(
+            purpose,
+            prompt=payload["messages"],
+            response=str(raw_content or ""),
+            reasoning=reasoning if str(reasoning).strip() else None,
+            model=payload["model"],
+            extra=extra,
+        )
         parsed = json.loads(content)
         if not isinstance(parsed, dict):
             return {}

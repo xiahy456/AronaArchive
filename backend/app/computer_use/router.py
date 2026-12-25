@@ -27,7 +27,7 @@ import httpx
 from ..config import ComputerUseConfig, PlannerConfig
 from ..channel import method_label
 from ..life.thought.schema import is_thought_history_marker
-from ..logging_utils import format_llm_exchange
+from ..logging_utils import LlmPurpose, log_llm_exchange
 from .schema import extract_json_object
 
 logger = logging.getLogger(__name__)
@@ -173,23 +173,38 @@ class ComputerUseRouter:
             "Authorization": f"Bearer {self.planner.api_key}",
             "Content-Type": "application/json",
         }
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+        }
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-            content = data["choices"][0]["message"]["content"] or ""
-            decision = parse_route_decision(content)
-            logger.info(
-                "%s",
-                format_llm_exchange(
-                    title="computer_use route",
-                    prompt=payload["messages"],
-                    response=content,
-                    extra={"computer_use": decision},
-                ),
-            )
-            return decision
+            message = data["choices"][0]["message"] or {}
         except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.COMPUTER_USE_ROUTE,
+                prompt=payload["messages"],
+                response=None,
+                model=payload["model"],
+                error=exc,
+                extra=extra,
+            )
             logger.warning("computer_use route llm failed: %s", exc)
             return False
+
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or ""
+        log_llm_exchange(
+            LlmPurpose.COMPUTER_USE_ROUTE,
+            prompt=payload["messages"],
+            response=content,
+            reasoning=reasoning if str(reasoning).strip() else None,
+            model=payload["model"],
+            extra=extra,
+        )
+        decision = parse_route_decision(content)
+        logger.info("computer_use route decision=%s", decision)
+        return decision

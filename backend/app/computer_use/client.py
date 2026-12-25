@@ -25,8 +25,7 @@ from typing import Any
 import httpx
 
 from ..config import ComputerUseConfig, PlannerConfig
-from ..image_input import redact_image_fields
-from ..logging_utils import format_llm_exchange
+from ..logging_utils import LlmPurpose, log_llm_exchange
 from .prompts import (
     VISION_SYSTEM,
     build_vision_user_message,
@@ -125,30 +124,43 @@ class VisionClient:
             "Authorization": f"Bearer {self.planner.api_key}",
             "Content-Type": "application/json",
         }
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+        }
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
             message = data["choices"][0]["message"] or {}
-            content = message.get("content") or ""
-            reasoning = message.get("reasoning_content") or ""
-            logger.info(
-                "%s",
-                format_llm_exchange(
-                    title="computer_use vision",
-                    prompt=redact_image_fields(payload["messages"]),
-                    response=content,
-                    reasoning=reasoning if str(reasoning).strip() else None,
-                ),
+        except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.COMPUTER_USE_VISION,
+                prompt=payload["messages"],
+                response=None,
+                model=model,
+                error=exc,
+                extra=extra,
             )
-            if not str(content).strip():
-                logger.warning("computer_use vision empty final content")
-                return None
+            logger.warning("computer_use vision call failed: %s", exc)
+            return None
+
+        content = message.get("content") or ""
+        reasoning = message.get("reasoning_content") or ""
+        log_llm_exchange(
+            LlmPurpose.COMPUTER_USE_VISION,
+            prompt=payload["messages"],
+            response=content,
+            reasoning=reasoning if str(reasoning).strip() else None,
+            model=model,
+            extra=extra,
+        )
+        if not str(content).strip():
+            logger.warning("computer_use vision empty final content")
+            return None
+        try:
             return parse_vision_action(content)
         except SchemaError as exc:
             logger.warning("computer_use vision parse failed: %s", exc)
-            return None
-        except Exception as exc:
-            logger.warning("computer_use vision call failed: %s", exc)
             return None

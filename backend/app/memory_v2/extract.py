@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 
+from app.logging_utils import LlmPurpose, log_llm_exchange
 from app.query_time import format_extract_now
 from app.safety import is_crisis_text
 
@@ -213,7 +214,13 @@ class Extractor:
             raise last
 
     async def _extract_events(self, transcript: str, now: datetime) -> None:
-        parsed = await self._call(self.model, event_system(), transcript, now)
+        parsed = await self._call(
+            self.model,
+            event_system(),
+            transcript,
+            now,
+            purpose=LlmPurpose.MEMORY_EVENT,
+        )
         raw_events = parsed.get("events") or []
         if not isinstance(raw_events, list):
             return
@@ -262,7 +269,13 @@ class Extractor:
             user += "\n\n【已有承诺】\n" + "\n".join(f"- {line}" for line in existing)
         else:
             user += "\n\n【已有承诺】\n（无）"
-        parsed = await self._call(self.commitment_model, commitment_system(), user, now)
+        parsed = await self._call(
+            self.commitment_model,
+            commitment_system(),
+            user,
+            now,
+            purpose=LlmPurpose.MEMORY_COMMITMENT,
+        )
         raw_items = parsed.get("commitments") or []
         if not isinstance(raw_items, list):
             return
@@ -307,11 +320,25 @@ class Extractor:
             added += 1
 
     async def _call(
-        self, model: str, system: str, transcript: str, now: datetime
+        self,
+        model: str,
+        system: str,
+        transcript: str,
+        now: datetime,
+        *,
+        purpose: LlmPurpose,
     ) -> dict[str, Any]:
         self._note_call(now)
         user = f"{format_extract_now(now)}\n\n【对话片段】\n{transcript}"
-        return await self._complete(model, system, user, self.timeout_sec)
+        if self._injected_complete:
+            return await self._complete(model, system, user, self.timeout_sec)
+        return await self._http_complete(
+            model,
+            system,
+            user,
+            self.timeout_sec,
+            purpose=purpose,
+        )
 
     def _note_call(self, now: datetime) -> None:
         day = now.date().isoformat()
@@ -323,7 +350,13 @@ class Extractor:
         self._calls += 1
 
     async def _http_complete(
-        self, model: str, system: str, user: str, timeout: float
+        self,
+        model: str,
+        system: str,
+        user: str,
+        timeout: float,
+        *,
+        purpose: LlmPurpose = LlmPurpose.MEMORY_EVENT,
     ) -> dict[str, Any]:
         url = self.base_url.rstrip("/") + "/chat/completions"
         payload = {
@@ -341,12 +374,39 @@ class Extractor:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(url, headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
-        content = data["choices"][0]["message"]["content"] or "{}"
-        return loads_json_object(str(content))
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                data = response.json()
+            message = data["choices"][0]["message"] or {}
+        except Exception as exc:
+            log_llm_exchange(
+                purpose,
+                prompt=payload["messages"],
+                response=None,
+                model=model,
+                error=exc,
+                extra=extra,
+            )
+            raise
+
+        raw_content = message.get("content")
+        content = str(raw_content or "{}")
+        reasoning = message.get("reasoning_content") or ""
+        log_llm_exchange(
+            purpose,
+            prompt=payload["messages"],
+            response=str(raw_content or ""),
+            reasoning=reasoning if str(reasoning).strip() else None,
+            model=model,
+            extra=extra,
+        )
+        return loads_json_object(content)
 
 
 def _norm(text: str) -> str:

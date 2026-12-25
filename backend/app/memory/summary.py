@@ -28,6 +28,7 @@ from pathlib import Path
 import httpx
 
 from ..config import ExtractorConfig
+from ..logging_utils import LlmPurpose, log_llm_exchange
 
 logger = logging.getLogger(__name__)
 
@@ -132,11 +133,37 @@ async def build_day_summary(
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
-    async with httpx.AsyncClient(timeout=config.timeout_sec) as client:
-        resp = await client.post(url, headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-    content = data["choices"][0]["message"]["content"] or "{}"
+    extra = {
+        "temperature": payload["temperature"],
+        "max_tokens": payload["max_tokens"],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=config.timeout_sec) as client:
+            resp = await client.post(url, headers=headers, json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        message = data["choices"][0]["message"] or {}
+    except Exception as exc:
+        log_llm_exchange(
+            LlmPurpose.MEMORY_SUMMARY,
+            prompt=payload["messages"],
+            response=None,
+            model=payload["model"],
+            error=exc,
+            extra=extra,
+        )
+        raise
+
+    content = message.get("content") or "{}"
+    reasoning = message.get("reasoning_content") or ""
+    log_llm_exchange(
+        LlmPurpose.MEMORY_SUMMARY,
+        prompt=payload["messages"],
+        response=content,
+        reasoning=reasoning if str(reasoning).strip() else None,
+        model=payload["model"],
+        extra=extra,
+    )
     parsed = json.loads(content)
     lines = parsed.get("lines") if isinstance(parsed, dict) else None
     if not isinstance(lines, list):

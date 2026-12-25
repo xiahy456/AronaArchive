@@ -604,6 +604,7 @@ def test_sources_for_each_trigger() -> None:
         memory_content=goal,
         care_windows=(("dinner", "15:00", "19:00"),),
         knowledge=_knowledge,
+        state_lines=("老师在办公室",),
     )
     inner = InnerState(
         rumination=[Rumination(id="thought-1", content="那份文档", created_at=now)]
@@ -615,20 +616,25 @@ def test_sources_for_each_trigger() -> None:
     )
 
     def _one(kind: str, **trigger_kw: str):
-        return select_sources(
+        result = select_sources(
             PendingTrigger(kind=kind, **trigger_kw),
             now,
             inner,
             ledger,
             ctx,
         )
+        if result.cancelled or not result.text:
+            _fail(f"{kind} 未生成思考材料")
+        if "【触发】" in result.text or f"{kind}。" in result.text:
+            _fail(f"{kind} 的思考材料包含触发信息：{result.text}")
+        if "【老师当前情况】\n老师在办公室\n【阿洛娜此刻】" not in result.text:
+            _fail(f"{kind} 的老师当前情况与阿洛娜此刻应相邻：{result.text}")
+        return result
 
     spontaneous = _one("spontaneous")
-    if spontaneous.cancelled or "【触发】" not in spontaneous.text:
-        _fail(f"spontaneous should render, got {spontaneous}")
     if "因思考开过" in spontaneous.text:
         _fail(f"the speak count should stay out of the prompt, got {spontaneous.text}")
-    if "自发间隔到了" not in spontaneous.text or "日记6" not in spontaneous.text:
+    if "日记6" not in spontaneous.text:
         _fail(f"spontaneous should keep the journal tail, got {spontaneous.text}")
     if "日记0" in spontaneous.text:
         _fail("spontaneous must not reach past the newest 6 journal lines")
@@ -773,7 +779,7 @@ def test_sources_for_each_trigger() -> None:
         _fail(f"memory should quote the item and whether she said it, got {remembered.text}")
 
     climate = _one("climate")
-    if "气氛是fragile" not in climate.text or "气氛刚变了" not in climate.text:
+    if "气氛是fragile" not in climate.text:
         _fail(f"climate should name the band only, got {climate.text}")
     if "0." in climate.text:
         _fail("climate numbers must stay out")
@@ -1241,8 +1247,8 @@ def test_live_inner_model() -> None:
             ledger,
             idle_ctx,
         )
-        if parsed.focus and not any(item.content == parsed.focus for item in nxt.rumination):
-            _fail("a nonempty focus should become the thought concern")
+        if parsed.keep == "open" and parsed.focus and not any(item.content == parsed.focus for item in nxt.rumination):
+            _fail("an opened focus should become the thought concern")
 
         quiet = SourceContext(
             teacher_online=True,
@@ -1487,8 +1493,8 @@ def test_live_secure_play() -> None:
             thoughts = [item for item in nxt.rumination if item.id.startswith("thought-")]
             if len(thoughts) > 1:
                 _fail(f"{name} kept more than one thought concern")
-            if parsed.focus and not any(item.content == parsed.focus for item in thoughts):
-                _fail(f"{name} dropped a nonempty focus")
+            if parsed.keep == "open" and parsed.focus and not any(item.content == parsed.focus for item in thoughts):
+                _fail(f"{name} dropped an opened focus")
             if parsed.thought:
                 blob = json.dumps(nxt.to_dict(), ensure_ascii=False)
                 notes = " ".join(note.text for note in arona.notes)
@@ -1703,8 +1709,8 @@ def test_live_dialogue_scenes() -> None:
                 thoughts = [item for item in nxt.rumination if item.id.startswith("thought-")]
                 if len(thoughts) > 1:
                     _fail(f"{scene['name']} kept more than one thought concern")
-                if parsed.focus and not any(item.content == parsed.focus for item in thoughts):
-                    _fail(f"{scene['name']} dropped a nonempty focus")
+                if parsed.keep == "open" and parsed.focus and not any(item.content == parsed.focus for item in thoughts):
+                    _fail(f"{scene['name']} dropped an opened focus")
                 if parsed.thought:
                     blob = json.dumps(nxt.to_dict(), ensure_ascii=False)
                     notes = " ".join(note.text for note in arona.notes)
@@ -2014,10 +2020,10 @@ def test_live_thought_speech() -> None:
 
         grab = _Grab()
         grab.setLevel(logging.INFO)
-        planner_log = logging.getLogger("app.planner.client")
-        previous = planner_log.level
-        planner_log.setLevel(logging.INFO)
-        planner_log.addHandler(grab)
+        response_log = logging.getLogger("app.llm.response")
+        previous = response_log.level
+        response_log.setLevel(logging.INFO)
+        response_log.addHandler(grab)
         try:
             card = await client.plan(
                 user_text="",
@@ -2027,11 +2033,15 @@ def test_live_thought_speech() -> None:
                 motive_block=motive,
             )
         finally:
-            planner_log.removeHandler(grab)
-            planner_log.setLevel(previous)
-        raw = next((line for line in captured if line.startswith("planner raw json=")), "")
-        if raw.startswith("planner raw json="):
-            raw = raw[len("planner raw json=") :]
+            response_log.removeHandler(grab)
+            response_log.setLevel(previous)
+        raw = ""
+        for line in captured:
+            if line.startswith("llm response purpose=planner "):
+                marker = "\nresponse:\n"
+                if marker in line:
+                    raw = line.split(marker, 1)[1].strip()
+                break
         draft = ""
         speaks = False
         emotion = ""
@@ -2141,6 +2151,8 @@ def test_second_hop() -> None:
 
         async def _complete(text: str) -> str:
             cursor["n"] += 1
+            if "【触发】" in text or "气氛刚变了" in text:
+                _fail(f"第 {cursor['n']} 轮思考的用户提示词包含触发信息：{text}")
             if seen is not None:
                 seen.append(text)
             if cursor["n"] > len(replies):

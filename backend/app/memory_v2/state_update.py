@@ -28,6 +28,7 @@ from typing import Any
 
 import httpx
 
+from app.logging_utils import LlmPurpose, log_llm_exchange
 from app.query_time import format_extract_now, format_full_datetime
 from app.safety import is_crisis_text
 
@@ -363,12 +364,39 @@ class StateUpdater:
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(url, headers=headers, json=payload)
-            response.raise_for_status()
-            data = response.json()
-        content = data["choices"][0]["message"]["content"] or "[]"
-        return loads_json_array(str(content))
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+        }
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                response = await client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                data = response.json()
+            message = data["choices"][0]["message"] or {}
+        except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.MEMORY_STATE,
+                prompt=payload["messages"],
+                response=None,
+                model=model,
+                error=exc,
+                extra=extra,
+            )
+            raise
+
+        raw_content = message.get("content")
+        content = str(raw_content or "[]")
+        reasoning = message.get("reasoning_content") or ""
+        log_llm_exchange(
+            LlmPurpose.MEMORY_STATE,
+            prompt=payload["messages"],
+            response=str(raw_content or ""),
+            reasoning=reasoning if str(reasoning).strip() else None,
+            model=model,
+            extra=extra,
+        )
+        return loads_json_array(content)
 
 
 def _latency(started: float) -> int:

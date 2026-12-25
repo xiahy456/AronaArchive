@@ -111,7 +111,7 @@ def test_pretty_json() -> None:
 
 
 def test_format_interactive_log_block() -> None:
-    print("== format_interactive_log sections and blanks ==")
+    print("== format_interactive_log only keeps request/response/elapsed ==")
     reset_trace()
     begin_trace(
         started_at=1.0,
@@ -140,11 +140,6 @@ def test_format_interactive_log_block() -> None:
     for label in (
         "interactive information:",
         "request:",
-        "planner_prompt:",
-        "planner_reasoning:",
-        "planner_json:",
-        "renderer_prompt:",
-        "renderer_text:",
         "response:",
         "elapsed: 2.157s",
     ):
@@ -154,30 +149,27 @@ def test_format_interactive_log_block() -> None:
         _fail(f"request JSON should start on next line:\n{block}")
     if '"content": "好"' not in block:
         _fail("request JSON should be pretty-printed")
-    if '"user_act": "other"' not in block:
-        _fail("planner_json should be pretty-printed")
     if "嗯，我在这儿等您回来哦。" not in block:
-        _fail("renderer_text should appear")
-    if "\n\nplanner_prompt:\n" not in block:
-        _fail("blank line between request and planner_prompt")
-    if "\n\nplanner_reasoning:\n" not in block:
-        _fail("blank line between planner_prompt and planner_reasoning")
-    if "\n\nplanner_json:\n" not in block:
-        _fail("blank line between planner_reasoning and planner_json")
-    if "\n\nrenderer_prompt:\n" not in block:
-        _fail("blank line before renderer_prompt")
-    if "\n\nrenderer_text:\n" not in block:
-        _fail("blank line before renderer_text")
+        _fail("final response should appear")
     if "\n\nresponse:\n" not in block:
         _fail("blank line before response")
     if "\n\nelapsed: 2.157s" not in block:
         _fail("blank line before elapsed")
+    for hidden in (
+        "planner_prompt:",
+        "planner_reasoning:",
+        "planner_json:",
+        "renderer_prompt:",
+        "renderer_text:",
+    ):
+        if hidden in block:
+            _fail(f"LLM detail {hidden!r} must live in dedicated logs:\n{block}")
     reset_trace()
     print("  ok")
 
 
-def test_format_planner_reasoning_in_interactive_log() -> None:
-    print("== planner_reasoning sits between prompt and json ==")
+def test_interactive_log_omits_llm_details() -> None:
+    print("== planner reasoning and JSON stay out of interactive summary ==")
     reset_trace()
     begin_trace(started_at=1.0, request_json='{"type":"chat","content":"好"}')
     update_trace(
@@ -189,29 +181,28 @@ def test_format_planner_reasoning_in_interactive_log() -> None:
         {"type": "chat_response", "content": "老师好。"},
         elapsed=0.2,
     )
-    marker = (
-        "planner_reasoning:\n老师在打招呼，直接回一句就好。\n\nplanner_json:\n"
-    )
-    if marker not in block:
-        _fail(f"reasoning should sit between prompt and json:\n{block}")
+    if "老师在打招呼，直接回一句就好。" in block:
+        _fail(f"reasoning should not be duplicated in interactive summary:\n{block}")
+    if "你是规划参谋" in block or '"user_act"' in block:
+        _fail(f"planner prompt/JSON should not be duplicated:\n{block}")
     reset_trace()
     print("  ok")
 
 
 def test_format_missing_fields_are_none() -> None:
-    print("== missing planner/renderer are (none) ==")
+    print("== missing request is (none) ==")
     reset_trace()
     begin_trace(started_at=10.0, request_json=None)
     block = format_interactive_log(
         {"type": "chat_response", "content": "刚才没听清，请再说一次～"},
         elapsed=0.012,
     )
-    if block.count("(none)") < 4:
-        _fail(f"expected (none) for absent fields:\n{block}")
+    if block.count("(none)") != 1:
+        _fail(f"expected only request to be (none):\n{block}")
     if "request:\n(none)" not in block:
         _fail("system-initiated request should be (none)")
-    if "renderer_text:\n(none)" not in block:
-        _fail("empty renderer_text should be (none)")
+    if "刚才没听清，请再说一次～" not in block:
+        _fail("response should remain present")
     reset_trace()
     empty = format_interactive_log({"type": "chat_response", "content": ""}, elapsed=0.0)
     if "request:\n(none)" not in empty:
@@ -245,7 +236,7 @@ def test_format_listen_transcript_request() -> None:
 
 
 def test_format_renderer_disabled_is_none() -> None:
-    print("== renderer off: renderer_text is (none), content is draft ==")
+    print("== renderer off: interactive summary keeps final draft response ==")
     reset_trace()
     draft = "老师好，我在这儿。"
     begin_trace(
@@ -264,10 +255,8 @@ def test_format_renderer_disabled_is_none() -> None:
         "emotion": "smile",
     }
     block = format_interactive_log(payload, elapsed=0.4)
-    if "renderer_text:\n(none)" not in block:
-        _fail(f"disabled renderer should log renderer_text (none):\n{block}")
-    if "renderer_prompt:\n(none)" not in block:
-        _fail(f"disabled renderer should log renderer_prompt (none):\n{block}")
+    if "renderer_text:" in block or "renderer_prompt:" in block:
+        _fail(f"renderer details should stay in llm-renderer.log:\n{block}")
     if f'"content": "{draft}"' not in block:
         _fail(f"response content should be planner draft:\n{block}")
     reset_trace()
@@ -292,8 +281,8 @@ def test_qq_request_json_in_interactive_log() -> None:
         _fail(f"QQ request should be pretty-printed:\n{block}")
     if "老师在吗" not in block:
         _fail(f"QQ request content missing:\n{block}")
-    if "planner_prompt:\n[" not in block:
-        _fail(f"planner_prompt should be indented JSON:\n{block}")
+    if "planner_prompt:" in block or "renderer_text:" in block:
+        _fail(f"QQ summary must not duplicate LLM details:\n{block}")
     if json.loads(request)["type"] != "qq":
         _fail("seed request should be type=qq")
     reset_trace()
@@ -347,10 +336,10 @@ def test_qq_deliver_spoken_emits_interactive_log() -> None:
     if len(blocks) != 1:
         _fail(f"expected one interactive information block, got {len(blocks)}")
     block = blocks[0]
-    if "planner_prompt:" not in block or '"role": "system"' not in block:
-        _fail(f"QQ deliver log missing planner_prompt:\n{block}")
-    if "renderer_text:\n在的，老师。" not in block:
-        _fail(f"QQ deliver log missing renderer_text:\n{block}")
+    if "planner_prompt:" in block or "renderer_text:" in block:
+        _fail(f"QQ deliver log should not contain LLM details:\n{block}")
+    if "在的，老师。" not in block:
+        _fail(f"QQ deliver log missing final response:\n{block}")
     if '"type": "qq"' not in block:
         _fail(f"QQ deliver log missing request:\n{block}")
     if '"text": "在的，老师。"' not in block:
@@ -409,8 +398,8 @@ def test_qq_skip_generation_emits_interactive_log() -> None:
     block = blocks[0]
     if "response:\n{" not in block:
         _fail(f"QQ skip log missing response:\n{block}")
-    if "planner_prompt:" not in block:
-        _fail(f"QQ skip log missing planner_prompt:\n{block}")
+    if "planner_prompt:" in block or "planner_reasoning:" in block:
+        _fail(f"QQ skip log should not contain LLM details:\n{block}")
     if leftover is not None:
         _fail("trace should be reset after QQ skip interactive log")
     print("  ok")
@@ -581,7 +570,7 @@ def main() -> None:
     try:
         test_pretty_json()
         test_format_interactive_log_block()
-        test_format_planner_reasoning_in_interactive_log()
+        test_interactive_log_omits_llm_details()
         test_format_missing_fields_are_none()
         test_format_listen_transcript_request()
         test_format_renderer_disabled_is_none()

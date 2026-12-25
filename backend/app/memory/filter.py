@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 
 from ..config import ExtractorConfig, MemoryConfig
+from ..logging_utils import LlmPurpose, log_llm_exchange
 
 logger = logging.getLogger(__name__)
 
@@ -73,12 +74,39 @@ async def filter_entries(
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
     }
+    extra = {
+        "temperature": payload["temperature"],
+        "max_tokens": payload["max_tokens"],
+    }
     try:
         async with httpx.AsyncClient(timeout=memory_config.llm_filter_timeout_sec) as client:
             resp = await client.post(url, headers=headers, json=payload)
             resp.raise_for_status()
             data = resp.json()
-        content = data["choices"][0]["message"]["content"] or "{}"
+        message = data["choices"][0]["message"] or {}
+    except Exception as exc:
+        log_llm_exchange(
+            LlmPurpose.MEMORY_FILTER,
+            prompt=payload["messages"],
+            response=None,
+            model=payload["model"],
+            error=exc,
+            extra=extra,
+        )
+        logger.warning("memory filter failed; keeping ranked list: %s", exc)
+        return entries
+
+    content = message.get("content") or "{}"
+    reasoning = message.get("reasoning_content") or ""
+    log_llm_exchange(
+        LlmPurpose.MEMORY_FILTER,
+        prompt=payload["messages"],
+        response=content,
+        reasoning=reasoning if str(reasoning).strip() else None,
+        model=payload["model"],
+        extra=extra,
+    )
+    try:
         parsed = json.loads(content)
     except Exception as exc:
         logger.warning("memory filter failed; keeping ranked list: %s", exc)

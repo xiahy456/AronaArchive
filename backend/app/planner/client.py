@@ -28,7 +28,7 @@ import httpx
 from ..config import PlannerConfig
 from ..image_input import ImagePayload, redact_image_fields
 from ..safety import is_crisis_text
-from ..logging_utils import update_trace
+from ..logging_utils import LlmPurpose, log_llm_exchange, update_trace
 from .prompts import (
     PLANNER_SYSTEM_CRISIS,
     TurnContext,
@@ -178,31 +178,47 @@ class PlannerClient:
                 resp.raise_for_status()
                 data = resp.json()
             message = data["choices"][0]["message"] or {}
-            content = message.get("content") or ""
-            reasoning = str(message.get("reasoning_content") or "").strip()
-            update_trace(planner_json=content, planner_reasoning=reasoning or None)
-            if reasoning:
-                logger.info("planner reasoning=%s", reasoning)
-            logger.info("planner raw json=%s", content)
-            card = parse_and_gate_intent(content)
-            if card is None:
-                logger.warning(
-                    "planner parse/gate failed raw=%s reasoning=%s",
-                    content,
-                    reasoning or "(none)",
-                )
-                return None
-            logger.info(
-                "planner ok model=%s speaks=%s emotion=%s user_act=%s",
-                model,
-                card.speaks,
-                card.emotion,
-                card.user_act,
-            )
-            return card
         except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.PLANNER,
+                prompt=payload["messages"],
+                response=None,
+                model=model,
+                error=exc,
+                extra={
+                    "temperature": payload["temperature"],
+                    "max_tokens": payload["max_tokens"],
+                },
+            )
             logger.warning("planner call failed: %s", exc)
             return None
+
+        content = message.get("content") or ""
+        reasoning = str(message.get("reasoning_content") or "").strip()
+        log_llm_exchange(
+            LlmPurpose.PLANNER,
+            prompt=payload["messages"],
+            response=content,
+            reasoning=reasoning or None,
+            model=model,
+            extra={
+                "temperature": payload["temperature"],
+                "max_tokens": payload["max_tokens"],
+            },
+        )
+        update_trace(planner_json=content, planner_reasoning=reasoning or None)
+        card = parse_and_gate_intent(content)
+        if card is None:
+            logger.warning("planner parse/gate failed model=%s", model)
+            return None
+        logger.info(
+            "planner ok model=%s speaks=%s emotion=%s user_act=%s",
+            model,
+            card.speaks,
+            card.emotion,
+            card.user_act,
+        )
+        return card
 
     async def describe_glance(self, image: ImagePayload) -> str:
         """One checkable line from a glance frame. Empty means drop it."""
@@ -247,10 +263,34 @@ class PlannerClient:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-            content = data["choices"][0]["message"]["content"] or ""
+            message = data["choices"][0]["message"] or {}
         except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.SCREEN_GLANCE,
+                prompt=payload["messages"],
+                response=None,
+                model=model,
+                error=exc,
+                extra={
+                    "temperature": payload["temperature"],
+                    "max_tokens": payload["max_tokens"],
+                },
+            )
             logger.info("glance describe dropped reason=%s", exc)
             return ""
+        content = message.get("content") or ""
+        reasoning = str(message.get("reasoning_content") or "").strip()
+        log_llm_exchange(
+            LlmPurpose.SCREEN_GLANCE,
+            prompt=payload["messages"],
+            response=content,
+            reasoning=reasoning or None,
+            model=model,
+            extra={
+                "temperature": payload["temperature"],
+                "max_tokens": payload["max_tokens"],
+            },
+        )
         return _glance_seen(content)
 
 

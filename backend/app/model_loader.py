@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from .config import AppConfig
+from .logging_utils import LlmPurpose, log_llm_exchange
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,7 @@ class ModelLoader:
         messages = build_renderer_messages(cfg, draft=_WARMUP_DRAFT)
         logger.info("Warming up local LLM with renderer prefix")
         t0 = time.perf_counter()
+        model = cfg.model.gguf_path
         try:
             with self._lock:
                 result = self._llm.create_chat_completion(
@@ -148,13 +150,32 @@ class ModelLoader:
                     stream=False,
                     **self._extra_completion_kwargs,
                 )
+            message = (result or {}).get("choices", [{}])[0].get("message") or {}
+            content = str(message.get("content") or "")
+            reasoning = message.get("reasoning_content") or ""
             usage = (result or {}).get("usage") or {}
+            log_llm_exchange(
+                LlmPurpose.RENDERER,
+                prompt=messages,
+                response=content,
+                reasoning=reasoning if str(reasoning).strip() else None,
+                model=model,
+                extra={"mode": "warmup", "usage": usage},
+            )
             logger.info(
                 "Local LLM warmup done latency=%.3fs usage=%s",
                 time.perf_counter() - t0,
                 usage,
             )
-        except Exception:
+        except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.RENDERER,
+                prompt=messages,
+                response=None,
+                model=model,
+                error=exc,
+                extra={"mode": "warmup"},
+            )
             logger.exception(
                 "Local LLM warmup failed latency=%.3fs; first request may be cold",
                 time.perf_counter() - t0,
@@ -177,19 +198,46 @@ class ModelLoader:
             cfg.model.max_new_tokens,
             cfg.model.temperature,
         )
-        with self._lock:
-            result = self._llm.create_chat_completion(
-                messages=messages,
-                max_tokens=cfg.model.max_new_tokens,
-                temperature=cfg.model.temperature,
-                top_p=cfg.model.top_p,
-                repeat_penalty=cfg.model.repeat_penalty,
-                stream=False,
-                **self._extra_completion_kwargs,
+        extra = {
+            "mode": "generate",
+            "temperature": cfg.model.temperature,
+            "max_tokens": cfg.model.max_new_tokens,
+        }
+        model = cfg.model.gguf_path
+        try:
+            with self._lock:
+                result = self._llm.create_chat_completion(
+                    messages=messages,
+                    max_tokens=cfg.model.max_new_tokens,
+                    temperature=cfg.model.temperature,
+                    top_p=cfg.model.top_p,
+                    repeat_penalty=cfg.model.repeat_penalty,
+                    stream=False,
+                    **self._extra_completion_kwargs,
+                )
+            message = (result or {}).get("choices", [{}])[0].get("message") or {}
+            content = str(message.get("content") or "")
+            reasoning = message.get("reasoning_content") or ""
+            usage = (result or {}).get("usage") or {}
+            log_llm_exchange(
+                LlmPurpose.RENDERER,
+                prompt=messages,
+                response=content,
+                reasoning=reasoning if str(reasoning).strip() else None,
+                model=model,
+                extra={**extra, "usage": usage},
             )
-        content = result["choices"][0]["message"]["content"] or ""
+        except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.RENDERER,
+                prompt=messages,
+                response=None,
+                model=model,
+                error=exc,
+                extra=extra,
+            )
+            raise
         cleaned = clean_model_output(content)
-        usage = result.get("usage") or {}
         logger.info(
             "create_chat_completion sync done raw_chars=%d cleaned_chars=%d usage=%s",
             len(content),

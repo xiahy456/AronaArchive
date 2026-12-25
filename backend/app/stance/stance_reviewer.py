@@ -25,7 +25,7 @@ from typing import Any
 import httpx
 
 from ..config import PlannerConfig, StanceConfig
-from ..logging_utils import format_llm_exchange
+from ..logging_utils import LlmPurpose, log_llm_exchange
 from .stance import history_for_prompt
 from .stance_schema import EMPTY_PATCH_NOTE, DayRecord, StanceState
 
@@ -125,38 +125,36 @@ class StanceClient:
             "Authorization": f"Bearer {self.planner.api_key}",
             "Content-Type": "application/json",
         }
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+        }
         try:
             async with httpx.AsyncClient(timeout=self.stance.timeout_sec) as client:
                 resp = await client.post(url, headers=headers, json=payload)
                 resp.raise_for_status()
                 data = resp.json()
-            content = str(data["choices"][0]["message"]["content"] or "")
-            logger.info(
-                "%s",
-                format_llm_exchange(
-                    title="stance",
-                    prompt=payload["messages"],
-                    response=content,
-                    extra={
-                        "model": payload["model"],
-                        "temperature": payload["temperature"],
-                        "max_tokens": payload["max_tokens"],
-                    },
-                ),
+            message = data["choices"][0]["message"] or {}
+        except Exception as exc:
+            log_llm_exchange(
+                LlmPurpose.STANCE,
+                prompt=payload["messages"],
+                response=None,
+                model=payload["model"],
+                error=exc,
+                extra=extra,
             )
-            return content
-        except Exception:
-            logger.exception(
-                "%s",
-                format_llm_exchange(
-                    title="stance",
-                    prompt=payload["messages"],
-                    response=None,
-                    extra={
-                        "model": payload["model"],
-                        "temperature": payload["temperature"],
-                        "max_tokens": payload["max_tokens"],
-                    },
-                ),
-            )
+            logger.warning("stance model call failed: %s", exc)
             return None
+
+        content = str(message.get("content") or "")
+        reasoning = str(message.get("reasoning_content") or "").strip()
+        log_llm_exchange(
+            LlmPurpose.STANCE,
+            prompt=payload["messages"],
+            response=content,
+            reasoning=reasoning or None,
+            model=payload["model"],
+            extra=extra,
+        )
+        return content

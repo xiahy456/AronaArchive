@@ -1,8 +1,7 @@
-"""Extract planner draft and renderer text from interactive information logs.
+"""Extract planner draft and renderer text from interactive and LLM logs.
 
-Reads backend/logs/arona-backend.log (or --input) and writes a timestamped
-dump of each `app.ws_handler: interactive information` block's planner_json.draft
-and renderer_text into backend/logs/.
+优先读取 backend/logs/llm-planner.log 与 llm-renderer.log（按 trace_id 配对），
+同时兼容旧版 `arona-backend.log` 里的 interactive information 块。
 
 Usage (from repo root or backend/):
   python backend/scripts/extract_interactive_drafts.py
@@ -22,6 +21,10 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_INPUT = BACKEND_DIR / "logs" / "arona-backend.log"
 DEFAULT_OUTPUT = BACKEND_DIR / "logs" / "interactive_draft_renderer.txt"
+LLM_DETAIL_FILES = (
+    ("llm.planner", "llm-planner.log", "planner"),
+    ("llm.renderer", "llm-renderer.log", "renderer"),
+)
 
 RECORD_RE = re.compile(
     r"^(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}) "
@@ -42,6 +45,9 @@ SECTION_RE = re.compile(
     re.MULTILINE,
 )
 NONE = "(none)"
+RESPONSE_HEADER_RE = re.compile(r"^response:\s*$", re.MULTILINE)
+TRACE_ID_RE = re.compile(r"^trace_id:\s*([^\n]+)$", re.MULTILINE)
+CALL_ID_BOUNDARY = "\n\ncall_id: "
 
 
 @dataclass
@@ -144,6 +150,79 @@ def extract_records(text: str) -> list[InteractiveRecord]:
     return records
 
 
+def _detail_response(message: str) -> str:
+    """取 LLM 详细日志里的 response 段。"""
+    match = RESPONSE_HEADER_RE.search(message)
+    if match is None:
+        return NONE
+    body = message[match.end() :]
+    if body.startswith("\n"):
+        body = body[1:]
+    boundary = body.find(CALL_ID_BOUNDARY)
+    if boundary >= 0:
+        body = body[:boundary]
+    return _normalize_field(body)
+
+
+def _detail_trace_id(message: str) -> str:
+    match = TRACE_ID_RE.search(message)
+    return match.group(1).strip() if match else ""
+
+
+def extract_llm_records(log_dir: Path) -> list[InteractiveRecord]:
+    """从按用途拆分的 LLM 日志按 trace_id 还原 planner draft 与 renderer 文本。"""
+    planners: dict[str, list[tuple[str, str]]] = {}
+    renderers: dict[str, list[tuple[str, str]]] = {}
+    for logger_name, filename, kind in LLM_DETAIL_FILES:
+        path = log_dir / filename
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        for timestamp, logger, message in iter_log_records(text):
+            if logger != logger_name:
+                continue
+            trace_id = _detail_trace_id(message)
+            if not trace_id:
+                continue
+            response = _detail_response(message)
+            target = planners if kind == "planner" else renderers
+            target.setdefault(trace_id, []).append((timestamp, response))
+
+    records: list[InteractiveRecord] = []
+    for trace_id in set(planners) | set(renderers):
+        planner_rows = sorted(planners.get(trace_id, []))
+        renderer_rows = sorted(renderers.get(trace_id, []))
+        draft = (
+            _extract_draft(planner_rows[-1][1]) if planner_rows else NONE
+        )
+        texts = [text for _, text in renderer_rows if text != NONE]
+        renderer_text = "\n".join(texts) if texts else NONE
+        if draft == NONE and renderer_text == NONE:
+            continue
+        timestamps = [timestamp for timestamp, _ in planner_rows + renderer_rows]
+        records.append(
+            InteractiveRecord(
+                timestamp=max(timestamps),
+                draft=draft,
+                renderer_text=renderer_text,
+            )
+        )
+    records.sort(key=lambda record: record.timestamp)
+    return records
+
+
+def merge_records(
+    legacy: list[InteractiveRecord],
+    details: list[InteractiveRecord],
+) -> list[InteractiveRecord]:
+    """合并新旧日志记录；存在新详细日志时丢弃新版主日志里的空占位记录。"""
+    if not details:
+        return legacy
+    merged = [record for record in legacy if record.has_payload] + details
+    merged.sort(key=lambda record: record.timestamp)
+    return merged
+
+
 def render_output(records: list[InteractiveRecord], *, source: Path) -> str:
     lines = [
         f"# source: {source}",
@@ -177,7 +256,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--input",
         type=Path,
         default=DEFAULT_INPUT,
-        help=f"backend log file (default: {DEFAULT_INPUT})",
+        help=f"legacy main log file (default: {DEFAULT_INPUT})",
+    )
+    parser.add_argument(
+        "--llm-log-dir",
+        type=Path,
+        default=None,
+        help="directory containing llm-planner.log / llm-renderer.log "
+        "(default: directory of --input)",
     )
     parser.add_argument(
         "--output",
@@ -197,21 +283,29 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     log_path = args.input if args.input.is_absolute() else (Path.cwd() / args.input)
     out_path = args.output if args.output.is_absolute() else (Path.cwd() / args.output)
+    llm_dir_arg = args.llm_log_dir if args.llm_log_dir is not None else log_path.parent
+    llm_dir = llm_dir_arg if llm_dir_arg.is_absolute() else (Path.cwd() / llm_dir_arg)
 
-    if not log_path.is_file():
+    detail_records = extract_llm_records(llm_dir) if llm_dir.is_dir() else []
+    if not log_path.is_file() and not detail_records:
         print(f"log file not found: {log_path}", file=sys.stderr)
         return 1
 
-    text = log_path.read_text(encoding="utf-8")
-    records = extract_records(text)
+    legacy_records = (
+        extract_records(log_path.read_text(encoding="utf-8"))
+        if log_path.is_file()
+        else []
+    )
+    records = merge_records(legacy_records, detail_records)
     if args.skip_missing:
         records = [r for r in records if r.has_payload]
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(render_output(records, source=log_path), encoding="utf-8")
+    source = log_path if log_path.is_file() else llm_dir
+    out_path.write_text(render_output(records, source=source), encoding="utf-8")
     print(
         f"wrote {len(records)} records to {out_path} "
-        f"(from {log_path})"
+        f"(from {source})"
     )
     return 0
 

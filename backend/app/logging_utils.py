@@ -22,15 +22,74 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from contextvars import ContextVar
 from dataclasses import dataclass
+from enum import Enum
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
 from .config import get_config
+from .image_input import redact_image_fields
 
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
+
+
+class LlmPurpose(str, Enum):
+    """按用途区分的 LLM 调用类别。"""
+
+    PLANNER = "planner"
+    THOUGHT = "thought"
+    RENDERER = "renderer"
+    COMPUTER_USE_VISION = "computer_use_vision"
+    COMPUTER_USE_ROUTE = "computer_use_route"
+    SCREEN_GLANCE = "screen_glance"
+    TURNTAKING_ROUTER = "turntaking_router"
+    STANCE = "stance"
+    MEMORY_GATE = "memory_gate"
+    MEMORY_FILTER = "memory_filter"
+    MEMORY_EVENT = "memory_event"
+    MEMORY_STATE = "memory_state"
+    MEMORY_COMMITMENT = "memory_commitment"
+    MEMORY_SUMMARY = "memory_summary"
+
+
+LLM_DETAIL_FILES: dict[LlmPurpose, str] = {
+    LlmPurpose.PLANNER: "llm-planner.log",
+    LlmPurpose.THOUGHT: "llm-thought.log",
+    LlmPurpose.RENDERER: "llm-renderer.log",
+    LlmPurpose.COMPUTER_USE_VISION: "llm-computer-use-vision.log",
+    LlmPurpose.COMPUTER_USE_ROUTE: "llm-computer-use-route.log",
+    LlmPurpose.SCREEN_GLANCE: "llm-screen-glance.log",
+    LlmPurpose.TURNTAKING_ROUTER: "llm-turntaking-router.log",
+    LlmPurpose.STANCE: "llm-stance.log",
+    LlmPurpose.MEMORY_GATE: "llm-memory-gate.log",
+    LlmPurpose.MEMORY_FILTER: "llm-memory-filter.log",
+    LlmPurpose.MEMORY_EVENT: "llm-memory-event.log",
+    LlmPurpose.MEMORY_STATE: "llm-memory-state.log",
+    LlmPurpose.MEMORY_COMMITMENT: "llm-memory-commitment.log",
+    LlmPurpose.MEMORY_SUMMARY: "llm-memory-summary.log",
+}
+
+_LLM_TITLES: dict[LlmPurpose, str] = {
+    LlmPurpose.PLANNER: "planner",
+    LlmPurpose.THOUGHT: "thought",
+    LlmPurpose.RENDERER: "renderer",
+    LlmPurpose.COMPUTER_USE_VISION: "computer_use vision",
+    LlmPurpose.COMPUTER_USE_ROUTE: "computer_use route",
+    LlmPurpose.SCREEN_GLANCE: "screen glance",
+    LlmPurpose.TURNTAKING_ROUTER: "turntaking router",
+    LlmPurpose.STANCE: "stance",
+    LlmPurpose.MEMORY_GATE: "memory gate",
+    LlmPurpose.MEMORY_FILTER: "memory filter",
+    LlmPurpose.MEMORY_EVENT: "memory event",
+    LlmPurpose.MEMORY_STATE: "memory state",
+    LlmPurpose.MEMORY_COMMITMENT: "memory commitment",
+    LlmPurpose.MEMORY_SUMMARY: "memory summary",
+}
+
+_LLM_RESPONSE_LOGGER = "app.llm.response"
 
 _APP_LOGGERS = (
     "app",
@@ -59,6 +118,7 @@ _trace: ContextVar[InteractionTrace | None] = ContextVar(
 
 @dataclass
 class InteractionTrace:
+    trace_id: str = ""
     started_at: float = 0.0
     request_json: str | None = None
     planner_prompt: Any = None
@@ -72,8 +132,10 @@ def begin_trace(
     *,
     started_at: float | None = None,
     request_json: str | None = None,
+    trace_id: str | None = None,
 ) -> InteractionTrace:
     trace = InteractionTrace(
+        trace_id=trace_id or uuid.uuid4().hex[:12],
         started_at=started_at if started_at is not None else time.perf_counter(),
         request_json=request_json,
     )
@@ -143,6 +205,130 @@ def format_llm_exchange(
     return f"{title}:\n" + "\n\n".join(sections)
 
 
+def format_llm_response(
+    *,
+    purpose: LlmPurpose,
+    call_id: str,
+    response: Any,
+    model: str | None = None,
+    trace_id: str | None = None,
+) -> str:
+    """主日志中的单次 LLM response 记录，只带定位信息，不重复 prompt/reasoning。"""
+    header = f"llm response purpose={purpose.value} call_id={call_id}"
+    if model:
+        header += f" model={model}"
+    if trace_id:
+        header += f" trace_id={trace_id}"
+    rendered = "(empty)" if response == "" else pretty_json(response)
+    return f"{header}\nresponse:\n{rendered}"
+
+
+def _error_text(error: BaseException | str) -> str:
+    text = str(error).strip()
+    if text:
+        return text
+    if isinstance(error, BaseException):
+        return type(error).__name__
+    return "unknown error"
+
+
+def format_llm_failure(
+    *,
+    purpose: LlmPurpose,
+    call_id: str,
+    error: BaseException | str,
+    model: str | None = None,
+    trace_id: str | None = None,
+) -> str:
+    header = f"llm call failed purpose={purpose.value} call_id={call_id}"
+    if model:
+        header += f" model={model}"
+    if trace_id:
+        header += f" trace_id={trace_id}"
+    return f"{header}\nerror: {_error_text(error)}"
+
+
+def log_llm_exchange(
+    purpose: LlmPurpose,
+    *,
+    prompt: Any,
+    response: Any = None,
+    reasoning: Any = None,
+    model: str | None = None,
+    extra: dict[str, Any] | None = None,
+    error: BaseException | str | None = None,
+    title: str | None = None,
+) -> str:
+    """记录一次 LLM 调用：主日志只写 response，完整交换写入用途对应文件。"""
+    if not isinstance(purpose, LlmPurpose):
+        purpose = LlmPurpose(purpose)
+    call_id = uuid.uuid4().hex[:12]
+    trace = current_trace()
+    trace_id = trace.trace_id if trace is not None else ""
+    if isinstance(reasoning, str):
+        reasoning_text = reasoning.strip()
+    elif reasoning is None:
+        reasoning_text = ""
+    else:
+        reasoning_text = str(reasoning).strip()
+
+    metadata: dict[str, Any] = {
+        "call_id": call_id,
+        "purpose": purpose.value,
+    }
+    if model:
+        metadata["model"] = model
+    if trace_id:
+        metadata["trace_id"] = trace_id
+    if error is not None:
+        metadata["error"] = _error_text(error)
+    if extra:
+        metadata.update(extra)
+
+    message = format_llm_exchange(
+        title=title or _LLM_TITLES[purpose],
+        prompt=redact_image_fields(prompt),
+        response=response,
+        reasoning=reasoning_text or _NONE,
+        extra=metadata,
+    )
+    detail_logger = logging.getLogger(f"llm.{purpose.value}")
+    # 详细 prompt/reasoning 只属于分类文件；即使尚未 configure_logging 也不得漏到 root/lastResort。
+    if not detail_logger.handlers:
+        detail_logger.addHandler(logging.NullHandler())
+    detail_logger.setLevel(logging.INFO)
+    detail_logger.propagate = False
+    if error is None:
+        detail_logger.info("%s", message)
+    else:
+        detail_logger.error("%s", message)
+
+    response_logger = logging.getLogger(_LLM_RESPONSE_LOGGER)
+    if response is not None:
+        response_logger.info(
+            "%s",
+            format_llm_response(
+                purpose=purpose,
+                call_id=call_id,
+                response=response,
+                model=model,
+                trace_id=trace_id,
+            ),
+        )
+    if error is not None:
+        response_logger.warning(
+            "%s",
+            format_llm_failure(
+                purpose=purpose,
+                call_id=call_id,
+                error=error,
+                model=model,
+                trace_id=trace_id,
+            ),
+        )
+    return call_id
+
+
 def format_interactive_log(
     payload: dict[str, Any],
     *,
@@ -153,17 +339,9 @@ def format_interactive_log(
     if elapsed is None:
         started = trace.started_at if trace is not None else 0.0
         elapsed = (time.perf_counter() - started) if started else 0.0
-    renderer_text = (trace.renderer_text or "").strip() if trace else ""
-    if not renderer_text:
-        renderer_text = _NONE
     return (
         "interactive information:\n"
         f"request:\n{pretty_json(trace.request_json if trace else None)}\n\n"
-        f"planner_prompt:\n{pretty_json(trace.planner_prompt if trace else None)}\n\n"
-        f"planner_reasoning:\n{pretty_json(trace.planner_reasoning if trace else None)}\n\n"
-        f"planner_json:\n{pretty_json(trace.planner_json if trace else None)}\n\n"
-        f"renderer_prompt:\n{pretty_json(trace.renderer_prompt if trace else None)}\n\n"
-        f"renderer_text:\n{renderer_text}\n\n"
         f"response:\n{pretty_json(payload)}\n\n"
         f"elapsed: {elapsed:.3f}s"
     )
@@ -244,6 +422,30 @@ def configure_logging() -> Path:
         file_handler.setLevel(level)
         file_handler.setFormatter(formatter)
         root.addHandler(file_handler)
+
+    # 每种 LLM 用途独立轮转文件，不向 root/console 传播完整 prompt 与 reasoning。
+    for purpose, filename in LLM_DETAIL_FILES.items():
+        detail_logger = logging.getLogger(f"llm.{purpose.value}")
+        detail_logger.setLevel(logging.INFO)
+        detail_logger.propagate = False
+        detail_path = log_dir / filename
+        has_detail_file = False
+        for handler in detail_logger.handlers:
+            if isinstance(handler, RotatingFileHandler):
+                handler.setLevel(logging.INFO)
+                handler.setFormatter(formatter)
+            if _is_target_file_handler(handler, detail_path):
+                has_detail_file = True
+        if not has_detail_file:
+            detail_handler = RotatingFileHandler(
+                detail_path,
+                maxBytes=config.logging.max_bytes,
+                backupCount=config.logging.backup_count,
+                encoding="utf-8",
+            )
+            detail_handler.setLevel(logging.INFO)
+            detail_handler.setFormatter(formatter)
+            detail_logger.addHandler(detail_handler)
 
     # Keep app pipeline logs visible even if uvicorn tweaks root handlers later.
     for name in _APP_LOGGERS:
