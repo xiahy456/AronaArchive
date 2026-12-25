@@ -18,17 +18,17 @@
 !/tts/gpt-sovits-minimal/config/
 !/tts/gpt-sovits-minimal/config/voices.json
 
-# social preview：仅跟踪成品图，其余素材不提交
+# social preview
 /assets/social_preview/**
 !/assets/social_preview/social_preview.png
 
 # unused_frontend
 **/AronaClient-PC/
 
-# frontend config
+# frontend
 /frontend/**/Config/
 
-# backend config
+# backend
 /backend/config.yaml
 /backend/dist/
 
@@ -131,8 +131,9 @@ docs/unused/
 # Local start-all orchestrator logs
 .start-logs/
 
-# cursor files
-.cursor/**
+# files unneeded for git tracking
+/.temp
+/.cursor
 
 # docs
 /docs/**
