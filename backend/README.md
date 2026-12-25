@@ -654,7 +654,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 ### `memory_v2`
 
-与 `memory` 无关。`enabled` 默认 `true`。下面 39 项都在主路径或明确的降级路径上。
+与 `memory` 无关。`enabled` 默认 `true`。下面 45 项都在主路径或明确的降级路径上。
 
 
 | 配置项 | 默认 | 说明 |
@@ -675,18 +675,24 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `extractor.retry_max` | `2` | 某一层失败后单独重试的次数 |
 | `extractor.calls_per_day` | `3000` | 事件与承诺抽取合计的每日上限；状态更新单独再计一次同样的上限 |
 | `states.enabled` | `true` | 关闭后不再发起状态更新 |
+| `states.temperature` | `0.1` | 状态更新的采样温度（0–2） |
+| `states.thinking` | `false` | 状态更新是否开启思考；开启后输出上限不足 8192 时抬到 8192 |
 | `states.max_items` | `12` | 同时有效的状态上限；超出的新增被拒绝 |
 | `states.max_chars_per_item` | `48` | 单句字数上限，超出整句拒绝 |
 | `states.key_max_chars` | `24` | 槽位名长度上限 |
 | `states.lookback_hours` | `6` | 状态更新时附带的对话小时数 |
 | `states.catchup_after_hours` | `12` | 每天 0 点若距上次状态更新超过这么久，再补一次 |
 | `events.enabled` | `true` | 关闭后不写事件 |
+| `events.temperature` | `0.1` | 事件抽取的采样温度（0–2） |
+| `events.thinking` | `false` | 事件抽取是否开启思考；开启后输出上限不足 8192 时抬到 8192 |
 | `events.inject_top_k` | `3` | 【相关回忆】最多几条；预算不够再减条，不砍句子 |
 | `events.summary_max_chars` | `300` | 异常长摘要按句末截断 |
 | `events.vector_enabled` | `false` | 默认只用 FTS5；没有向量库时 trace 标 `degraded` |
 | `events.rerank_enabled` | `false` | 默认不做 cross-encoder |
 | `events.rerank_candidates` | `12` | 打开重排时送进去的候选数 |
 | `commitment.enabled` | `true` | 关闭后不提取、不调度 |
+| `commitment.temperature` | `0.1` | 承诺抽取与调度扫描的采样温度（0–2） |
+| `commitment.thinking` | `false` | 承诺抽取与调度扫描是否开启思考；开启后输出上限不足 8192 时抬到 8192 |
 | `commitment.scan_default_sec` | `14400` | 首次以及失败后的间隔 |
 | `commitment.scan_max_sec` | `14400` | 模型给出的间隔上限 |
 | `commitment.scan_min_sec` | `300` | 模型给出的间隔下限 |
@@ -904,7 +910,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
   - `logs/llm-computer-use-vision.log`、`logs/llm-computer-use-route.log`、`logs/llm-screen-glance.log`
   - `logs/llm-turntaking-router.log`、`logs/llm-stance.log`
   - `logs/llm-memory-gate.log`、`logs/llm-memory-filter.log`、`logs/llm-memory-summary.log`
-  - `logs/llm-memory-event.log`、`logs/llm-memory-state.log`、`logs/llm-memory-commitment.log`
+  - `logs/llm-memory-event.log`、`logs/llm-memory-state.log`、`logs/llm-memory-commitment.log`；memory_v2 这三份日志附带 `temperature`、`max_tokens`、`thinking` 元数据
 - 图片 prompt 在日志中只保留脱敏后的占位符，不写入二进制或 data URL。
 
 

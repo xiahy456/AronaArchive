@@ -221,6 +221,8 @@ class MemoryV2StatesConfig(BaseModel):
     key_max_chars: int = 24
     lookback_hours: float = 6
     catchup_after_hours: float = 12
+    temperature: float = Field(default=0.1, ge=0.0, le=2.0, allow_inf_nan=False)
+    thinking: bool = False
 
 
 class MemoryV2EventsConfig(BaseModel):
@@ -230,6 +232,8 @@ class MemoryV2EventsConfig(BaseModel):
     vector_enabled: bool = False
     rerank_enabled: bool = False
     rerank_candidates: int = 12
+    temperature: float = Field(default=0.1, ge=0.0, le=2.0, allow_inf_nan=False)
+    thinking: bool = False
 
 
 class MemoryV2CommitmentConfig(BaseModel):
@@ -244,6 +248,8 @@ class MemoryV2CommitmentConfig(BaseModel):
     extract_max_new: int = 3
     current_max_chars: int = 200
     stale_after_sec: int = 2592000
+    temperature: float = Field(default=0.1, ge=0.0, le=2.0, allow_inf_nan=False)
+    thinking: bool = False
 
 
 class MemoryV2Config(BaseModel):

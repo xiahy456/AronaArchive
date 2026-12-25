@@ -38,10 +38,12 @@ from .retrieve import EventRetriever
 from .trace import TraceLog
 from .util import (
     api_key_ready,
+    build_chat_payload,
     clamp_importance,
     has_ephemeral_time,
     loads_json_object,
     parse_timestamp,
+    request_log_extra,
     truncate_at_sentence,
 )
 
@@ -110,6 +112,10 @@ class Extractor:
         extract_max_new: int = 3,
         current_max_chars: int = 200,
         enabled: bool = True,
+        events_temperature: float = 0.1,
+        events_thinking: bool = False,
+        commitment_temperature: float = 0.1,
+        commitment_thinking: bool = False,
         complete: CompleteFn | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
@@ -130,6 +136,10 @@ class Extractor:
         self.extract_max_new = max(0, int(extract_max_new))
         self.current_max_chars = int(current_max_chars)
         self.enabled = enabled
+        self.events_temperature = float(events_temperature)
+        self.events_thinking = bool(events_thinking)
+        self.commitment_temperature = float(commitment_temperature)
+        self.commitment_thinking = bool(commitment_thinking)
         self._injected_complete = complete is not None
         self._complete = complete or self._http_complete
         self._clock = clock or datetime.now
@@ -220,6 +230,8 @@ class Extractor:
             transcript,
             now,
             purpose=LlmPurpose.MEMORY_EVENT,
+            temperature=self.events_temperature,
+            thinking=self.events_thinking,
         )
         raw_events = parsed.get("events") or []
         if not isinstance(raw_events, list):
@@ -275,6 +287,8 @@ class Extractor:
             user,
             now,
             purpose=LlmPurpose.MEMORY_COMMITMENT,
+            temperature=self.commitment_temperature,
+            thinking=self.commitment_thinking,
         )
         raw_items = parsed.get("commitments") or []
         if not isinstance(raw_items, list):
@@ -327,6 +341,8 @@ class Extractor:
         now: datetime,
         *,
         purpose: LlmPurpose,
+        temperature: float,
+        thinking: bool,
     ) -> dict[str, Any]:
         self._note_call(now)
         user = f"{format_extract_now(now)}\n\n【对话片段】\n{transcript}"
@@ -338,6 +354,8 @@ class Extractor:
             user,
             self.timeout_sec,
             purpose=purpose,
+            temperature=temperature,
+            thinking=thinking,
         )
 
     def _note_call(self, now: datetime) -> None:
@@ -357,27 +375,22 @@ class Extractor:
         timeout: float,
         *,
         purpose: LlmPurpose = LlmPurpose.MEMORY_EVENT,
+        temperature: float = 0.1,
+        thinking: bool = False,
     ) -> dict[str, Any]:
         url = self.base_url.rstrip("/") + "/chat/completions"
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": 0.1,
-            "max_tokens": 2048,
-            "response_format": {"type": "json_object"},
-            "thinking": {"type": "disabled"},
-        }
+        payload = build_chat_payload(
+            model=model,
+            system=system,
+            user=user,
+            temperature=temperature,
+            thinking=thinking,
+        )
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        extra = {
-            "temperature": payload["temperature"],
-            "max_tokens": payload["max_tokens"],
-        }
+        extra = request_log_extra(payload)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(url, headers=headers, json=payload)

@@ -35,7 +35,12 @@ from app.safety import is_crisis_text
 from .prompts import state_update_system
 from .states import StateBook
 from .trace import TraceLog
-from .util import api_key_ready, loads_json_object
+from .util import (
+    api_key_ready,
+    build_chat_payload,
+    loads_json_object,
+    request_log_extra,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,8 @@ class StateUpdater:
         lookback_hours: float = 6,
         catchup_after_hours: float = 12,
         enabled: bool = True,
+        temperature: float = 0.1,
+        thinking: bool = False,
         complete: CompleteFn | None = None,
         clock: ClockFn | None = None,
         sleeper: SleepFn | None = None,
@@ -92,6 +99,8 @@ class StateUpdater:
         self.lookback_hours = float(lookback_hours)
         self.catchup_after_hours = float(catchup_after_hours)
         self.enabled = enabled
+        self.temperature = float(temperature)
+        self.thinking = bool(thinking)
         self._injected_complete = complete is not None
         self._complete = complete or self._http_complete
         self._clock = clock or (lambda: datetime.now().timestamp())
@@ -346,25 +355,18 @@ class StateUpdater:
         self, model: str, system: str, user: str, timeout: float
     ) -> dict[str, Any]:
         url = self.base_url.rstrip("/") + "/chat/completions"
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": 0.1,
-            "max_tokens": 2048,
-            "response_format": {"type": "json_object"},
-            "thinking": {"type": "disabled"},
-        }
+        payload = build_chat_payload(
+            model=model,
+            system=system,
+            user=user,
+            temperature=self.temperature,
+            thinking=self.thinking,
+        )
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
         }
-        extra = {
-            "temperature": payload["temperature"],
-            "max_tokens": payload["max_tokens"],
-        }
+        extra = request_log_extra(payload)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
                 response = await client.post(url, headers=headers, json=payload)

@@ -119,6 +119,10 @@ class MemoryV2:
             extract_max_new=commit_cfg.extract_max_new,
             current_max_chars=commit_cfg.current_max_chars,
             enabled=extract_cfg.enabled,
+            events_temperature=events_cfg.temperature,
+            events_thinking=events_cfg.thinking,
+            commitment_temperature=commit_cfg.temperature,
+            commitment_thinking=commit_cfg.thinking,
         )
         state_model = extract_cfg.state_model or extract_cfg.model
         self.state_updater = StateUpdater(
@@ -135,6 +139,8 @@ class MemoryV2:
             lookback_hours=states_cfg.lookback_hours,
             catchup_after_hours=states_cfg.catchup_after_hours,
             enabled=states_cfg.enabled,
+            temperature=states_cfg.temperature,
+            thinking=states_cfg.thinking,
         )
         self._pending_lines: list[str] = []
         self._dialogue = dialogue or (lambda _since: [])
@@ -159,6 +165,8 @@ class MemoryV2:
             current_max_chars=commit_cfg.current_max_chars,
             stale_after_sec=commit_cfg.stale_after_sec,
             enabled=commit_cfg.enabled,
+            temperature=commit_cfg.temperature,
+            thinking=commit_cfg.thinking,
         )
         if not self.db.fts_ready:
             raise RuntimeError(

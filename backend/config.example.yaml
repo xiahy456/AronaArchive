@@ -129,6 +129,8 @@ memory_v2:
     calls_per_day: 3000
   states:
     enabled: true
+    temperature: 0.1
+    thinking: false
     max_items: 12
     max_chars_per_item: 48
     key_max_chars: 24
@@ -136,6 +138,8 @@ memory_v2:
     catchup_after_hours: 12
   events:
     enabled: true
+    temperature: 0.1
+    thinking: false
     inject_top_k: 3
     summary_max_chars: 300
     vector_enabled: false
@@ -143,6 +147,8 @@ memory_v2:
     rerank_candidates: 12
   commitment:
     enabled: true
+    temperature: 0.1
+    thinking: false
     scan_default_sec: 14400
     scan_max_sec: 14400
     scan_min_sec: 300

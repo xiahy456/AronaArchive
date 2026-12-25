@@ -23,6 +23,7 @@ import json
 import re
 import uuid
 from datetime import datetime
+from typing import Any
 
 _RELATIVE_TIME = re.compile(
     r"今天|今日|明天|明日|后天|昨天|昨日|最近|这几天|下周|上周|今晚|今早|这个月|下个月|下月"
@@ -32,6 +33,42 @@ _ABSOLUTE_DATE = re.compile(
 )
 _STATE_KEY = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
 _SENTENCE_END = "。！？!?."
+THINKING_MIN_TOKENS = 8192
+
+
+def build_chat_payload(
+    *,
+    model: str,
+    system: str,
+    user: str,
+    temperature: float,
+    thinking: bool,
+    max_tokens: int = 2048,
+) -> dict[str, Any]:
+    """Build the remote chat payload shared by all memory_v2 layers."""
+    tokens = max(1, int(max_tokens))
+    if thinking:
+        tokens = max(tokens, THINKING_MIN_TOKENS)
+    return {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "temperature": float(temperature),
+        "max_tokens": tokens,
+        "response_format": {"type": "json_object"},
+        "thinking": {"type": "enabled" if thinking else "disabled"},
+    }
+
+
+def request_log_extra(payload: dict[str, Any]) -> dict[str, Any]:
+    thinking = payload.get("thinking") or {}
+    return {
+        "temperature": payload["temperature"],
+        "max_tokens": payload["max_tokens"],
+        "thinking": str(thinking.get("type") or "disabled"),
+    }
 
 
 def new_id(prefix: str) -> str:
