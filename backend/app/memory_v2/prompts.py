@@ -56,7 +56,7 @@ def state_update_system(max_chars: int) -> str:
 12 小时内就会失效的内容与不会长期频繁使用的内容（这顿饭、现在正在做的事情、当天的状况、这次车程、当前的心情起伏、正在做的某一步操作）一律不写，若有这些内容则将它们删除。
 这张表只放处境，不放已经发生的事件，不放未来计划。
 
-只输出一个 JSON 数组，不要写别的文字。不需要改的条目不要返回。没有要改的就返回 []。
+只输出一个 JSON 对象，不要写别的文字。所有操作放在 states 数组里。不需要改的条目不要返回，同一个 key 只返回一次。
 每个元素是一次操作，只含 key、value、active：
   - 新增：用一个表里没有的 snake_case key，value 写成一段中文，active 为 1。
   - 修改：复用表里已有的 key，value 写改写后的文本，active 为 1。
@@ -71,6 +71,11 @@ value 要求语句简短，可以用多个句子描述针对该 key 的多个情
   - social（老师的社交情况与重要的人）
   - preference（老师的偏好）
   - identity（老师的社会身份、所属组织、各社会关系或组织内的身份）。
+
+示例：新增 routine，修改已有的 location，删除已失效的 commute。
+输出：
+{{"states": [{{"key": "routine", "value": "老师每周三居家办公。", "active": 1}}, {{"key": "location", "value": "老师住在上海。", "active": 1}}, {{"key": "commute", "value": "", "active": 0}}]}}
+没有需要变更的状态就输出 {{"states": []}}。
 """
 
 COMMITMENT_SYSTEM = f"""{projection("commitments")}

@@ -35,7 +35,8 @@ sys.path.insert(0, str(ROOT))
 
 from app.config import MemoryV2Config, MemoryV2StatesConfig, MemoryV2StorageConfig  # noqa: E402
 from app.memory_v2 import MemoryV2  # noqa: E402
-from app.memory_v2.util import loads_json_array  # noqa: E402
+from app.memory_v2.state_update import _as_ops  # noqa: E402
+from app.memory_v2.util import loads_json_object  # noqa: E402
 
 
 def _fail(message: str) -> None:
@@ -105,9 +106,9 @@ async def _run() -> None:
 
         calls: list[str] = []
 
-        async def forbidden(*_args: object, **_kwargs: object) -> list:
+        async def forbidden(*_args: object, **_kwargs: object) -> dict:
             _fail("no API key must not call the model")
-            return []
+            return {"states": []}
 
         updater._complete = forbidden
         await updater.run_once("message")
@@ -122,7 +123,9 @@ async def _run() -> None:
             calls.append(user)
             if "12 小时" not in system:
                 _fail("system prompt must state the 12 hour rule")
-            return []
+            if '{"states": []}' not in system:
+                _fail("system prompt must show the wrapped empty states object")
+            return {"states": []}
 
         updater._injected_complete = True
         updater._complete = complete
@@ -149,18 +152,18 @@ async def _run() -> None:
         if len(calls) != 1:
             _fail(f"catch-up past 12 hours should call once, got {len(calls)}")
         if memory.states.last_update_at() != now:
-            _fail("empty array must still stamp state_update_at")
+            _fail("empty states object must still stamp state_update_at")
         if memory.states.live():
-            _fail("empty array must not write rows")
+            _fail("empty states object must not write rows")
 
-        async def add_location(model: str, system: str, user: str, timeout: float) -> str:
+        async def add_location(model: str, system: str, user: str, timeout: float) -> dict:
             del model, system, user, timeout
-            return '[{"key": "location", "value": "老师人在上海", "active": 1}]'
+            return {"states": [{"key": "location", "value": "老师人在上海", "active": 1}]}
 
         updater._complete = add_location
         await updater.run_once("message")
         if memory.states.live() != ["老师人在上海"]:
-            _fail(f"bare array was not applied: {memory.states.live()}")
+            _fail(f"states object was not applied: {memory.states.live()}")
 
         async def rewrite(model: str, system: str, user: str, timeout: float) -> dict:
             del model, system, user, timeout
@@ -183,7 +186,7 @@ async def _run() -> None:
 
         stamped = memory.states.last_update_at()
 
-        async def boom(model: str, system: str, user: str, timeout: float) -> list:
+        async def boom(model: str, system: str, user: str, timeout: float) -> dict:
             del model, system, user, timeout
             raise RuntimeError("down")
 
@@ -203,9 +206,9 @@ async def _run() -> None:
             [{"key": "location", "value": "老师人在广州", "active": 1}], now,
         )
 
-        async def extra(model: str, system: str, user: str, timeout: float) -> list:
+        async def extra(model: str, system: str, user: str, timeout: float) -> dict:
             del model, system, user, timeout
-            return [{"key": "routine", "value": "老师保持远程工作", "active": 1}]
+            return {"states": [{"key": "routine", "value": "老师保持远程工作", "active": 1}]}
 
         updater._complete = extra
         memory.bind_dialogue(lambda _since: _rows(now))
@@ -219,12 +222,19 @@ async def _run() -> None:
         if not any(item.get("reason") == "cap" for item in dropped):
             _fail(f"cap drop should be traced: {dropped}")
 
-    parsed = loads_json_array('```json\n[{"key": "mood", "value": "老师心情平稳", "active": 1}]\n```')
-    if parsed[0]["key"] != "mood":
-        _fail("fenced array was not parsed")
-    wrapped = loads_json_array('{"states": []}')
-    if wrapped != []:
-        _fail("object wrapper should yield the inner list")
+    parsed = loads_json_object(
+        '```json\n{"states": [{"key": "mood", "value": "老师心情平稳", "active": 1}]}\n```'
+    )
+    if _as_ops(parsed)[0]["key"] != "mood":
+        _fail("fenced states object was not parsed")
+    if _as_ops({"states": []}) != []:
+        _fail("states object should yield the inner list")
+    for invalid in ([], '{"states": []}', {"states": {}}):
+        try:
+            _as_ops(invalid)
+        except ValueError:
+            continue
+        _fail(f"invalid states response should be rejected: {invalid!r}")
 
     captured: list[dict[str, Any]] = []
 
@@ -233,7 +243,7 @@ async def _run() -> None:
             return None
 
         def json(self) -> dict[str, Any]:
-            return {"choices": [{"message": {"content": "[]"}}]}
+            return {"choices": [{"message": {"content": '{"states": []}'}}]}
 
     class _Client:
         def __init__(self, *args: object, **kwargs: object) -> None:
@@ -261,8 +271,8 @@ async def _run() -> None:
         updater._complete = updater._http_complete
         memory.bind_dialogue(lambda _since: _rows(now))
         await updater.run_once("message")
-    if not captured or "response_format" in captured[0]:
-        _fail(f"state update must not force a json object: {captured}")
+    if not captured or captured[0].get("response_format") != {"type": "json_object"}:
+        _fail(f"state update must request a JSON object: {captured}")
     print("  ok")
 
 

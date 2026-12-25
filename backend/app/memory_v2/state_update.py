@@ -35,12 +35,12 @@ from app.safety import is_crisis_text
 from .prompts import state_update_system
 from .states import StateBook
 from .trace import TraceLog
-from .util import api_key_ready, loads_json_array
+from .util import api_key_ready, loads_json_object
 
 logger = logging.getLogger(__name__)
 
 DialogueFn = Callable[[float], list[dict[str, Any]]]
-CompleteFn = Callable[[str, str, str, float], Awaitable[Any]]
+CompleteFn = Callable[[str, str, str, float], Awaitable[dict[str, Any]]]
 ClockFn = Callable[[], float]
 SleepFn = Callable[[float], Awaitable[None]]
 
@@ -51,15 +51,11 @@ def _seconds_until_midnight(now: datetime) -> float:
 
 
 def _as_ops(parsed: Any) -> list[Any]:
-    if isinstance(parsed, list):
-        return parsed
-    if isinstance(parsed, str):
-        return loads_json_array(parsed)
     if isinstance(parsed, dict):
         states = parsed.get("states")
         if isinstance(states, list):
             return states
-    raise ValueError("state update did not return a list")
+    raise ValueError("state update did not return an object with a states list")
 
 
 class StateUpdater:
@@ -319,7 +315,7 @@ class StateUpdater:
         lines.append("【输出要求】")
         lines.append(
             "对照当前时间和最近对话，只返回需要新增、修改或删除的状态。"
-            "12 小时后不再需要的条目删掉。不需要改的不要返回。没有要改的返回 []。"
+            "12 小时后不再需要的条目删掉。不需要改的不要返回。没有要改的返回 {\"states\": []}。"
         )
         return "\n".join(lines)
 
@@ -333,7 +329,7 @@ class StateUpdater:
         self._calls += 1
         return True
 
-    async def _call(self, user: str) -> Any:
+    async def _call(self, user: str) -> dict[str, Any]:
         system = state_update_system(self.max_chars)
         last: Exception | None = None
         for _ in range(self.retry_max + 1):
@@ -348,7 +344,7 @@ class StateUpdater:
 
     async def _http_complete(
         self, model: str, system: str, user: str, timeout: float
-    ) -> list[Any]:
+    ) -> dict[str, Any]:
         url = self.base_url.rstrip("/") + "/chat/completions"
         payload = {
             "model": model,
@@ -358,6 +354,7 @@ class StateUpdater:
             ],
             "temperature": 0.1,
             "max_tokens": 2048,
+            "response_format": {"type": "json_object"},
             "thinking": {"type": "disabled"},
         }
         headers = {
@@ -386,7 +383,7 @@ class StateUpdater:
             raise
 
         raw_content = message.get("content")
-        content = str(raw_content or "[]")
+        content = str(raw_content or '{"states": []}')
         reasoning = message.get("reasoning_content") or ""
         log_llm_exchange(
             LlmPurpose.MEMORY_STATE,
@@ -396,7 +393,7 @@ class StateUpdater:
             model=model,
             extra=extra,
         )
-        return loads_json_array(content)
+        return loads_json_object(content)
 
 
 def _latency(started: float) -> int:
