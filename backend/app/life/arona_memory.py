@@ -26,7 +26,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ..safety import is_crisis_text
 from .state import format_life_dt, parse_life_dt
 
 logger = logging.getLogger(__name__)
@@ -47,18 +46,11 @@ _ACTIVITY_LINE = {
 
 
 def _clean_line(text: str) -> str:
-    line = " ".join((text or "").split())
-    if not line or is_crisis_text(line):
-        return ""
-    return line
+    return " ".join((text or "").split())
 
 
 def _clean_note(text: str) -> str:
-    """Reject crisis wording whole, before the note is stored."""
-    line = " ".join((text or "").split())
-    if not line or is_crisis_text(line):
-        return ""
-    return line
+    return " ".join((text or "").split())
 
 
 @dataclass
@@ -152,7 +144,7 @@ class AronaMemory:
             logger.exception("arona memory save failed path=%s", self.path)
 
     def append_note(self, text: str, now: datetime | None = None) -> bool:
-        """Store one observation. Crisis text is refused whole."""
+        """Store one observation."""
         line = _clean_note(text)
         if not line:
             return False
@@ -167,7 +159,7 @@ class AronaMemory:
         return True
 
     def replace_notes(self, lines: list[str], now: datetime | None = None) -> None:
-        """Replace her notes with a short rest rewrite. Crisis lines are dropped."""
+        """Replace her notes with a short rest rewrite."""
         at = (now or datetime.now()).replace(microsecond=0)
         kept: list[AronaNote] = []
         for raw in lines[:CONSOLIDATE_NOTE_LIMIT]:
@@ -184,7 +176,7 @@ class AronaMemory:
     def set_worry(self, content: str, stopped_at: datetime) -> None:
         """Record a worry that has ended, including when it stopped."""
         body = " ".join(f"担心过：{content}".split())
-        if not body or is_crisis_text(body):
+        if not body:
             return
         when = stopped_at.replace(microsecond=0)
         suffix = f"（{when.strftime('%Y-%m-%d %H:%M')}放下）"

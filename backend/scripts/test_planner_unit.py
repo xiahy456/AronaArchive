@@ -25,7 +25,6 @@ from app.planner.prompts import (
     PLANNER_PREFIX_RENDERER,
     PLANNER_SYSTEM,
     PLANNER_SYSTEM_BASE,
-    PLANNER_SYSTEM_CRISIS,
     PLANNER_SYSTEM_DIRECT,
     build_planner_user_message,
     build_thought_motive_block,
@@ -66,7 +65,6 @@ def main() -> None:
     assert "[2026年8月24日 10:14:05 面对面交流] 老师：早上好" in timed_msg
     assert "[2026年8月24日 10:14:07 面对面交流] 阿洛娜：老师早上好。" in timed_msg
     assert "内部时序依据" in PLANNER_SYSTEM
-    assert "内部时序依据" in PLANNER_SYSTEM_CRISIS
 
     untimed_msg = build_planner_user_message(
         user_text="还没睡",
@@ -282,7 +280,6 @@ def main() -> None:
     assert delivers([DraftItem("text", "老师好")], method="direct")
     assert not delivers([DraftItem("text", "")], method="direct")
 
-    assert "【阿洛娜主要人设】" in PLANNER_SYSTEM_CRISIS
     assert "什亭之匣" in PLANNER_SYSTEM
     assert "温柔活泼" in PLANNER_SYSTEM
     assert "规划参谋" in PLANNER_SYSTEM
@@ -297,11 +294,9 @@ def main() -> None:
         PLANNER_SYSTEM_DIRECT,
         select_planner_system(renderer_enabled=True, initiative=True),
         select_planner_system(renderer_enabled=False, initiative=True),
-        PLANNER_SYSTEM_CRISIS,
     ):
         assert "followup_ok" not in prompt
     assert 'JSON：{"draft": [{"text": "..."}, ...], "user_act": string, "method": "direct" | "message"}' in PLANNER_SYSTEM
-    assert '"followup_ok"' not in PLANNER_SYSTEM_CRISIS
     assert "打电话" in PLANNER_SYSTEM
     assert "屏幕互动" in PLANNER_SYSTEM
     assert "touch" in PLANNER_SYSTEM
@@ -330,13 +325,12 @@ def main() -> None:
         renderer_enabled=True, stage="挚友", patch="老师希望被叫小老师。"
     )
     assert "老师希望被叫小老师。" in patched
-    assert "reply_ok 必须为 true" not in PLANNER_SYSTEM_CRISIS
-    assert "draft 不得为空数组" in PLANNER_SYSTEM_CRISIS
-    assert "第一个元素必须是 emotion" in PLANNER_SYSTEM_CRISIS
-    assert "crisis" in PLANNER_SYSTEM_CRISIS
-    assert "热线告示" in PLANNER_SYSTEM_CRISIS
-    assert "明确的自伤" in PLANNER_SYSTEM
-    assert "明确的自伤" in PLANNER_SYSTEM_DIRECT
+    assert "crisis" not in USER_ACT_WHITELIST
+    assert "明确或隐晦的自伤" in PLANNER_SYSTEM
+    assert "明确或隐晦的自伤" in PLANNER_SYSTEM_DIRECT
+    assert "draft 不得为空" in PLANNER_SYSTEM
+    assert "第三人" in PLANNER_SYSTEM
+    assert "不要当成老师本人处于危机" in PLANNER_SYSTEM
     assert "记忆/知识只取与本轮直接相关的" in PLANNER_SYSTEM
     assert "记忆/知识只取与本轮直接相关的" in PLANNER_SYSTEM_DIRECT
     assert "先认错再纠正" in PLANNER_SYSTEM_BASE
@@ -389,15 +383,15 @@ def main() -> None:
     assert "若老师问起自己在做什么" not in motive_msg
     assert "【输入性质】" in motive_msg
     assert "【输出前自检】" in motive_msg
-    assert "【阿洛娜想开口的原由】\n老师还在吗" in motive_msg
+    assert "【阿洛娜想到的事情】\n老师还在吗" in motive_msg
     assert "不是一条等着回应的老师消息" in motive_msg
     assert "【对话状态】" in motive_msg
     assert "老师最近没有新消息" in motive_msg
-    assert "【阿洛娜此刻】是她开口前的活动，不是旁白" in motive_msg
+    assert "【阿洛娜此刻】是你开口前的活动，不是旁白" in motive_msg
     assert "禁止把【阿洛娜此刻】或【未出口的心事】写进 draft" in motive_msg
     assert motive_msg.index("【阿洛娜此刻】") < motive_msg.index("【输入性质】")
-    assert motive_msg.index("【对话状态】") < motive_msg.index("【阿洛娜想开口的原由】")
-    assert "【阿洛娜想开口的原由】\n（无）" in build_thought_motive_block("", "理由")
+    assert motive_msg.index("【对话状态】") < motive_msg.index("【阿洛娜想到的事情】")
+    assert "【阿洛娜想到的事情】\n（无）" in build_thought_motive_block("", "理由")
 
     answered_msg = build_planner_user_message(
         user_text="",

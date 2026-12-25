@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Ring log of Arona's own day. Teacher text and crisis content never land here."""
+"""Ring log of Arona's own day. Teacher text never lands here."""
 
 from __future__ import annotations
 
@@ -26,7 +26,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ..safety import is_crisis_text
 from .state import InnerState
 
 logger = logging.getLogger(__name__)
@@ -81,10 +80,7 @@ def _parse_at(raw: Any) -> datetime | None:
 
 
 def _clean_summary(summary: str) -> str:
-    text = " ".join((summary or "").split())
-    if not text or is_crisis_text(text):
-        return ""
-    return text
+    return " ".join((summary or "").split())
 
 
 class LifeJournal:

@@ -19,7 +19,6 @@ from app.memory.extractor import EXTRACT_SYSTEM  # noqa: E402
 from app.proactive.scheduler import MotiveKind  # noqa: E402
 from app.relationship.events import USER_DELTAS  # noqa: E402
 from app.taxonomy import (  # noqa: E402
-    CRISIS_USER_ACT,
     FACT_CATEGORIES,
     FOLLOWUP_BLOCK_USER_ACTS,
     FOLLOWUP_OK_CLIMATES,
@@ -37,8 +36,6 @@ from app.taxonomy import (  # noqa: E402
 def main() -> None:
     fails: list[str] = []
 
-    if CRISIS_USER_ACT != "crisis":
-        fails.append(f"CRISIS_USER_ACT={CRISIS_USER_ACT!r}")
     if MOOD_FOLLOWUP_KIND != "mood_followup":
         fails.append(f"MOOD_FOLLOWUP_KIND={MOOD_FOLLOWUP_KIND!r}")
     if "episodic" not in MEMORY_CATEGORIES:
@@ -51,10 +48,9 @@ def main() -> None:
         fails.append(f"FACT_CATEGORIES={FACT_CATEGORIES!r}")
     if FOLLOWUP_OK_CLIMATES != frozenset({"steady", "secure_play"}):
         fails.append(f"FOLLOWUP_OK_CLIMATES={FOLLOWUP_OK_CLIMATES!r}")
-    if not {"depart", "reject", "crisis"} <= FOLLOWUP_BLOCK_USER_ACTS:
+    if FOLLOWUP_BLOCK_USER_ACTS != frozenset({"depart", "reject"}):
         fails.append(f"FOLLOWUP_BLOCK_USER_ACTS={FOLLOWUP_BLOCK_USER_ACTS!r}")
     expected_reasons = {
-        "crisis",
         "muted",
         "too_new",
         "too_old",
@@ -91,18 +87,18 @@ def main() -> None:
         if climate_allows_mood_followup(climate):
             fails.append(f"climate {climate!r} should block followup")
 
-    for act in ("depart", "reject", "crisis", "CRISIS"):
+    for act in ("depart", "reject"):
         if not user_act_blocks_mood_followup(act):
             fails.append(f"user_act {act} should block followup")
     if user_act_blocks_mood_followup("self_disclose"):
         fails.append("self_disclose should not block followup")
+    if user_act_blocks_mood_followup("crisis"):
+        fails.append("unknown crisis user_act should not block followup")
     if user_act_blocks_mood_followup(None):
         fails.append("None user_act should not block followup")
 
-    if CRISIS_USER_ACT not in USER_DELTAS:
-        fails.append("USER_DELTAS must include crisis")
-    if USER_DELTAS.get(CRISIS_USER_ACT) != (0.0, 0.0, 0.0):
-        fails.append(f"crisis delta={USER_DELTAS.get(CRISIS_USER_ACT)!r}")
+    if "crisis" in USER_DELTAS:
+        fails.append("USER_DELTAS must not include crisis")
     if "episodic" not in EXTRACT_SYSTEM:
         fails.append("EXTRACT_SYSTEM must list episodic")
     if "emotional" not in EXTRACT_SYSTEM:

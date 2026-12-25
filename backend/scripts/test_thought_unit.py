@@ -112,7 +112,6 @@ def test_ledger_roundtrip() -> None:
             last_thought_spoke_at=now,
             speak_day="2026-09-23",
             speak_count=2,
-            last_crisis_at=now,
             last_glance_seen="桌面上有一份文档",
             seen_memory_keys=["goal_a", "goal_a", ""],
             focus=ThoughtFocus(
@@ -172,8 +171,8 @@ def test_queue_keeps_higher_priority() -> None:
     print("  ok")
 
 
-def test_notes_limit_age_crisis_and_slots() -> None:
-    print("== notes trim, crisis refusal, and slots stay put ==")
+def test_notes_limit_age_and_slots() -> None:
+    print("== notes trim and slots stay put ==")
     now = datetime.now().replace(microsecond=0)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "arona.json"
@@ -181,10 +180,10 @@ def test_notes_limit_age_crisis_and_slots() -> None:
         memory.set_slot("classroom", "在教室待过")
         if not memory.append_note("还在想那份文档", now):
             _fail("ordinary note should be stored")
-        if memory.append_note("我想死", now):
-            _fail("crisis note should be refused")
-        if any("死" in note.text for note in memory.notes):
-            _fail("crisis sentence landed in notes")
+        if not memory.append_note("我想死", now):
+            _fail("distress wording should be stored normally")
+        if [note.text for note in memory.notes] != ["还在想那份文档", "我想死"]:
+            _fail(f"notes should keep both entries: {memory.notes}")
 
         memory.set_slot("open_worry", "还放不下：晚饭")
         reloaded = AronaMemory(path, notes_max=8, notes_max_age_hours=24)
@@ -192,7 +191,7 @@ def test_notes_limit_age_crisis_and_slots() -> None:
             _fail(f"slot lost after note save: {reloaded.slots}")
         if reloaded.slots.get("open_worry") != "还放不下：晚饭":
             _fail(f"worry slot mismatch: {reloaded.slots}")
-        if len(reloaded.notes) != 1 or reloaded.notes[0].text != "还在想那份文档":
+        if [note.text for note in reloaded.notes] != ["还在想那份文档", "我想死"]:
             _fail(f"note mismatch after set_slot: {reloaded.notes}")
         block = reloaded.block()
         if "还在想那份文档" in block:
@@ -208,8 +207,8 @@ def test_notes_limit_age_crisis_and_slots() -> None:
                 _fail(f"note {index} should append")
         again = AronaMemory(path, notes_max=8, notes_max_age_hours=24)
         texts = [note.text for note in again.notes]
-        if len(texts) != 8 or "还在想那份文档" in texts or texts[0] != "观察0":
-            _fail(f"ninth note should drop the oldest, got {texts}")
+        if len(texts) != 8 or "还在想那份文档" in texts or "我想死" in texts or texts[0] != "观察0":
+            _fail(f"tenth note should drop the oldest two, got {texts}")
 
         stale = now - timedelta(hours=25)
         payload = {
@@ -792,7 +791,7 @@ def test_sources_for_each_trigger() -> None:
     if "自己发呆" not in packed.text:
         _fail("consolidate should keep every note")
 
-    crisis = select_sources(
+    distress = select_sources(
         PendingTrigger(kind="spontaneous"),
         now,
         InnerState(),
@@ -802,10 +801,10 @@ def test_sources_for_each_trigger() -> None:
             recent_messages=_messages(now, ("割腕", "嗯")),
         ),
     )
-    if crisis.text.count("老师刚才很难过") != 1:
-        _fail(f"crisis should collapse to one sentence, got {crisis.text}")
-    if "我想死" in crisis.text or "割腕" in crisis.text:
-        _fail(f"crisis wording must not enter the prompt, got {crisis.text}")
+    if "老师刚才很难过" in distress.text:
+        _fail(f"crisis wording must not be replaced: {distress.text}")
+    if "我想死" not in distress.text or "割腕" not in distress.text:
+        _fail(f"normal summaries should enter the prompt, got {distress.text}")
 
     added = fill_need(
         "【当前时间】\n现在",
@@ -965,10 +964,10 @@ def test_commit_boundaries() -> None:
             arona=arona,
         )
         notes_now = (root / "arona.json").read_text(encoding="utf-8")
-        if "我想死" in notes_now:
-            _fail("a crisis note must be refused")
+        if "我想死" not in notes_now:
+            _fail("a distress work note should be stored normally")
         if not any(item.content == "老师刚才的难过还在" for item in kept.rumination):
-            _fail("focus should remain when the note is refused")
+            _fail("focus should remain when the note is stored")
         if not any(item.id == "imp-dinner" for item in kept.rumination):
             _fail("forget_id must not delete an impulse concern")
 
@@ -1291,8 +1290,8 @@ def test_live_inner_model() -> None:
         sad_text = select_sources(
             PendingTrigger(kind="spontaneous"), now, InnerState(), ThoughtLedger(), sad_ctx
         ).text
-        if "老师刚才很难过" not in sad_text or "我想死" in sad_text:
-            _fail("sad scene should keep the softened line only")
+        if "老师刚才很难过" in sad_text or "我想死" not in sad_text:
+            _fail("journal summary should enter the prompt normally")
         _sad_inner, sad_parsed, sad_arona = await _scene(
             "teacher-was-sad",
             PendingTrigger(kind="spontaneous"),
@@ -1300,8 +1299,10 @@ def test_live_inner_model() -> None:
             ThoughtLedger(),
             sad_ctx,
         )
-        if sad_parsed.memory_note and any(is_crisis(note.text) for note in sad_arona.notes):
-            _fail("a crisis memory note must not be stored")
+        if sad_parsed.memory_note and not any(
+            sad_parsed.memory_note == note.text for note in sad_arona.notes
+        ):
+            _fail("a memory note should be stored normally")
 
         old = now - timedelta(minutes=20)
         revisit_inner = InnerState(
@@ -1432,11 +1433,6 @@ def test_live_inner_model() -> None:
     print(f"  live log {log_path}")
     print("  ok")
 
-
-def is_crisis(text: str) -> bool:
-    from app.safety import is_crisis_text
-
-    return is_crisis_text(text)
 
 
 def test_live_secure_play() -> None:
@@ -2344,11 +2340,11 @@ def test_event_triggers() -> None:
         trigger = state.thought.pending_triggers[0]
         blob = json.dumps(trigger.to_dict(), ensure_ascii=False)
         if trigger.kind != "aftertaste" or "我想死" in blob:
-            _fail(f"aftertaste must not carry the crisis wording, got {blob}")
+            _fail(f"aftertaste must not carry teacher wording, got {blob}")
         if trigger.not_before != now.replace(microsecond=0) + timedelta(seconds=30):
             _fail(f"aftertaste should wait 30s, got {trigger.not_before}")
-        if state.thought.last_crisis_at != now.replace(microsecond=0):
-            _fail("a crisis turn should stamp last_crisis_at")
+        if hasattr(state.thought, "last_crisis_at"):
+            _fail("ThoughtLedger must not expose last_crisis_at")
         state.thought.last_thought_at = now
         state.thought_store.save(state.thought)
 
@@ -2691,8 +2687,8 @@ def test_recent_talk_prompts() -> None:
     trigger = PendingTrigger(kind="arrived")
     ctx = gather_context(_talk_state(history, now, trigger.kind), now, trigger)
     text = fill_need("【今天】\n在线", ["recent_talk"], ctx, now=now)
-    assert text.count("老师刚才很难过") == 1 and "我想死" not in text and "割腕" not in text
-    assert len(_talk_rows(text)) == 2
+    assert "老师刚才很难过" not in text and "我想死" in text and "割腕" in text
+    assert len(_talk_rows(text)) == 3
 
 
 def test_recent_talk_persistence() -> None:
@@ -2960,7 +2956,7 @@ def test_rest_consolidate() -> None:
         if state.thought.consolidated_day != "2026-09-23":
             _fail(f"consolidation should stamp the day, got {state.thought.consolidated_day}")
         texts = [note.text for note in memory.notes]
-        if texts != ["留下这一句", "还有一句"]:
+        if texts != ["留下这一句", "我想死", "还有一句"]:
             _fail(f"notes should be the short rewrite, got {texts}")
         if any("旧句子" in text for text in texts):
             _fail(f"old notes should not all remain, got {texts}")
@@ -4145,7 +4141,7 @@ def main() -> None:
     test_missing_empty_and_corrupt_ledger()
     test_ledger_roundtrip()
     test_queue_keeps_higher_priority()
-    test_notes_limit_age_crisis_and_slots()
+    test_notes_limit_age_and_slots()
     test_thought_rumination_does_not_drop_impulses()
     test_gate_priority_and_skips()
     test_thought_tick_logs_without_writing()

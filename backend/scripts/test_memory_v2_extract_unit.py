@@ -56,7 +56,7 @@ def _memory(tmp: Path) -> MemoryV2:
     )
 
 
-def test_window_keeps_proactive_and_drops_crisis() -> None:
+def test_window_keeps_proactive_and_distress() -> None:
     print("== extract window ==")
     rows = prepare_window(
         [
@@ -66,8 +66,8 @@ def test_window_keeps_proactive_and_drops_crisis() -> None:
         ]
     )
     texts = [row["content"] for row in rows]
-    if "我想死" in texts:
-        _fail("crisis lines must not enter the extract window")
+    if "我想死" not in texts:
+        _fail("distress wording should enter the extract window normally")
     if "老师，吃饭了吗" not in texts or "……" not in texts:
         _fail(f"silent and proactive lines must stay: {texts}")
     print("  ok")
@@ -157,7 +157,7 @@ def test_parallel_retry_and_commitment_rules() -> None:
 
 
 def main() -> None:
-    test_window_keeps_proactive_and_drops_crisis()
+    test_window_keeps_proactive_and_distress()
     now = datetime(2026, 10, 28, 18, 0, 0)
     del now
     test_parallel_retry_and_commitment_rules()

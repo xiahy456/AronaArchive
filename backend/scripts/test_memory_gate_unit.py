@@ -150,8 +150,8 @@ def test_buffer_and_disclose() -> None:
     print("  ok")
 
 
-def test_crisis_failure_and_clear() -> None:
-    print("== crisis, gate failure, buffer clear ==")
+def test_distress_text_failure_and_clear() -> None:
+    print("== distress text, gate failure, buffer clear ==")
 
     async def _run() -> None:
         from app.memory.gate import GateDecision
@@ -172,18 +172,31 @@ def test_crisis_failure_and_clear() -> None:
             planner=MagicMock(),
             relationship=MagicMock(),
         )
-        orch.conversations.append("crisis", "user", "我想死")
-        orch.conversations.append("crisis", "assistant", "老师。")
-        await orch._maybe_extract("crisis", "我想死")
-        if extractor.enqueue.await_count:
-            _fail("crisis turns must not reach the gate")
-
         import app.orchestrator as orch_mod
+
+        async def _remember(config, text):
+            return GateDecision(remember=True, kinds=("fact",), failed=False)
+
+        original = orch_mod.decide_gate
+        orch_mod.decide_gate = _remember
+        try:
+            orch.conversations.append("distress", "user", "我想死")
+            orch.conversations.append("distress", "assistant", "老师。")
+            await orch._maybe_extract("distress", "我想死")
+        finally:
+            orch_mod.decide_gate = original
+        if not extractor.enqueue.await_count:
+            _fail("distress wording must follow normal extraction")
+        transcript = extractor.enqueue.await_args.kwargs.get("transcript")
+        if "我想死" not in str(transcript):
+            _fail(f"distress wording missing from transcript: {transcript}")
+        if orch.conversations.extract_window_turn_count():
+            _fail("normal extraction must clear the window")
+        extractor.enqueue.reset_mock()
 
         async def _failed(config, text):
             return GateDecision(remember=False, kinds=(), failed=True)
 
-        original = orch_mod.decide_gate
         orch_mod.decide_gate = _failed
         try:
             orch.conversations.append("fail", "user", "嗯")
@@ -222,7 +235,7 @@ def test_crisis_failure_and_clear() -> None:
 def main() -> int:
     test_gate_decisions()
     test_buffer_and_disclose()
-    test_crisis_failure_and_clear()
+    test_distress_text_failure_and_clear()
     print("gate unit ok")
     return 0
 

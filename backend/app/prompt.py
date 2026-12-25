@@ -25,7 +25,6 @@ from typing import Any
 
 from .channel import method_label
 from .config import AppConfig
-from .safety import is_crisis_text
 from .taxonomy import FACT_CATEGORIES, normalize_memory_category
 
 # Dedicated renderer system prompt (do NOT splice yaml prompt.local_system_prompt).
@@ -91,7 +90,7 @@ def format_state_block(texts: Sequence[str], *, max_chars: int | None = None) ->
     lines: list[str] = []
     for raw in texts:
         text = str(raw or "").strip()
-        if not text or is_crisis_text(text):
+        if not text:
             continue
         lines.append(f"- {text}")
     if not lines:
@@ -107,7 +106,7 @@ def format_summary_block(content: str) -> str:
     lines: list[str] = []
     for raw in (content or "").splitlines():
         text = str(raw or "").strip().lstrip("-").strip()
-        if not text or is_crisis_text(text):
+        if not text:
             continue
         lines.append(f"- {text}")
     if not lines:
@@ -141,7 +140,7 @@ def format_memory_inject(
         for text in (extra_contents or ())
     ]:
         content = str(raw.get("content") or "").strip()
-        if not content or is_crisis_text(content):
+        if not content:
             continue
         cat = normalize_memory_category(raw.get("category"))
         row = {
@@ -204,7 +203,7 @@ def format_memory_inject(
     arona_rows: list[str] = []
     for raw_line in arona_lines or ():
         line = str(raw_line or "").strip()
-        if not line or is_crisis_text(line):
+        if not line:
             continue
         arona_rows.append(f"- {line}")
         if len(arona_rows) >= 3:

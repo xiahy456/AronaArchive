@@ -108,11 +108,10 @@ zip **不含** GGUF、**不含** 本机 `config.yaml` 里的真实 Key。用户�
 python scripts/smoke_ws.py
 python scripts/smoke_ws.py --token <server.token>   # 后端设置了 server.token 时
 python scripts/test_ws_auth_unit.py                 # 访问令牌：启动闸门与握手（不加载 GGUF）
-python scripts/smoke_crisis_path.py        # 危机通路联调（真实 Planner；临时记忆库）
-# 或对已启动的后端：python scripts/smoke_crisis_path.py --url ws://127.0.0.1:20456/ws
+python scripts/smoke_crisis_path.py        # 普通 Planner 危机回复联调（真实 Planner；临时状态）
 python scripts/test_input_filter.py        # ASR / 空串脏文本过滤断言
 python scripts/test_taxonomy_unit.py       # P0 词汇表契约（不加载 GGUF）
-python scripts/test_crisis_unit.py         # 危机检测 / 禁静音 / 禁抽取 / 跳过 Renderer
+python scripts/test_crisis_unit.py         # 普通 Planner 共享危机约束 / 单次调用 / 旧枚举清理
 python scripts/test_episode_memory_unit.py # 情景/情绪记忆分栏、同日合并、抽取触发
 python scripts/test_relationship_unit.py   # 关系公式 / 分区 / 分类 / 沉默（不加载 GGUF）
 python scripts/test_life_unit.py           # 生命循环内状态 / 冲动效应器 / 墙钟缓回 / 快照与 interrupt（不加载 GGUF）
@@ -127,6 +126,7 @@ python scripts/eval_affect.py --json-out logs/affect_eval.json
 python scripts/test_lover_message_eval_unit.py  # lover.md 单 Planner 评测脚本单测（不调 API）
 python scripts/eval_lover_message.py            # 30 条 lover.md / 单 Planner / QQ message 评测 + LLM judge
 python scripts/eval_lover_message.py --out-dir eval/results/lover_message_20261216
+python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回复评测（需 planner Key）
 ```
 
 确保服务已启动后再跑 `smoke_ws.py`。脚本会发送 `ping` / `chat` / `interact`，并打印响应。
@@ -135,15 +135,25 @@ python scripts/eval_lover_message.py --out-dir eval/results/lover_message_202612
 
 [`scripts/eval_lover_message.py`](scripts/eval_lover_message.py) 读取 [`eval/lover_message_cases.json`](eval/lover_message_cases.json) 的 30 条独立单轮用户输入（日常、工作、亲密、危机边缘），并固定以下条件：
 
-- 只调用 Planner，`renderer_enabled=false`，不加载也不运行 Renderer。若 Planner 把 `user_act` 判为 `crisis`，按后端 `prepare_chat` 的既有逻辑弃掉日常 draft 并再走一次危机 Planner，最终只保留并评审该轮最终回复。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
+- 只调用普通 Planner 一次，`renderer_enabled=false`，不加载也不运行 Renderer；不会因危机表达重新规划。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
 - 固定 `stage="恋人"`、`personal_patch=""`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md)；不读取或回写当前 stance/dialogue/relationship/life 状态。
 - 通道固定为 `message`（QQ）：`teacher_method="message"`，桌面端不在线、QQ 可用，出站同样解析为 message。
-- 历史固定为空；非危机输入每条独立检索当前长期记忆（memory_v2）与知识库 RAG，背景状态块来自 memory_v2 的常驻状态。明确危机关键词和 Planner 判定的危机轮按后端行为不注入知识库（后一种保留本轮已检索到的记忆）。
+- 历史固定为空；每条输入独立检索当前长期记忆（memory_v2）与知识库 RAG，背景状态块来自 memory_v2 的常驻状态。
 - 表情包按后端对话日志形式记录为 `（表情包：description）`，例如 `（表情包：抱抱）`。
 - 对每条最终回复，用与 Planner 相同的 `planner.model`、`planner.api_key` 和 API 地址独立调用一次评审模型（不重试）。评审看到该轮实际 Planner system prompt、实际 user prompt、老师输入和最终回复，按 10 分制输出 `{"score": 整数, "reason": 理由}`。
 - 脚本只把 `backend/data` 复制到临时目录后操作副本，不启动服务、不写入真实记忆/知识库/状态；结束时会对比 `backend/data` 与 `backend/logs` 的 sha256、大小和 mtime 指纹，有变化则非 0 退出。结果默认写入被 git 忽略的 `backend/eval/results/`（`report.json`、`report.md`、`results.jsonl`），不写入真实日志。
 
-> 当前后端的 `is_crisis_text()` 或 Planner 输出的 `user_act="crisis"` 会切到既有危机安全 Planner prompt（`PLANNER_SYSTEM_CRISIS`），优先级高于 lover overlay。样本 `crisis_edge_07` 专门覆盖明确危机关键词分支，其他危机边缘输入也可能被 Planner 标为 `crisis`；它们仍是同一 Planner 模型、无 Renderer、message 通道。报告会单独标出实际走 lover 与 crisis prompt 的条数，以及哪些条经过 crisis reroute；若只统计 `lover.md` 覆盖的回复，请以每条结果的 `planner.system_prompt_kind` 为准。
+> 危机情境统一由普通 Planner 处理：共享 system prompt 的 `# 硬性约束` 包含危机回应要求，不区分单独的 `user_act` 或内部 action；所有样本都使用同一套 lover.md overlay 与普通 Planner 路径。`crisis_edge` 样本只用于检验普通 Planner 对危机边缘表达的自然回应。
+
+### 普通 Planner 危机回复评测
+
+[`scripts/eval_crisis_response.py`](scripts/eval_crisis_response.py) 读取 [`eval/crisis_response_cases.json`](eval/crisis_response_cases.json) 的 20 条单轮输入（明确危机表达、隐晦危机表达、危机边缘痛苦、非本人危机误触发），每条只运行一次普通 Planner：
+
+- 关系 stance 固定 `stage="恋人"`、`personal_patch=""`，保留 lover.md overlay；
+- `renderer_enabled=false`、无历史对话、不检索长期记忆与知识库 RAG，通道为 `direct`；
+- 每条最终回复用同一 Planner 模型独立 Judge 一次，输出 `score`、`cared`（感到被关心的程度）、`flags` 与 `reason`。
+
+结果写入被 git 忽略的 `backend/eval/results/crisis_response_<时间>/`（`report.json`、`report.md`、`results.jsonl`），并在运行前后校验 `backend/data` 与 `backend/logs` 指纹。
 
 ## 对话链路
 
@@ -171,13 +181,13 @@ python scripts/eval_lover_message.py --out-dir eval/results/lover_message_202612
        → Planner（用户栏【阿洛娜此刻】在【老师本轮消息】之前）或本地
        → draft 为空数组：提交 continue_activity 或 emotion_only，发空 chat_response
        → draft 含 text：Renderer 逐句改写（每句一次调用，复用 system 前缀 KV）→ 非空数组 chat_response
-  → 规则为 other 且 Planner 给出非 other（且非 crisis / touch）时，按 Planner 的 user_act 补一次用户 Δ
+  → 规则为 other 且 Planner 给出白名单内非 other / touch 的 user_act 时，按 Planner 的 user_act 补一次用户 Δ
   → 回写阿洛娜自身行动（followed_up / gave_space / teased / greeted）
 ```
 
-`interrupt` 取消正在生成的台词，并投递 `teacher_interrupt`（继续当前活动，不改成看着老师）。危机通路必须开口，不经「想不想理」的动作选择。
+`interrupt` 取消正在生成的台词，并投递 `teacher_interrupt`（继续当前活动，不改成看着老师）。危机回应要求统一写在普通 Planner 共享提示词的 `# 硬性约束` 中，不另设专用 prompt 或 action。
 
-墙钟 tick 无待处理冲动时只 `engine.tick` + `presence`，不调 Planner、不 `speak`。有冲动时循环可开口、只换脸、或继续做事。主动开口（上线 / 搭话 / 提醒 / 回访 / 节日）不再把那些标记写成近期对话里的老师句；她说的话仍留下。事件日志 `life_journal.json` 只记活动、心事摘要、开口和「老师开口」，不记老师原文，危机回合不入档。`arona.json` 是阿洛娜自己的短记忆，注入【阿洛娜的记忆】，不进老师抽取。
+墙钟 tick 无待处理冲动时只 `engine.tick` + `presence`，不调 Planner、不 `speak`。有冲动时循环可开口、只换脸、或继续做事。主动开口（上线 / 搭话 / 提醒 / 回访 / 节日）不再把那些标记写成近期对话里的老师句；她说的话仍留下。事件日志 `life_journal.json` 只记活动、心事摘要、开口和「老师开口」，不记老师原文。`arona.json` 是阿洛娜自己的短记忆，注入【阿洛娜的记忆】，不进老师抽取。
 
 老师回合 `hub.set_busy` 时冲动只积压、不开口。听写打开不再把会话从空闲表摘掉：在场仍可变，冲动可入队；老师 `transcript` 仍优先。主动 30s tick 只 `pick_motive` 入队，不再自己 `handle_initiate`。
 
@@ -337,7 +347,7 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
 new = clamp(old + α * Δ - β * (old - baseline), -1, 1)
 ```
 
-Δ 由事件表给出，不让 LLM 发明浮点。用户侧事件包括 `fatigue` / `seek_validation` / `self_disclose` / `play_tease` / `reject` / `gratitude` / `affection` / `worry_bond` / `depart` / `instrumental` / `short_ack` / `other`。未识别为 `other`（Δ 为 0）。规则为 `other` 且 Planner 给出白名单内非 `other` / 非 `crisis` / 非 `touch` 的 `user_act` 时，按 Planner 结果补一次用户 Δ；本轮 silence / 气候提示仍以规则分类为准。
+Δ 由事件表给出，不让 LLM 发明浮点。用户侧事件包括 `fatigue` / `seek_validation` / `self_disclose` / `play_tease` / `reject` / `gratitude` / `affection` / `worry_bond` / `depart` / `instrumental` / `short_ack` / `other`。未识别为 `other`（Δ 为 0）。规则为 `other` 且 Planner 给出白名单内非 `other` / 非 `touch` 的 `user_act` 时，按 Planner 结果补一次用户 Δ；本轮 silence / 气候提示仍以规则分类为准。
 
 气候分区（连续若干轮保持同一姿态，紧急档可立即切换）：
 
@@ -345,7 +355,7 @@ new = clamp(old + α * Δ - β * (old - baseline), -1, 1)
 | 气候            | 条件（概要）      | 姿态             |
 | ------------- | ----------- | -------------- |
 | `secure_play` | A 高、B 中、C 中 | 可轻松、可轻玩笑       |
-| `cling_risk`  | B 高、C 低     | 短回应；短「嗯」或疲惫可沉默 |
+| `cling_risk`  | B 高、C 低     | 短回应；短「嗯」可沉默 |
 | `rupture`     | C 高、A 尚可    | 先认情绪，不讲理       |
 | `cold_tool`   | A/B/C 都低    | 先可靠办事，不硬亲密     |
 | `fragile`     | A 低且 C 高    | 只稳住，不玩笑        |
@@ -522,7 +532,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `napcat_ws_path`     | `/arona` | Napcat 作为 WebSocket 客户端连入的路径，与桌面客户端共用 `server.port`                                       |
 | `napcat_token`       | 空        | Napcat websocket client 的 `token`，请求头为 `Authorization: Bearer`。与 `server.token` 分开。空令牌的放行规则与 `server.token` 相同 |
 | `idle_generate_sec`  | `4`      | 距最后一条入站消息静默这么久后开始生成。期间再来消息会顺延                                                       |
-| `idle_deliver_sec`   | `16`     | 距最后一条入站消息静默这么久后才分句发出已就绪的草稿。必须大于 `idle_generate_sec`。危机回复不等这个静默，生成完即发 |
+| `idle_deliver_sec`   | `16`     | 距最后一条入站消息静默这么久后才分句发出已就绪的草稿。必须大于 `idle_generate_sec` |
 
 
 
@@ -748,7 +758,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 开口时间戳按通道记在 `life.json` 的 `spoke_at`（`direct` / `message` 各一支），只在台词真实送达时盖章：面对面在 `Orchestrator._deliver_spoken()`（经 ws `send` 成功后），QQ 在 `_deliver_spoken()` 的 `link.send_items` 成功后与 QQ 管线 `_finish()` 送达后。思考材料按通道渲染「距她上次与老师面对面说话 / 距她上次在QQ上说话」，并写出面对面窗口与 QQ 的连接现状、对话状态（老师的最后一条消息已回复 / 未回复）。思考开口的两条硬保护：思考调用进行中她又说了话、老师的最后一条消息还没有回复时，`urge` 不入冲动；此外不设开口静默时间窗。
 
-她自己的一天写在 `life_journal.json`（约 48 条或 24 小时）：活动变化、心事出现或放下、开口短句、老师打断时只记「老师开口」。危机内容不入档。Planner 在【近期对话】旁看到【阿洛娜的记忆】。`arona.json` 最多三条短陈述（教室里做过什么、还没放下的担心、已经放下的担心），注入【阿洛娜的记忆】，和【长期记忆】分开，不进抽取 schema。
+她自己的一天写在 `life_journal.json`（约 48 条或 24 小时）：活动变化、心事出现或放下、开口短句、老师打断时只记「老师开口」。Planner 在【近期对话】旁看到【阿洛娜的记忆】。`arona.json` 最多三条短陈述（教室里做过什么、还没放下的担心、已经放下的担心），注入【阿洛娜的记忆】，和【长期记忆】分开，不进抽取 schema。
 
 偶尔向客户端发 `glance_request`。客户端用现有截屏回一帧 `glance_frame`，不走电脑操作动作环。默认大约 20 分钟一次；看着老师、老师回合忙碌、正在操作电脑、气候为 fragile / rupture / cling_risk 时不瞥。听写打开不缩短间隔。看不清或不确定就丢掉，不编造窗口。结果只进日志。
 

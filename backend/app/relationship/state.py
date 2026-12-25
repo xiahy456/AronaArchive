@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
+from .events import normalize_user_act
+
 
 def _clamp(value: float, lo: float = -1.0, hi: float = 1.0) -> float:
     return max(lo, min(hi, value))
@@ -79,7 +81,7 @@ class RelationshipState:
         new = clamp(old + α*Δ - β*(old - baseline), -1, 1)
 
         Zero Δ is a no-op: skip β regression and daily-cap accounting so empty
-        events (``other`` / ``crisis``) do not silently erode elevated values.
+        events (``other``) do not silently erode elevated values.
         """
         da, db, dc = delta
         if da == 0.0 and db == 0.0 and dc == 0.0:
@@ -133,7 +135,7 @@ class RelationshipState:
             dependence=float(data.get("dependence", 0.30)),
             tension=float(data.get("tension", 0.25)),
             last_climate=str(data.get("last_climate") or "secure_play"),
-            last_user_act=str(data.get("last_user_act") or "other"),
+            last_user_act=normalize_user_act(data.get("last_user_act")),
             climate_streak=int(data.get("climate_streak") or 0),
             recovering_from=str(data.get("recovering_from") or ""),
             recover_remaining=int(data.get("recover_remaining") or 0),

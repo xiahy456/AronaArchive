@@ -44,14 +44,11 @@ from .policy import (
 )
 from .state import RelationshipState
 from .store import RelationshipStore
-from ..taxonomy import CRISIS_USER_ACT
 
 logger = logging.getLogger(__name__)
 
-# Planner labels that must not backfill a user Δ (or crisis-gate an everyday turn).
-_PLANNER_BACKFILL_SKIP: frozenset[str] = frozenset(
-    {DEFAULT_USER_ACT, CRISIS_USER_ACT, "touch"}
-)
+# Planner labels that must not backfill a user Δ.
+_PLANNER_BACKFILL_SKIP: frozenset[str] = frozenset({DEFAULT_USER_ACT, "touch"})
 
 
 @dataclass
@@ -210,7 +207,7 @@ class RelationshipEngine:
         """Overwrite last_user_act from Planner; backfill Δ only if rules said other.
 
         Returns (normalized_act, backfilled). ``backfilled`` is True only when this
-        call applied a user Δ. Crisis/touch from Planner never backfill and do not
+        call applied a user Δ. Touch from Planner never backfills and does not
         overwrite last_user_act when the rule classifier was ``other``.
         """
         normalized = normalize_user_act(act)
@@ -231,7 +228,7 @@ class RelationshipEngine:
                 self.state.dependence,
                 self.state.tension,
             )
-        elif rule_act == DEFAULT_USER_ACT and normalized in {CRISIS_USER_ACT, "touch"}:
+        elif rule_act == DEFAULT_USER_ACT and normalized == "touch":
             logger.info(
                 "relationship planner_user_act=%s skipped_backfill",
                 normalized,

@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Shared names for safety, memory categories, and mood follow-up.
+"""Shared names for memory categories and mood follow-up.
 
 This module is the single source of truth for those strings and meanings.
 It is inert: no I/O, no user-text detection, no relationship or scheduler
@@ -23,12 +23,10 @@ side effects.
 
 Wiring status:
 
-- Step 1: ``crisis`` is attached to ``USER_DELTAS`` / ``UserAct``.
-- Step 2: extractor JSON schema lists ``episodic`` / ``emotional``; same-day
-  merge only; labeled inject. Crisis turns are still blocked from extraction.
-- Step 3: ``mood_followup`` is attached to ``MotiveKind``. Default config is
-  enabled; set ``proactive.mood_followup.enabled`` false to disable triggering.
-  Crisis content still cannot be selected.
+- extractor JSON schema lists ``episodic`` / ``emotional``; same-day merge
+  only; labeled inject.
+- ``mood_followup`` is attached to ``MotiveKind``. Default config is enabled;
+  set ``proactive.mood_followup.enabled`` false to disable triggering.
 
 Meanings
 --------
@@ -37,10 +35,8 @@ Meanings
   profile fact.
 - ``emotional``: a confirmed mood disclosure (what happened and how the
   teacher felt), not a guess. Default source for mood follow-up.
-- ``crisis``: user-act name, distinct from ``fatigue`` and ``self_disclose``.
-  Attached to ``UserAct`` in Step 1.
 - ``mood_followup``: proactive motive, alongside idle / care / goal / festival.
-  Attached to ``MotiveKind`` in Step 3.
+  Attached to ``MotiveKind``.
 """
 
 from __future__ import annotations
@@ -57,7 +53,6 @@ MemoryCategory = Literal[
 ]
 
 FollowupSkipReason = Literal[
-    "crisis",
     "muted",
     "too_new",
     "too_old",
@@ -84,19 +79,14 @@ FACT_CATEGORIES: frozenset[str] = frozenset(
 
 FOLLOWUP_SOURCE_CATEGORIES: frozenset[str] = frozenset({"emotional"})
 
-CRISIS_USER_ACT = "crisis"
-
 MOOD_FOLLOWUP_KIND = "mood_followup"
 
 FOLLOWUP_OK_CLIMATES: frozenset[str] = frozenset({"steady", "secure_play"})
 
-FOLLOWUP_BLOCK_USER_ACTS: frozenset[str] = frozenset(
-    {"depart", "reject", CRISIS_USER_ACT}
-)
+FOLLOWUP_BLOCK_USER_ACTS: frozenset[str] = frozenset({"depart", "reject"})
 
 FOLLOWUP_SKIP_REASONS: frozenset[str] = frozenset(
     {
-        "crisis",
         "muted",
         "too_new",
         "too_old",

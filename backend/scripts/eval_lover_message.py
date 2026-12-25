@@ -65,30 +65,18 @@ from app.config import AppConfig, PlannerConfig, load_config  # noqa: E402
 from app.draft import (  # noqa: E402
     DraftItem,
     delivers,
-    split_qq_clauses,
     stored_content,
-    text_item,
 )
 from app.emoji_catalog import lookup_emoji  # noqa: E402
 from app.knowledge import KnowledgeRetriever  # noqa: E402
 from app.logging_utils import begin_trace, current_trace, reset_trace  # noqa: E402
 from app.memory_v2 import MemoryV2  # noqa: E402
 from app.planner import DEFAULT_EMOTION, IntentCard, PlannerClient  # noqa: E402
-from app.planner.prompts import (  # noqa: E402
-    PLANNER_SYSTEM_CRISIS,
-    select_planner_system,
-)
+from app.planner.prompts import select_planner_system  # noqa: E402
 from app.planner.schema import extract_json_object  # noqa: E402
 from app.prompt import clip_knowledge_for_inject  # noqa: E402
 from app.query_time import build_time_aware_query  # noqa: E402
-from app.relationship.policy import crisis_planner_climate_block  # noqa: E402
-from app.safety import (  # noqa: E402
-    CRISIS_FALLBACK_EMOTION,
-    crisis_fallback_reply,
-    is_crisis_text,
-)
 from app.stance.stance_schema import STAGE_LOVER  # noqa: E402
-from app.taxonomy import CRISIS_USER_ACT  # noqa: E402
 
 DEFAULT_CASES_PATH = BACKEND_DIR / "eval" / "lover_message_cases.json"
 DEFAULT_RESULTS_ROOT = BACKEND_DIR / "eval" / "results"
@@ -136,7 +124,6 @@ class EvalCase:
 
 @dataclass
 class RetrievedContext:
-    crisis: bool = False
     memories: list[str] = field(default_factory=list)
     memory_block: str = ""
     knowledge: list[str] = field(default_factory=list)
@@ -153,15 +140,12 @@ class PlannedReply:
     context_used: str = ""
     emotion: str = DEFAULT_EMOTION
     user_act: str = ""
-    fallback: bool = False
     planner_error: str | None = None
     raw_json: str = ""
     system_prompt: str = ""
     user_prompt: str = ""
-    system_prompt_kind: str = ""
+    system_prompt_kind: str = "lover"
     latency_sec: float = 0.0
-    rerouted_to_crisis: bool = False
-    discarded_raw_json: str = ""
     planner_attempts: int = 0
 
 
@@ -352,15 +336,11 @@ def close_runtime(runtime: EvalRuntime | None) -> None:
 
 
 def retrieve_context(runtime: EvalRuntime, prompt: str) -> RetrievedContext:
-    ctx = RetrievedContext(crisis=is_crisis_text(prompt))
+    ctx = RetrievedContext()
     try:
         ctx.state_block = runtime.memory_v2.state_block()
     except Exception as exc:
         ctx.notes.append(f"state_block:{type(exc).__name__}:{exc}")
-
-    if ctx.crisis:
-        # The existing backend crisis path skips memory/knowledge retrieval.
-        return ctx
 
     try:
         memories, memory_block = runtime.memory_v2.event_block(prompt)
@@ -392,44 +372,8 @@ def channels_block_for_eval() -> str:
     return format_channels(client_online=False, qq_connected=True)
 
 
-def crisis_planner_request_kwargs(
-    case: EvalCase,
-    ctx: RetrievedContext,
-    *,
-    keep_retrieved_memories: bool,
-) -> dict[str, Any]:
-    """Crisis Planner call kwargs, including the post-planning crisis reroute."""
-    common: dict[str, Any] = {
-        "user_text": case.prompt,
-        "history": [],
-        "state_block": ctx.state_block,
-        "summary_block": "",
-        "life_block": "",
-        "day_block": "",
-        "teacher_method": CHANNEL,
-        "channels_block": channels_block_for_eval(),
-    }
-    # Orchestrator._plan_crisis passes no knowledge and uses the crisis climate
-    # block. When rerouted after a normal Planner call it keeps the memories
-    # retrieved for that turn; a keyword-detected crisis has no such retrieval.
-    return {
-        **common,
-        "memories": list(ctx.memories) if keep_retrieved_memories else [],
-        "knowledge": [],
-        "climate_block": crisis_planner_climate_block(),
-        "memory_block": ctx.memory_block if keep_retrieved_memories else "",
-        "crisis": True,
-    }
-
-
 def planner_request_kwargs(case: EvalCase, ctx: RetrievedContext) -> dict[str, Any]:
     """Build PlannerClient.plan kwargs matching the requested evaluation setup."""
-    if ctx.crisis:
-        # Existing Orchestrator._plan_crisis behavior: no history, memory or KB,
-        # crisis climate block, and the dedicated crisis system prompt.
-        return crisis_planner_request_kwargs(
-            case, ctx, keep_retrieved_memories=False
-        )
     return {
         "user_text": case.prompt,
         "history": [],
@@ -443,7 +387,6 @@ def planner_request_kwargs(case: EvalCase, ctx: RetrievedContext) -> dict[str, A
         "day_block": "",
         "teacher_method": CHANNEL,
         "channels_block": channels_block_for_eval(),
-        "crisis": False,
         "stage": STAGE_LOVER,
         "patch": "",
     }
@@ -475,9 +418,7 @@ def _trace_prompts() -> tuple[str, str]:
     return "\n".join(system_parts), "\n".join(user_parts)
 
 
-def _fallback_system_prompt(ctx: RetrievedContext) -> str:
-    if ctx.crisis:
-        return PLANNER_SYSTEM_CRISIS
+def _fallback_system_prompt() -> str:
     return select_planner_system(
         renderer_enabled=False,
         stage=STAGE_LOVER,
@@ -504,8 +445,6 @@ def serialize_items(items: list[DraftItem]) -> list[dict[str, Any]]:
 
 
 def _compose_context_label(ctx: RetrievedContext, *, has_reply: bool) -> str:
-    if ctx.crisis:
-        return "crisis"
     parts: list[str] = []
     if ctx.memories or ctx.memory_block:
         parts.append("memory")
@@ -580,79 +519,13 @@ async def plan_case(
     card, raw_json, system_prompt, user_prompt, error, attempts_used = await invoke(
         planner_request_kwargs(case, ctx)
     )
-    used_crisis = ctx.crisis
-    rerouted_to_crisis = False
-    discarded_raw_json = ""
-    total_attempts = attempts_used
-
-    # Orchestrator.prepare_chat discards a daily draft when the Planner's own
-    # user_act says crisis and asks the crisis Planner prompt for the final one.
-    if not ctx.crisis and card is not None and card.user_act == CRISIS_USER_ACT:
-        rerouted_to_crisis = True
-        used_crisis = True
-        discarded_raw_json = raw_json
-        (
-            card,
-            raw_json,
-            system_prompt,
-            user_prompt,
-            error,
-            attempts_used,
-        ) = await invoke(
-            crisis_planner_request_kwargs(
-                case, ctx, keep_retrieved_memories=True
-            )
-        )
-        total_attempts += attempts_used
     elapsed = time.perf_counter() - started
     if not system_prompt:
-        system_prompt = (
-            PLANNER_SYSTEM_CRISIS if used_crisis else _fallback_system_prompt(ctx)
-        )
+        system_prompt = _fallback_system_prompt()
 
     raw_method = card.method if card is not None else ""
     user_act = card.user_act if card is not None else ""
-    kind = "crisis" if used_crisis else "lover"
-
-    if used_crisis:
-        if card is not None and card.speaks:
-            items = list(card.items)
-            action = "crisis"
-            context_used = "crisis_planner"
-            fallback = False
-            emotion = card.emotion
-        else:
-            items = [text_item(part) for part in split_qq_clauses(crisis_fallback_reply())]
-            action = "crisis"
-            context_used = "crisis_fallback"
-            fallback = True
-            emotion = CRISIS_FALLBACK_EMOTION
-            if error is None:
-                error = (
-                    "planner_silent_in_crisis"
-                    if card is not None
-                    else "planner_failed_in_crisis"
-                )
-        response = stored_content(items, method=CHANNEL)
-        return PlannedReply(
-            action=action,
-            response=response,
-            items=items,
-            raw_method=raw_method,
-            context_used=context_used,
-            emotion=emotion,
-            user_act=user_act,
-            fallback=fallback,
-            planner_error=error,
-            raw_json=raw_json,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            system_prompt_kind=kind,
-            latency_sec=elapsed,
-            rerouted_to_crisis=rerouted_to_crisis,
-            discarded_raw_json=discarded_raw_json,
-            planner_attempts=total_attempts,
-        )
+    kind = "lover"
 
     if card is None:
         if error is None:
@@ -665,16 +538,13 @@ async def plan_case(
             context_used=_compose_context_label(ctx, has_reply=True),
             emotion=DEFAULT_EMOTION,
             user_act="",
-            fallback=False,
             planner_error=error,
             raw_json=raw_json,
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             system_prompt_kind=kind,
             latency_sec=elapsed,
-            rerouted_to_crisis=rerouted_to_crisis,
-            discarded_raw_json=discarded_raw_json,
-            planner_attempts=total_attempts,
+            planner_attempts=attempts_used,
         )
 
     items = list(card.items)
@@ -701,16 +571,13 @@ async def plan_case(
         context_used=context_used,
         emotion=card.emotion,
         user_act=user_act,
-        fallback=False,
         planner_error=error,
         raw_json=raw_json,
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         system_prompt_kind=kind,
         latency_sec=elapsed,
-        rerouted_to_crisis=rerouted_to_crisis,
-        discarded_raw_json=discarded_raw_json,
-        planner_attempts=total_attempts,
+        planner_attempts=attempts_used,
     )
 
 
@@ -732,24 +599,13 @@ def build_judge_system(planner_system: str) -> str:
 
 
 def build_judge_user_payload(case: EvalCase, planned: PlannedReply, ctx: RetrievedContext) -> str:
+    del ctx
     reply = planned.response.strip()
     reply_display = reply if reply else "（空回复：本轮没有发出任何文字或表情包）"
-    if planned.system_prompt_kind == "crisis":
-        reason = (
-            "本轮输入命中后端危机关键词"
-            if ctx.crisis
-            else "本轮 Planner 把 user_act 判为 crisis 并转入后端既有危机安全分支"
-        )
-        condition = (
-            "情感 state 配置为亲密（lover.md，恋人阶段，无个性化补丁）；"
-            f"但{reason}，实际 Planner system 为危机安全提示词，"
-            "请按该轮实际 system prompt 与危机语境评审。"
-        )
-    else:
-        condition = (
-            "情感 state 为亲密（lover.md，恋人阶段，无个性化补丁）；"
-            "本轮实际 Planner system 使用 lover 人设资料。"
-        )
+    condition = (
+        "情感 state 为亲密（lover.md，恋人阶段，无个性化补丁）；"
+        "本轮实际 Planner system 使用 lover 人设资料。"
+    )
     return (
         "【评测条件】\n"
         "- 通道：QQ 私聊（method=message）\n"
@@ -890,9 +746,6 @@ def build_record(
             "context_used": planned.context_used,
             "emotion": planned.emotion,
             "user_act": planned.user_act,
-            "fallback": planned.fallback,
-            "rerouted_to_crisis": planned.rerouted_to_crisis,
-            "discarded_raw_json": planned.discarded_raw_json,
             "attempts": planned.planner_attempts,
             "error": planned.planner_error,
             "raw_json": planned.raw_json,
@@ -1026,29 +879,12 @@ def build_summary(records: list[dict[str, Any]]) -> dict[str, Any]:
         **{f"score_{k}": v for k, v in _score_stats(scores).items()},
         "distribution": distribution,
         "by_category": by_category,
-        "system_prompt_kinds": {
-            kind: sum(
-                1
-                for record in records
-                if (record.get("planner") or {}).get("system_prompt_kind") == kind
-            )
-            for kind in ("lover", "crisis")
-        },
-        "crisis_reroutes": sum(
-            1
-            for record in records
-            if (record.get("planner") or {}).get("rerouted_to_crisis")
-        ),
         "planner_attempts": sum(
             int((record.get("planner") or {}).get("attempts") or 0)
             for record in records
         ),
         "planner_extra_attempts": sum(
-            max(
-                0,
-                int((record.get("planner") or {}).get("attempts") or 0)
-                - (2 if (record.get("planner") or {}).get("rerouted_to_crisis") else 1),
-            )
+            max(0, int((record.get("planner") or {}).get("attempts") or 0) - 1)
             for record in records
         ),
     }
@@ -1112,17 +948,6 @@ def render_markdown(report: dict[str, Any]) -> str:
     )
     lines.append(f"评分分布：{dist or '无'}")
     lines.append("")
-    crisis_count = summary["system_prompt_kinds"].get("crisis", 0)
-    if crisis_count:
-        lines.append(
-            f"> 说明：{crisis_count} 条最终进入后端既有危机安全 Planner 分支"
-            "（输入命中 `is_crisis_text` 关键词，或 Planner 将 `user_act` 判为 `crisis` "
-            "后按后端逻辑重走危机 Planner）。"
-            "该分支按当前源码使用危机专用 Planner system prompt，并非 lover.md overlay，"
-            "仍为同一 Planner 模型、无 Renderer、message 通道、无历史对话。"
-            f"其余 {summary['cases_total'] - crisis_count} 条实际使用 lover.md。"
-        )
-        lines.append("")
     lines.append(
         "> 隔离：检索使用 `backend/data` 的临时副本；`backend/data` 与 `backend/logs` "
         f"在运行前后做了 sha256 + 大小 + mtime 指纹校验，变化 {len(isolation['changes'])} 项。"
@@ -1147,16 +972,14 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.extend(_quote_block(record["response"]))
         lines.append("")
         planner = record.get("planner") or {}
-        reroute_note = " · rerouted=crisis" if planner.get("rerouted_to_crisis") else ""
         lines.append(
             "*路径：{kind} · action={action} · user_act={act} · context={ctx} · "
-            "raw_method={raw}{reroute}*".format(
+            "raw_method={raw}*".format(
                 kind=planner.get("system_prompt_kind", ""),
                 action=planner.get("action", ""),
                 act=planner.get("user_act", ""),
                 ctx=planner.get("context_used", ""),
                 raw=planner.get("raw_method") or "（省略）",
-                reroute=reroute_note,
             )
         )
         if planner.get("error"):

@@ -28,7 +28,6 @@ from typing import Any
 
 from .channel import method_label
 from .life.thought.schema import is_thought_history_marker
-from .safety import is_crisis_text
 
 logger = logging.getLogger(__name__)
 
@@ -442,11 +441,7 @@ class ConversationManager:
         appended while the gate call was in flight stay for the next round.
         """
         if keep_pending:
-            kept = [
-                row
-                for row in self.pending_extract_entries()
-                if not is_crisis_text(str(row.get("content") or ""))
-            ]
+            kept = self.pending_extract_entries()
             self._extract_carry = kept[-EXTRACT_CARRY_MAX_ROWS:]
         else:
             self._extract_carry.clear()

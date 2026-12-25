@@ -16,7 +16,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Cursor-based extract window: silent turns, proactive lines, crisis carry.
+"""Cursor-based extract window: silent turns, proactive lines, pending carry.
 
 Run from backend/:
   python scripts/test_extract_window_unit.py
@@ -72,8 +72,8 @@ def test_proactive_line_in_window() -> None:
     print("  ok")
 
 
-def test_crisis_carry() -> None:
-    print("== crisis keeps earlier pending content ==")
+def test_carry_keeps_all_pending_content() -> None:
+    print("== keep_pending carries every pending line ==")
     cm = ConversationManager()
     cm.append("s", "user", "我最近在改记忆系统")
     cm.append("s", "assistant", "听起来很难。")
@@ -83,9 +83,9 @@ def test_crisis_carry() -> None:
     rows = cm.pending_extract_entries()
     contents = [row["content"] for row in rows]
     if "我最近在改记忆系统" not in contents:
-        _fail(f"benign content before a crisis must be kept: {contents}")
-    if any("想死" in text for text in contents):
-        _fail(f"crisis wording must not be carried: {contents}")
+        _fail(f"earlier content must be kept: {contents}")
+    if "我想死" not in contents:
+        _fail(f"pending distress wording must be carried normally: {contents}")
     print("  ok")
 
 
@@ -158,7 +158,7 @@ def test_orchestrator_enqueue_path() -> None:
 def main() -> int:
     test_silent_and_undelivered()
     test_proactive_line_in_window()
-    test_crisis_carry()
+    test_carry_keeps_all_pending_content()
     test_restart_cursor()
     test_orchestrator_enqueue_path()
     print("extract window unit ok")

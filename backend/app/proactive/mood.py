@@ -22,7 +22,6 @@ from __future__ import annotations
 from datetime import datetime
 
 from ..query_time import parse_content_datetimes
-from ..safety import is_crisis_text
 from ..taxonomy import (
     climate_allows_mood_followup,
     is_followup_source_category,
@@ -88,8 +87,6 @@ def mood_entry_skip_reason(
         return "empty"
     if not is_followup_source_category(item.get("category")):
         return "not_source"
-    if is_crisis_text(content):
-        return "crisis"
     if _is_muted(key, now, mood_mute):
         return "muted"
     acked_at = _parse_iso(str((mood_acked or {}).get(key) or ""))
@@ -148,7 +145,7 @@ def select_mood_entry(
     cooldown_sec: float,
     mood_acked: dict[str, str] | None = None,
 ) -> dict[str, object] | None:
-    """Oldest still-in-window emotional memory; skip crisis / muted / too new."""
+    """Oldest still-in-window emotional memory; skip muted / too new."""
     eligible: list[tuple[float, dict[str, object]]] = []
     for item in entries:
         if mood_entry_skip_reason(

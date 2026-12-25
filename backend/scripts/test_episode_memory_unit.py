@@ -200,22 +200,22 @@ def test_same_day_merge() -> None:
     print("  ok")
 
 
-def test_crisis_content_skipped() -> None:
-    print("== crisis content still skipped ==")
+def test_distress_content_stored_normally() -> None:
+    print("== distress content follows normal memory rules ==")
     store = _FakeStore()
     MemoryExtractor(store, ExtractorConfig())._apply(
         [
             {
                 "op": "upsert",
-                "key": "emo_crisis",
+                "key": "emo_distress",
                 "content": "老师不想活了",
                 "category": "emotional",
             }
         ],
         source="test",
     )
-    if store.upserted:
-        _fail(f"crisis content must not upsert, got {store.upserted}")
+    if not store.upserted or store.upserted[0][0] != "emo_distress":
+        _fail(f"distress content should upsert normally, got {store.upserted}")
     print("  ok")
 
 
@@ -260,8 +260,18 @@ def test_labeled_inject() -> None:
         _fail(f"emotional section missing: {block}")
     if EMOTIONAL_INJECT_NOTE not in block:
         _fail("emotional note missing")
-    if "不想活" in block:
-        _fail("crisis content must be dropped from inject")
+    only_distress = format_memory_inject(
+        [
+            {
+                "key": "emo_distress",
+                "content": "老师不想活了",
+                "category": "emotional",
+            }
+        ],
+        max_chars=400,
+    )
+    if "不想活" not in only_distress.block:
+        _fail("distress mood should be injectable normally")
 
     planner_msg = build_planner_user_message(
         user_text="今天还好吗",
@@ -274,8 +284,6 @@ def test_labeled_inject() -> None:
         _fail("planner must not wrap labeled block again")
     if "【共同经历】" not in planner_msg:
         _fail("planner user message should keep episode label")
-    if "心情与共同经历不是稳定档案" not in PLANNER_SYSTEM_BASE:
-        _fail("daily planner must say moods are not durable persona")
 
     cfg = AppConfig(model=ModelConfig(enabled=False))
     local = build_messages(
@@ -346,7 +354,7 @@ def main() -> None:
     test_regex_no_episode_cats()
     test_should_extract_mood_and_together()
     test_same_day_merge()
-    test_crisis_content_skipped()
+    test_distress_content_stored_normally()
     test_labeled_inject()
     test_disclose_forces_extract()
     print("OK: episode memory cases passed")

@@ -29,7 +29,7 @@ from typing import Any, Literal
 
 AbortCheck = Callable[[], bool]
 InitiateResult = Literal["sent", "declined", "failed", "deferred"]
-ChatAction = Literal["empty", "speak", "silence", "refuse", "crisis", "failed"]
+ChatAction = Literal["empty", "speak", "silence", "refuse", "failed"]
 
 # Proactive mouth markers stay in the initiate instruction, not in teacher history.
 PROACTIVE_HISTORY_MARKERS = frozenset(
@@ -109,17 +109,10 @@ from .query_time import build_time_aware_query
 from .relationship import (
     Decision,
     RelationshipEngine,
-    crisis_planner_climate_block,
     local_system_hint,
     planner_climate_block,
 )
 from .relationship.classify import classify_user_act
-from .safety import (
-    CRISIS_FALLBACK_EMOTION,
-    crisis_fallback_reply,
-    is_crisis_text,
-)
-from .taxonomy import CRISIS_USER_ACT
 
 logger = logging.getLogger(__name__)
 
@@ -466,23 +459,8 @@ class Orchestrator:
                 inbound_method=inbound_method,
                 client_online=client_online,
             )
-        if is_crisis_text(user_text):
-            return await self._plan_crisis(
-                session_id=session_id,
-                user_text=user_text,
-                started_at=started,
-                image=image,
-                qq_images=photos,
-                interrupt_ctx=interrupt_ctx,
-                inbound_method=inbound_method,
-                client_online=client_online,
-                turn_context=turn_context,
-            )
-
-        noted = False
         if note_journal:
             self._note_teacher_journal(user_text)
-            noted = True
         use_rag = bool(options.get("use_rag", self.config.knowledge.enabled))
         use_memory = bool(options.get("use_memory", True))
         start = time.perf_counter()
@@ -686,26 +664,6 @@ class Orchestrator:
                 logger.info("planner fallback to local path session=%s", session_id)
             else:
                 self.stats["planner_hits"] += 1
-                if intent.user_act == CRISIS_USER_ACT:
-                    logger.info(
-                        "planner marked crisis; discard daily draft session=%s",
-                        session_id,
-                    )
-                    if noted:
-                        self._drop_teacher_journal()
-                    return await self._plan_crisis(
-                        session_id=session_id,
-                        user_text=user_text,
-                        started_at=start,
-                        memories=memories,
-                        memory_block=memory_block,
-                        image=image,
-                        qq_images=photos,
-                        interrupt_ctx=interrupt_ctx,
-                        inbound_method=inbound_method,
-                        client_online=client_online,
-                        turn_context=turn_context,
-                    )
                 emotion = intent.emotion
                 self._merge_decision_into_intent(intent, decision)
                 # Silence is per-channel: message can deliver a lone QQ
@@ -786,92 +744,6 @@ class Orchestrator:
             decision=decision,
             context_used=context_used,
             latency=latency,
-        )
-
-    async def _plan_crisis(
-        self,
-        *,
-        session_id: str,
-        user_text: str,
-        started_at: float,
-        memories: list[str] | None = None,
-        memory_block: str = "",
-        image: ImagePayload | None = None,
-        qq_images: list[str | ImagePayload] | None = None,
-        interrupt_ctx: InnerState | None = None,
-        inbound_method: str = "direct",
-        client_online: bool = True,
-        turn_context: TurnContext | None = None,
-    ) -> ChatPlan:
-        """Crisis draft only. The caller sends and stores it."""
-        history = self.conversations.get_history(session_id)
-        planner_history = self.conversations.get_planner_history(session_id)
-        logger.info(
-            "planner_history session=%s within_hours=%.1f count=%d kind=crisis",
-            session_id,
-            self._planner_history_hours(),
-            len(planner_history),
-        )
-        intent: IntentCard | None = None
-        if self.planner.enabled:
-            t0 = time.perf_counter()
-            intent = await self.planner.plan(
-                user_text=user_text,
-                history=planner_history,
-                memories=list(memories or []),
-                knowledge=[],
-                climate_block=crisis_planner_climate_block(),
-                image=image,
-                qq_images=qq_images,
-                crisis=True,
-                memory_block=memory_block,
-                state_block=self._resident_state_block(),
-                summary_block=self._summary_block(),
-                life_block=self._life_block(interrupt_ctx),
-                day_block=self._day_block(),
-                teacher_method=inbound_method,
-                channels_block=self._channels_block(client_online=client_online),
-                turn_context=turn_context,
-            )
-            logger.info(
-                "crisis planner session=%s ok=%s latency=%.3fs",
-                session_id,
-                intent is not None,
-                time.perf_counter() - t0,
-            )
-
-        items: list[DraftItem] = []
-        emotion = CRISIS_FALLBACK_EMOTION
-        context_used = "crisis_fallback"
-        if intent is not None and intent.speaks:
-            items = list(intent.items)
-            emotion = intent.emotion
-            context_used = "crisis_planner"
-        if not items:
-            items = [
-                text_item(clause) for clause in split_qq_clauses(crisis_fallback_reply())
-            ]
-            emotion = CRISIS_FALLBACK_EMOTION
-            context_used = "crisis_fallback"
-        method = self._resolve_outbound(
-            intent,
-            inbound=inbound_method,
-            proactive=False,
-            client_online=client_online,
-        )
-        return self._chat_plan(
-            session_id=session_id,
-            user_text=user_text,
-            action="crisis",
-            items=items,
-            emotion=emotion,
-            method=method,
-            context_used=context_used,
-            latency=time.perf_counter() - started_at,
-            intent=intent,
-            inbound_method=inbound_method,
-            client_online=client_online,
-            started_at=started_at,
         )
 
     def _chat_plan(
@@ -1028,10 +900,7 @@ class Orchestrator:
                 return True
             # Abort before seal, with no await between the check and the seal.
             if _discard_aborted():
-                if plan.action == "crisis":
-                    logger.info("crisis aborted before send session=%s", session_id)
-                else:
-                    logger.info("chat aborted before send session=%s", session_id)
+                logger.info("chat aborted before send session=%s", session_id)
                 return False
             _seal()
             delivered = await self._deliver_spoken(
@@ -1122,34 +991,11 @@ class Orchestrator:
         on_stored: Callable[[], None] | None = None,
         apply_relationship: bool = True,
     ) -> Decision | None:
-        """Store one finished round. Speak/crisis store Arona only when something was delivered."""
+        """Store one finished round. Speak stores Arona only when something was delivered."""
 
         def _stored() -> None:
             if on_stored is not None:
                 on_stored()
-
-        if plan.action == "crisis":
-            self._commit_crisis_relationship()
-            self._append_user(plan, qq_parts)
-            if delivered:
-                self._append_assistant(plan, spoken or plan.text)
-            _stored()
-            self.conversations.advance_extract_cursor(keep_pending=True)
-            if delivered:
-                self.stats["chat_count"] += 1
-            logger.info(
-                "chat crisis session=%s context=%s emotion=%s method=%s delivered=%s "
-                "latency=%.3fs request=%r response=%r",
-                plan.session_id,
-                plan.context_used,
-                plan.emotion,
-                plan.method,
-                delivered,
-                time.perf_counter() - plan.started_at if plan.started_at else plan.latency,
-                plan.user_text,
-                spoken or plan.text,
-            )
-            return None
 
         if plan.action in {"silence", "refuse"}:
             decision = plan.decision
@@ -1221,11 +1067,6 @@ class Orchestrator:
             spoken or plan.text,
         )
         return decision
-
-    def _commit_crisis_relationship(self) -> None:
-        if self.relationship is None or not self.config.proactive.relationship.enabled:
-            return
-        self.relationship.on_user_act(CRISIS_USER_ACT)
 
     async def handle_welcome(
         self,
@@ -1924,19 +1765,14 @@ class Orchestrator:
         )
 
     async def _enqueue_v2_window(self, session_id: str, user_text: str) -> None:
+        del user_text
         memory_v2 = self.memory_v2
         if memory_v2 is None:
-            return
-        if is_crisis_text(user_text):
-            logger.info("memory_v2 extract skipped session=%s reason=crisis", session_id)
-            self.conversations.advance_extract_cursor(keep_pending=True)
             return
         by_seq = {entry.seq: entry for entry in self.conversations.entries()}
         window: list[dict[str, Any]] = []
         for row in self.conversations.pending_extract_entries():
             content = str(row.get("content") or "")
-            if is_crisis_text(content):
-                continue
             seq = int(row.get("seq") or 0)
             entry = by_seq.get(seq)
             window.append(
@@ -1972,10 +1808,6 @@ class Orchestrator:
         ext = self.config.memory.extractor
         turn_count = self.conversations.turn_count(session_id)
         window_turns = self.conversations.extract_window_turn_count()
-        if is_crisis_text(user_text):
-            logger.info("memory extract skipped session=%s reason=crisis", session_id)
-            self.conversations.advance_extract_cursor(keep_pending=True)
-            return
         disclose = classify_user_act(user_text) == "self_disclose"
         follows_followup = history_follows_proactive_marker(history)
         kinds = await self._extract_kinds(

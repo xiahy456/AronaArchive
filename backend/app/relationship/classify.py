@@ -21,8 +21,6 @@ from __future__ import annotations
 
 import re
 
-from ..safety import is_crisis_text
-from ..taxonomy import CRISIS_USER_ACT
 from .events import UserAct
 
 _REJECT_RE = re.compile(
@@ -75,8 +73,6 @@ def _classify_single(raw: str) -> UserAct:
         return "other"
     compact = _compact(text)
 
-    if is_crisis_text(text):
-        return CRISIS_USER_ACT  # type: ignore[return-value]
     if _REJECT_RE.search(text):
         return "reject"
     if _HARD_DEPART_RE.search(text):

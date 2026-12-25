@@ -28,7 +28,6 @@ from typing import Any, Literal
 
 from ..config import FestivalConfig, GoalConfig, MoodFollowupConfig
 from ..taxonomy import MOOD_FOLLOWUP_KIND
-from ..safety import is_crisis_text
 from .care import (
     CARE_KINDS,
     CARE_MEMORY_QUERY,
@@ -507,7 +506,7 @@ class ProactiveScheduler:
             for item in goals or []:
                 key = str(item.get("key") or "").strip()
                 content = str(item.get("content") or "").strip()
-                if not key or not content or is_crisis_text(content):
+                if not key or not content:
                     continue
                 if not goal_is_due_soon(
                     content, dt, due_soon_sec=due_soon_sec, care_enabled=care_enabled
@@ -527,7 +526,7 @@ class ProactiveScheduler:
             for item in moods or []:
                 key = str(item.get("key") or "").strip()
                 content = str(item.get("content") or "").strip()
-                if not key or not content or is_crisis_text(content):
+                if not key or not content:
                     continue
                 age = mood_entry_age_seconds(item, dt)
                 if age is None or age < min_age or age > max_age:

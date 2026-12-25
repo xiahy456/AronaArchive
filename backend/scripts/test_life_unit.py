@@ -612,8 +612,8 @@ def test_snapshot_before_apply_and_interrupt_keeps_thinking() -> None:
     print("  ok")
 
 
-def test_journal_skips_crisis_and_teacher_text() -> None:
-    print("== journal ring skips crisis text and teacher utterances ==")
+def test_journal_records_summaries_and_skips_teacher_text() -> None:
+    print("== journal ring keeps summaries and skips teacher utterances ==")
     from app.life.arona_memory import AronaMemory
     from app.life.journal import MAX_ENTRIES, LifeJournal
 
@@ -637,11 +637,9 @@ def test_journal_skips_crisis_and_teacher_text() -> None:
         if journal.contains_text(teacher_line):
             _fail("teacher utterance landed in the journal")
         if not journal.append("rumination", crisis_line, now):
-            pass
-        elif journal.contains_text(crisis_line):
-            _fail("crisis summary landed in the journal")
-        if journal.contains_text(crisis_line):
-            _fail("crisis summary landed in the journal")
+            _fail("journal summary should be stored normally")
+        if not journal.contains_text(crisis_line):
+            _fail("journal summary should keep its text")
         remembered = InnerState(
             activity="thinking",
             rumination=[
@@ -683,8 +681,8 @@ def test_journal_skips_crisis_and_teacher_text() -> None:
             _fail(f"ring should keep {MAX_ENTRIES}, got {len(journal.entries)}")
         if journal.contains_text("很早以前发过呆"):
             _fail("entries older than 24h should drop")
-        if journal.contains_text(teacher_line) or journal.contains_text(crisis_line):
-            _fail("ring still holds forbidden text")
+        if journal.contains_text(teacher_line):
+            _fail("ring still holds teacher text")
     print("  ok")
 
 
@@ -840,8 +838,8 @@ def test_glance_gate_and_hands() -> None:
         _fail("hands should block glance")
     if _glance_seen('{"seen":"看不清窗口"}'):
         _fail("uncertain glance must be dropped")
-    if _glance_seen('{"seen":"我想死"}'):
-        _fail("crisis glance must be dropped")
+    if _glance_seen('{"seen":"我想死"}') != "我想死":
+        _fail("glance line should follow normal parsing")
     if _glance_seen('{"seen":"记事本开着"}') != "记事本开着":
         _fail("checkable glance line should be kept")
     if not teacher_turn_aborts_hands("computer_use"):
@@ -902,7 +900,7 @@ def main() -> None:
     test_msg_presence_has_no_content()
     test_presence_publish_change_busy_and_listen()
     test_snapshot_before_apply_and_interrupt_keeps_thinking()
-    test_journal_skips_crisis_and_teacher_text()
+    test_journal_records_summaries_and_skips_teacher_text()
     test_stale_care_rumination_expires()
     test_thought_speech_survives_closed_care_window()
     test_glance_gate_and_hands()

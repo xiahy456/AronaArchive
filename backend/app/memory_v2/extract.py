@@ -29,7 +29,6 @@ import httpx
 
 from app.logging_utils import LlmPurpose, log_llm_exchange
 from app.query_time import format_extract_now
-from app.safety import is_crisis_text
 
 from .commitments import CommitmentBook
 from .events import EventLog
@@ -53,14 +52,14 @@ CompleteFn = Callable[[str, str, str, float], Awaitable[dict[str, Any]]]
 
 
 def prepare_window(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Drop crisis lines. Silent, undelivered, and proactive lines stay."""
+    """Keep spoken user/assistant rows. Silent, undelivered, and proactive lines stay."""
     kept: list[dict[str, Any]] = []
     for row in rows:
         role = str(row.get("role") or "")
         if role not in {"user", "assistant"}:
             continue
         content = str(row.get("content") or "").strip()
-        if not content or is_crisis_text(content):
+        if not content:
             continue
         kept.append(
             {
@@ -250,7 +249,7 @@ class Extractor:
                 )
                 continue
             summary = str(item.get("summary") or "").strip()
-            if not summary or is_crisis_text(summary):
+            if not summary:
                 continue
             summary, cut = truncate_at_sentence(summary, self.summary_max_chars)
             if not summary:

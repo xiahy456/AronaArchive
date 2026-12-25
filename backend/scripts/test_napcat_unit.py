@@ -50,7 +50,6 @@ from app.orchestrator import ChatPlan, Orchestrator  # noqa: E402
 from app.emoji_catalog import load_emoji_catalog, lookup_emoji, sticker_from_row  # noqa: E402
 from app.planner.prompts import (  # noqa: E402
     PLANNER_SYSTEM_BASE,
-    PLANNER_SYSTEM_CRISIS,
     build_planner_user_message,
 )
 from app.image_input import image_payload_from_napcat_file  # noqa: E402
@@ -693,7 +692,7 @@ def test_emoji_catalog() -> None:
     if len(loaded) != 1 or loaded[0].description != "好耶" or loaded[0].key != "k":
         _fail(f"catalog filter {loaded}")
     pair = "好耶：d67b510a9eb2e41c31fbe3810eb06ee6"
-    if pair not in PLANNER_SYSTEM_BASE or pair not in PLANNER_SYSTEM_CRISIS:
+    if pair not in PLANNER_SYSTEM_BASE:
         _fail("prompt must pair description with emoji_id")
     if "必须从下列英文值中原样选一个" not in PLANNER_SYSTEM_BASE:
         _fail("direct emotion whitelist must stay")

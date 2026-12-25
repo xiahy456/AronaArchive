@@ -26,7 +26,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from ..safety import is_crisis_text
 
 logger = logging.getLogger(__name__)
 
@@ -122,9 +121,6 @@ class StateStore:
         text = " ".join((item.text or "").split())
         if not item_id or not text:
             logger.info("state upsert skipped reason=empty id=%r", item_id)
-            return False
-        if is_crisis_text(text):
-            logger.info("state upsert skipped reason=crisis id=%s", item_id)
             return False
         if len(text) > self.max_chars:
             logger.info(

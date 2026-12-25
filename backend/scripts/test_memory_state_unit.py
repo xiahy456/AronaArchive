@@ -66,8 +66,8 @@ def test_budget_and_block() -> None:
         _fail(f"state block must be plain sentences: {block}")
     if "老师2026年10月27日在深圳" not in block:
         _fail(f"sentence missing: {block}")
-    if "想死" in block:
-        _fail("crisis sentence must not be injected")
+    if "老师想死" not in block:
+        _fail(f"normal state line should be kept: {block}")
     if len(block) <= 8:
         _fail("resident state must not be clipped to the budget")
     print("  ok")

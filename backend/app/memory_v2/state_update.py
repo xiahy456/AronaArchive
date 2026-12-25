@@ -30,7 +30,6 @@ import httpx
 
 from app.logging_utils import LlmPurpose, log_llm_exchange
 from app.query_time import format_extract_now, format_full_datetime
-from app.safety import is_crisis_text
 
 from .prompts import state_update_system
 from .states import StateBook
@@ -284,7 +283,7 @@ class StateUpdater:
             if isinstance(spoken, (int, float)) and spoken and float(spoken) < since:
                 continue
             content = str(row.get("content") or "").strip()
-            if not content or is_crisis_text(content):
+            if not content:
                 continue
             role = str(row.get("role") or "")
             if role not in {"user", "assistant"}:

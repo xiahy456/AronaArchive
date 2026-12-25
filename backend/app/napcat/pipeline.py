@@ -176,7 +176,6 @@ class QqPipeline:
                     revision = self._revision
                     deadline_generate = self._last_input_at + self._generate_sec
                     deadline_deliver = self._last_input_at + self._deliver_sec
-                    crisis = action == "crisis"
                 if not pending and not has_sent and not current:
                     seen = revision
                     self._changed.clear()
@@ -206,8 +205,8 @@ class QqPipeline:
                             continue
                     await self._generate()
                     continue
-                if current and action in {"speak", "crisis"}:
-                    if not crisis and time.monotonic() < deadline_deliver:
+                if current and action == "speak":
+                    if time.monotonic() < deadline_deliver:
                         if not await self._wait_quiet(deadline_deliver, revision):
                             continue
                         if self._blocked():
@@ -316,7 +315,7 @@ class QqPipeline:
         async with self._lock:
             same_inputs = len(self._turn.inputs) == covered and self._revision == revision
             if not same_inputs:
-                if plan.action in {"speak", "crisis"} and plan.items:
+                if plan.action == "speak" and plan.items:
                     self._turn.carry = list(plan.items)
                 self._turn.draft = None
                 self._turn.draft_covers = 0
@@ -336,7 +335,7 @@ class QqPipeline:
         async with self._lock:
             plan = self._turn.draft
             revision = self._revision
-        if plan is None or plan.action not in {"speak", "crisis"}:
+        if plan is None or plan.action != "speak":
             return
         items = list(plan.items)
         if not items:
@@ -390,10 +389,8 @@ class QqPipeline:
                 self._drop_journal()
             reset_trace()
             return
-        if plan.action == "crisis":
-            self._drop_journal()
         spoken = stored_content(sent_items, method=METHOD_MESSAGE)
-        delivered = bool(spoken.strip()) and plan.action in {"speak", "crisis"}
+        delivered = bool(spoken.strip()) and plan.action == "speak"
         if delivered:
             self._note_life_spoke()
         qq_parts = self._qq_parts(pieces)
@@ -408,7 +405,7 @@ class QqPipeline:
                 )
             except Exception:
                 logger.exception("qq commit failed")
-        if spoken.strip() and plan.action not in {"speak", "crisis"} and orch is not None:
+        if spoken.strip() and plan.action != "speak" and orch is not None:
             conversations = getattr(orch, "conversations", None)
             if conversations is not None:
                 conversations.append(QQ_SESSION_ID, "assistant", spoken.strip(), method=METHOD_MESSAGE)
@@ -439,7 +436,7 @@ class QqPipeline:
                 latency=round(plan.latency, 4),
                 emotion=plan.emotion,
             )
-        elif plan.action in {"speak", "crisis"} and spoken.strip():
+        elif plan.action == "speak" and spoken.strip():
             payload = msg_chat_response(
                 spoken,
                 context_used=plan.context_used,
@@ -458,13 +455,13 @@ class QqPipeline:
         plan = self._turn.draft
         if plan is None or self._turn.draft_covers == len(self._turn.inputs):
             return ""
-        if plan.action in {"speak", "crisis"} and plan.items:
+        if plan.action == "speak" and plan.items:
             return stored_content(plan.items, method=METHOD_MESSAGE)
         return ""
 
     def _keep_draft_as_carry_locked(self) -> None:
         plan = self._turn.draft
-        if plan is not None and plan.action in {"speak", "crisis"} and plan.items:
+        if plan is not None and plan.action == "speak" and plan.items:
             self._turn.carry = list(plan.items)
         self._turn.draft = None
         self._turn.draft_covers = 0

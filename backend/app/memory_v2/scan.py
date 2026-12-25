@@ -29,7 +29,6 @@ import httpx
 
 from app.logging_utils import LlmPurpose, log_llm_exchange
 from app.query_time import format_extract_now, format_full_datetime
-from app.safety import is_crisis_text
 
 from .commitments import Commitment, CommitmentBook
 from .prompts import scan_system
@@ -449,7 +448,7 @@ class CommitmentScanner:
                 role = str(row.get("role") or "")
                 who = "老师" if role == "user" else "阿洛娜"
                 content = str(row.get("content") or "").strip()
-                if not content or is_crisis_text(content):
+                if not content:
                     continue
                 stamp = str(row.get("time") or "")
                 if not stamp:
@@ -467,11 +466,7 @@ class CommitmentScanner:
             lines.append(f"  current: {current}")
         lines.append("")
         lines.append("【老师当前情况】")
-        live = [
-            line
-            for line in self.states.live()
-            if line.strip() and not is_crisis_text(line)
-        ]
+        live = [line for line in self.states.live() if line.strip()]
         if live:
             lines.extend(f"- {line}" for line in live)
         else:

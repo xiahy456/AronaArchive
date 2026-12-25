@@ -24,7 +24,6 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from app.safety import is_crisis_text
 
 from .db import Database
 from .util import approx_chars_for_tokens, has_ephemeral_time, valid_state_key
@@ -254,7 +253,6 @@ class StateBook:
         if (
             not value
             or len(value) > self.max_chars
-            or is_crisis_text(value)
             or has_ephemeral_time(value)
         ):
             return {"kind": "dropped", "reason": "value"}

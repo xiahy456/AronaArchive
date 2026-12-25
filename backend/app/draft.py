@@ -21,8 +21,8 @@ The planner draft is no longer one string chopped up by punctuation. It is an
 ordered array the model already segmented by meaning: text items are spoken
 lines, emotion items are face changes, and the empty array is silence. This
 module is the single home of that element model, plus the legacy punctuation
-splitter used when a plain spoken line (local GGUF fallback, crisis fallback)
-still has to become items.
+splitter used when a plain spoken line (local GGUF fallback) still has to become
+items.
 """
 
 from __future__ import annotations

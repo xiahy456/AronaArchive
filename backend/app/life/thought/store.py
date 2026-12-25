@@ -26,7 +26,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ...safety import is_crisis_text
 from ..state import format_life_dt, parse_life_dt
 
 logger = logging.getLogger(__name__)
@@ -86,8 +85,6 @@ class PendingTrigger:
         if kind not in TRIGGER_KINDS:
             return None
         detail = str(data.get("detail") or "").strip()
-        if is_crisis_text(detail):
-            detail = ""
         return cls(
             kind=kind,
             not_before=parse_life_dt(data.get("not_before")),
@@ -118,7 +115,7 @@ class ThoughtFocus:
             return None
         item_id = str(data.get("id") or "").strip()
         text = " ".join(str(data.get("text") or "").split())
-        if not item_id or not text or is_crisis_text(text):
+        if not item_id or not text:
             return None
         return cls(
             id=item_id,
@@ -138,7 +135,6 @@ class ThoughtLedger:
     thought_hour: str = ""
     thought_count: int = 0
     last_feeling: str = ""
-    last_crisis_at: datetime | None = None
     last_glance_seen: str = ""
     consolidated_day: str = ""
     seen_memory_keys: list[str] = field(default_factory=list)
@@ -175,7 +171,6 @@ class ThoughtLedger:
             "thought_hour": self.thought_hour,
             "thought_count": self.thought_count,
             "last_feeling": self.last_feeling,
-            "last_crisis_at": format_life_dt(self.last_crisis_at),
             "last_glance_seen": self.last_glance_seen,
             "consolidated_day": self.consolidated_day,
             "seen_memory_keys": list(self.seen_memory_keys),
@@ -204,11 +199,7 @@ class ThoughtLedger:
                     seen.add(key)
                     keys.append(key)
         last_focus = str(data.get("last_focus") or "").strip()
-        if is_crisis_text(last_focus):
-            last_focus = ""
         glance = str(data.get("last_glance_seen") or "").strip()
-        if is_crisis_text(glance):
-            glance = ""
         try:
             speak_count = int(data.get("speak_count") or 0)
         except (TypeError, ValueError):
@@ -233,7 +224,6 @@ class ThoughtLedger:
             thought_hour=str(data.get("thought_hour") or "").strip(),
             thought_count=thought_count,
             last_feeling=feeling,
-            last_crisis_at=parse_life_dt(data.get("last_crisis_at")),
             last_glance_seen=glance,
             consolidated_day=str(data.get("consolidated_day") or "").strip(),
             seen_memory_keys=keys,

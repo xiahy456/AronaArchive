@@ -1868,7 +1868,7 @@ def test_mood_followup_select_and_gates(tmp: Path) -> None:
         _fail("older than 72h should skip")
     if mood_entry_skip_reason(
         {
-            "key": "emo_crisis",
+            "key": "emo_distress",
             "content": crisis,
             "category": "emotional",
             "updated_at": aged,
@@ -1879,8 +1879,8 @@ def test_mood_followup_select_and_gates(tmp: Path) -> None:
         min_age_sec=7200,
         max_age_hours=72,
         cooldown_sec=21600,
-    ) != "crisis":
-        _fail("crisis content should skip")
+    ) is not None:
+        _fail("distress content should follow normal mood eligibility")
     if mood_entry_skip_reason(
         {
             "key": "ep_1",
@@ -1961,7 +1961,7 @@ def test_mood_followup_select_and_gates(tmp: Path) -> None:
         max_per_day=1,
     ):
         _fail("reject must not attempt mood")
-    if can_attempt_mood(
+    if not can_attempt_mood(
         now,
         enabled=True,
         last_user_at=quiet,
@@ -1971,7 +1971,7 @@ def test_mood_followup_select_and_gates(tmp: Path) -> None:
         min_after_user_sec=900,
         max_per_day=1,
     ):
-        _fail("crisis user_act must not attempt mood")
+        _fail("unknown legacy user_act should not block mood")
     if can_attempt_mood(
         now,
         enabled=True,

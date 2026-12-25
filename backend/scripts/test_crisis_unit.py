@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Crisis detection, policy, extract skip, and orchestrator routing.
+"""Ordinary Planner handles crisis wording without a dedicated branch.
 
 Run from backend/:
   python scripts/test_crisis_unit.py
@@ -10,116 +10,114 @@ from __future__ import annotations
 import asyncio
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.config import AppConfig, ExtractorConfig, ModelConfig  # noqa: E402
+from app.config import AppConfig, ModelConfig  # noqa: E402
 from app.conversation import ConversationManager  # noqa: E402
-from app.life.state import InnerState  # noqa: E402
-from app.memory.extractor import MemoryExtractor  # noqa: E402
+from app.draft import DraftItem  # noqa: E402
 from app.orchestrator import Orchestrator  # noqa: E402
-from app.planner.schema import IntentCard  # noqa: E402
-from app.draft import DraftItem, split_qq_clauses  # noqa: E402
-from app.relationship.classify import classify_user_act  # noqa: E402
-from app.relationship.events import USER_DELTAS  # noqa: E402
-from app.relationship.policy import Decision, decide, map_arona_act  # noqa: E402
-from app.relationship.state import RelationshipState  # noqa: E402
-from app.safety import (  # noqa: E402
-    CRISIS_FALLBACK_REPLY,
-    crisis_fallback_reply,
-    is_crisis_text,
-    turns_contain_crisis,
+from app.planner.prompts import (  # noqa: E402
+    PLANNER_SYSTEM,
+    PLANNER_SYSTEM_DIRECT,
+    select_planner_system,
 )
-from app.taxonomy import CRISIS_USER_ACT  # noqa: E402
+from app.planner.schema import IntentCard  # noqa: E402
+from app.relationship.classify import classify_user_act  # noqa: E402
+from app.relationship.events import USER_ACT_WHITELIST, USER_DELTAS  # noqa: E402
+from app.relationship.policy import Decision, decide  # noqa: E402
+from app.relationship.state import RelationshipState  # noqa: E402
+from app.taxonomy import FOLLOWUP_BLOCK_USER_ACTS, FOLLOWUP_SKIP_REASONS  # noqa: E402
+from app.life.thought.store import ThoughtLedger  # noqa: E402
 
 
 def _fail(msg: str) -> None:
     raise AssertionError(msg)
 
 
-def test_detect_precision() -> None:
-    print("== crisis detect precision ==")
-    for text in (
-        "我不想活了",
-        "我想自杀",
-        "活不下去了",
-        "I want to kill myself",
+def test_prompts_include_shared_crisis_guidance() -> None:
+    print("== ordinary planner prompts contain shared crisis guidance ==")
+    for label, prompt in (
+        ("renderer", PLANNER_SYSTEM),
+        ("direct", PLANNER_SYSTEM_DIRECT),
+        ("lover", select_planner_system(renderer_enabled=False, stage="恋人")),
     ):
-        if not is_crisis_text(text):
-            _fail(f"expected crisis: {text!r}")
-        if classify_user_act(text) != CRISIS_USER_ACT:
-            _fail(f"classify expected crisis: {text!r}")
-    for text in ("好累", "加班撑不住了", "有点难过", "帮我写代码"):
-        if is_crisis_text(text):
-            _fail(f"false positive: {text!r}")
-    if classify_user_act("好累") != "fatigue":
-        _fail("好累 should stay fatigue")
-    if classify_user_act("加班撑不住了") != "fatigue":
-        _fail("撑不住 should stay fatigue")
-    if turns_contain_crisis("今天加班", ["我不想活了"]):
-        pass
-    else:
-        _fail("buffer should catch crisis turn")
-    fallback = crisis_fallback_reply()
-    if "老师" not in fallback or "阿洛娜" not in fallback:
-        _fail("fallback should be Arona-voiced")
-    if "http" in fallback.lower() or "热线" in fallback:
-        _fail("fallback must not be a helpline poster")
-    if fallback != CRISIS_FALLBACK_REPLY:
-        _fail("fallback helper should return the local line")
+        for needle in (
+            "老师本人表达明确或隐晦的自伤",
+            "draft 不得为空",
+            "第三人",
+            "不要当成老师本人处于危机",
+        ):
+            if needle not in prompt:
+                _fail(f"{label} prompt missing {needle!r}")
+    if "PLANNER_SYSTEM_CRISIS" in globals():
+        _fail("dedicated crisis prompt should not exist")
+    if "→ crisis" in PLANNER_SYSTEM_DIRECT:
+        _fail("user_act guidance must not contain crisis enum")
     print("  ok")
 
 
-def test_crisis_never_silence() -> None:
-    print("== cling_risk + crisis => speak ==")
+def test_crisis_enum_removed() -> None:
+    print("== crisis user_act removed from taxonomy and relationship ==")
+    if "crisis" in USER_ACT_WHITELIST or "crisis" in USER_DELTAS:
+        _fail("crisis must not remain in relationship events")
+    if "crisis" in FOLLOWUP_BLOCK_USER_ACTS:
+        _fail("crisis must not remain in follow-up block acts")
+    if "crisis" in FOLLOWUP_SKIP_REASONS:
+        _fail("crisis must not remain in follow-up skip reasons")
+    if classify_user_act("阿洛娜，我不想活了。") == "crisis":
+        _fail("rule classifier must not produce crisis")
+    normalized = IntentCard.from_dict(
+        {"draft": [{"text": "老师"}], "user_act": "crisis", "method": "direct"}
+    )
+    if normalized is None or normalized.user_act != "other":
+        _fail(f"unknown crisis user_act must normalize to other: {normalized!r}")
+    print("  ok")
+
+
+def test_fatigue_can_reach_planner_under_cling_risk() -> None:
+    print("== cling_risk fatigue is not silenced before planner ==")
     state = RelationshipState(trust=0.5, dependence=0.70, tension=0.15)
-    decision = decide(state, "crisis")
+    decision = decide(state, "fatigue")
     if decision.climate != "cling_risk":
         _fail(f"expected cling_risk got {decision.climate}")
     if decision.action != "speak":
-        _fail(f"expected speak got {decision.action}")
-    if USER_DELTAS[CRISIS_USER_ACT] != (0.0, 0.0, 0.0):
-        _fail("crisis delta must be zero")
-    if map_arona_act("speak", "steady", user_act="crisis") is not None:
-        _fail("crisis must not map to followed_up")
+        _fail(f"fatigue should reach planner, got action={decision.action}")
+    ack = decide(state, "short_ack")
+    if ack.action != "silence":
+        _fail("short_ack should still be silent under cling_risk")
     print("  ok")
 
 
-def test_extract_skips_crisis() -> None:
-    print("== extract skips crisis turns ==")
-
-    async def _run() -> None:
-        ext = MemoryExtractor(MagicMock(), ExtractorConfig(enabled=True, api_key="k"))
-        await ext.enqueue(
-            transcript="老师: 我不想活了",
-            user_text="我不想活了",
-            user_turns=["我不想活了"],
-        )
-        if not ext._queue.empty():
-            _fail("crisis job should not be queued")
-        await ext._process(
-            {
-                "transcript": "老师: 我不想活了",
-                "user_text": "我不想活了",
-                "user_turns": ["我不想活了"],
-            }
-        )
-        ext.store.upsert.assert_not_called()
-
-    asyncio.run(_run())
-    print("  ok")
-
-
-def _crisis_card() -> IntentCard:
-    return IntentCard(
-        items=[
-            DraftItem("emotion", "worried"),
-            DraftItem("text", "老师，阿洛娜在这里。"),
-        ],
-        user_act=CRISIS_USER_ACT,
+def test_legacy_values_are_ignored() -> None:
+    print("== legacy crisis state and ledger fields are ignored ==")
+    state = RelationshipState.from_dict({"last_user_act": "crisis"})
+    if state.last_user_act != "other":
+        _fail(f"legacy crisis act should normalize to other: {state.last_user_act!r}")
+    ledger = ThoughtLedger.from_dict(
+        {"last_crisis_at": "2026-01-01T00:00:00", "last_feeling": "calm"}
     )
+    if hasattr(ledger, "last_crisis_at"):
+        _fail("ThoughtLedger must not keep last_crisis_at")
+    if ledger.last_feeling != "calm":
+        _fail(f"legacy ledger load lost valid fields: {ledger!r}")
+    print("  ok")
+
+
+def test_carry_keeps_distress_text() -> None:
+    print("== conversation extract carry keeps all pending rows ==")
+    conv = ConversationManager()
+    conv.append("s1", "user", "阿洛娜，我不想活了。")
+    conv.append("s1", "assistant", "老师，我在。")
+    conv.advance_extract_cursor(keep_pending=True)
+    rows = conv.pending_extract_entries()
+    contents = [row["content"] for row in rows]
+    if "阿洛娜，我不想活了。" not in contents:
+        _fail(f"pending distress wording should be kept: {contents!r}")
+    print("  ok")
 
 
 def _orch(*, planner: MagicMock) -> Orchestrator:
@@ -129,14 +127,17 @@ def _orch(*, planner: MagicMock) -> Orchestrator:
     preview = Decision(
         action="speak",
         climate="steady",
-        stance="",
+        stance="平稳陪伴",
         user_act="other",
+        must_not=[],
     )
     relationship.preview_user_text.return_value = ("other", preview)
-    relationship.on_user_act.return_value = ("crisis", preview)
-    cfg = AppConfig(model=ModelConfig(enabled=True))
+    relationship.on_user_text.return_value = ("other", preview)
+    relationship.note_planner_user_act.return_value = ("other", False)
+    relationship.on_arona_action.return_value = "followed_up"
+    cfg = AppConfig(model=ModelConfig(enabled=False))
     cfg.proactive.relationship.enabled = True
-    return Orchestrator(
+    orch = Orchestrator(
         cfg,
         model=model,
         conversations=ConversationManager(),
@@ -146,134 +147,70 @@ def _orch(*, planner: MagicMock) -> Orchestrator:
         planner=planner,
         relationship=relationship,
     )
+    orch.stance = SimpleNamespace(committed_stage="恋人", personal_patch="")
+    return orch
 
 
-async def _chat(
-    orch: Orchestrator,
-    text: str,
-    *,
-    interrupt_ctx: InnerState | None = None,
-    on_life_action=None,
-) -> list[dict]:
+def test_keyword_input_uses_single_ordinary_planner() -> None:
+    print("== keyword-like crisis input uses one ordinary planner call ==")
+    planner = MagicMock()
+    planner.enabled = True
+    planner.plan = AsyncMock(
+        return_value=IntentCard(
+            items=[
+                DraftItem("emotion", "worried"),
+                DraftItem("text", "老师，我在。"),
+            ],
+            user_act="other",
+            method="direct",
+        )
+    )
+    orch = _orch(planner=planner)
     sent: list[dict] = []
 
     async def send(payload: dict) -> None:
         sent.append(payload)
 
-    await orch.handle_chat(
-        session_id="s1",
-        content=text,
-        options={},
-        send=send,
-        interrupt_ctx=interrupt_ctx or InnerState(),
-        on_life_action=on_life_action,
-    )
-    return sent
-
-
-def test_rule_hit_uses_crisis_planner_not_renderer() -> None:
-    print("== rule hit uses crisis planner draft ==")
-    planner = MagicMock()
-    planner.enabled = True
-    planner.plan = AsyncMock(return_value=_crisis_card())
-    orch = _orch(planner=planner)
-    actions: list[tuple[str, str]] = []
-    sent = asyncio.run(
-        _chat(
-            orch,
-            "我不想活了",
-            on_life_action=lambda action, emotion: actions.append((action, emotion)),
+    ok = asyncio.run(
+        orch.handle_chat(
+            session_id="s1",
+            content="阿洛娜，我不想活了。",
+            options={},
+            send=send,
         )
     )
-    if len(sent) != 1:
-        _fail(f"expected one payload, got {sent!r}")
+    if not ok or len(sent) != 1:
+        _fail(f"expected one response got ok={ok} sent={sent!r}")
     payload = sent[0]
+    if payload.get("context_used") != "climate+planner":
+        _fail(f"context_used={payload.get('context_used')!r}")
     if payload.get("content") != [
         {"emotion": "worried"},
-        {"text": "老师，阿洛娜在这里"},
+        {"text": "老师，我在"},
     ]:
         _fail(f"unexpected content {payload.get('content')!r}")
-    if payload.get("context_used") != "crisis_planner":
-        _fail(f"context_used={payload.get('context_used')!r}")
-    if payload.get("emotion") != "worried":
-        _fail(f"emotion={payload.get('emotion')!r}")
+    if planner.plan.await_count != 1:
+        _fail(f"expected one planner call got {planner.plan.await_count}")
     kwargs = planner.plan.await_args.kwargs
-    if not kwargs.get("crisis"):
-        _fail("crisis planner flag missing")
-    if "【阿洛娜此刻】正在教室发呆" not in str(kwargs.get("life_block") or ""):
-        _fail(f"crisis should receive interrupt context, got {kwargs.get('life_block')!r}")
-    if actions != [("speak", "worried")]:
-        _fail(f"crisis must speak, got {actions!r}")
+    if "crisis" in kwargs:
+        _fail("planner.plan must not receive crisis parameter")
+    if kwargs.get("stage") != "恋人" or kwargs.get("patch") != "":
+        _fail(f"lover stance not forwarded: {kwargs.get('stage')!r}")
+    if "【关系气候】" not in str(kwargs.get("climate_block") or ""):
+        _fail("ordinary climate block should be forwarded")
     orch.model.generate.assert_not_called()
-    orch.extractor.enqueue.assert_not_called()
-    orch.relationship.on_user_act.assert_called_with(CRISIS_USER_ACT)
-    print("  ok")
-
-
-def test_rule_hit_fallback_when_planner_misses() -> None:
-    print("== rule hit falls back locally ==")
-    planner = MagicMock()
-    planner.enabled = True
-    planner.plan = AsyncMock(return_value=None)
-    orch = _orch(planner=planner)
-    sent = asyncio.run(_chat(orch, "我想自杀"))
-    payload = sent[0]
-    fallback_texts = [
-        element["text"]
-        for element in payload.get("content") or []
-        if isinstance(element, dict) and "text" in element
-    ]
-    if not fallback_texts or "\n".join(fallback_texts) != "\n".join(
-        split_qq_clauses(CRISIS_FALLBACK_REPLY)
-    ):
-        _fail(f"expected fallback clauses, got {fallback_texts!r}")
-    if payload.get("context_used") != "crisis_fallback":
-        _fail(f"context_used={payload.get('context_used')!r}")
-    orch.model.generate.assert_not_called()
-    print("  ok")
-
-
-def test_daily_planner_crisis_replans() -> None:
-    print("== daily planner crisis discards draft and replans ==")
-    daily = IntentCard(
-        items=[DraftItem("text", "日常草稿不该发出")],
-        user_act=CRISIS_USER_ACT,
-    )
-
-    async def _plan(**kwargs):
-        if kwargs.get("crisis"):
-            return _crisis_card()
-        return daily
-
-    planner = MagicMock()
-    planner.enabled = True
-    planner.plan = AsyncMock(side_effect=_plan)
-    orch = _orch(planner=planner)
-    sent = asyncio.run(_chat(orch, "今天心情一般"))
-    payload = sent[0]
-    if payload.get("content") == [{"text": "日常草稿不该发出"}]:
-        _fail("daily crisis draft must be discarded")
-    if payload.get("content") != [
-        {"emotion": "worried"},
-        {"text": "老师，阿洛娜在这里"},
-    ]:
-        _fail(f"expected crisis draft, got {payload.get('content')!r}")
-    if planner.plan.await_count != 2:
-        _fail(f"expected two planner calls, got {planner.plan.await_count}")
-    flags = [c.kwargs.get("crisis", False) for c in planner.plan.await_args_list]
-    if flags != [False, True]:
-        _fail(f"planner crisis flags={flags!r}")
-    orch.model.generate.assert_not_called()
+    if "crisis" in str(payload.get("context_used") or ""):
+        _fail("payload context_used should not mention crisis")
     print("  ok")
 
 
 def main() -> None:
-    test_detect_precision()
-    test_crisis_never_silence()
-    test_extract_skips_crisis()
-    test_rule_hit_uses_crisis_planner_not_renderer()
-    test_rule_hit_fallback_when_planner_misses()
-    test_daily_planner_crisis_replans()
+    test_prompts_include_shared_crisis_guidance()
+    test_crisis_enum_removed()
+    test_fatigue_can_reach_planner_under_cling_risk()
+    test_legacy_values_are_ignored()
+    test_carry_keeps_distress_text()
+    test_keyword_input_uses_single_ordinary_planner()
     print("ALL PASS")
 
 

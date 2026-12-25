@@ -24,7 +24,6 @@ import random
 from datetime import datetime, timedelta
 from typing import Any
 
-from ...safety import is_crisis_text
 from .store import PendingTrigger, ThoughtLedger
 
 logger = logging.getLogger(__name__)
@@ -32,8 +31,8 @@ logger = logging.getLogger(__name__)
 _URGENT_CLIMATES = frozenset({"fragile", "rupture", "cling_risk"})
 
 
-def note_aftertaste(state: Any, *, now: datetime, crisis: bool = False) -> bool:
-    """Queue one delayed aftertaste from this turn. A crisis turn only stamps the time."""
+def note_aftertaste(state: Any, *, now: datetime) -> bool:
+    """Queue one delayed aftertaste from this turn."""
     ledger = _ledger(state)
     if ledger is None:
         return False
@@ -44,15 +43,14 @@ def note_aftertaste(state: Any, *, now: datetime, crisis: bool = False) -> bool:
     accepted = ledger.enqueue(
         PendingTrigger(kind="aftertaste", not_before=stamp + timedelta(seconds=_delay_sec(state)))
     )
-    if crisis:
-        ledger.last_crisis_at = stamp
     _save(state, ledger)
     return accepted
 
 
 def note_finished_turn(state: Any, user_text: str, *, now: datetime) -> bool:
-    """A committed teacher turn, including silence and crisis. Not a listen fragment."""
-    return note_aftertaste(state, now=now, crisis=is_crisis_text(user_text))
+    """A committed teacher turn, including silence. Not a listen fragment."""
+    del user_text
+    return note_aftertaste(state, now=now)
 
 
 def note_arrived(state: Any, *, now: datetime) -> bool:
@@ -65,7 +63,7 @@ def note_left(state: Any, *, now: datetime) -> bool:
 
 def note_glance(state: Any, summary: str, *, now: datetime) -> bool:
     text = (summary or "").strip()
-    if not text or is_crisis_text(text):
+    if not text:
         return False
     ledger = _ledger(state)
     if ledger is None:

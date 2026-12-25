@@ -19,13 +19,11 @@
 
 from __future__ import annotations
 
-from app.safety import is_crisis_text
-
 from .events import Event
 
 
 def format_resident_block(lines: list[str]) -> str:
-    kept = [line.strip() for line in lines if line and line.strip() and not is_crisis_text(line)]
+    kept = [line.strip() for line in lines if line and line.strip()]
     if not kept:
         return ""
     body = "\n".join(f"- {line}" for line in kept)
@@ -36,7 +34,7 @@ def format_event_block(events: list[Event]) -> str:
     lines: list[str] = []
     for event in events:
         summary = (event.summary or "").strip()
-        if not summary or is_crisis_text(summary):
+        if not summary:
             continue
         lines.append(f"- {summary}")
     if not lines:
@@ -45,7 +43,7 @@ def format_event_block(events: list[Event]) -> str:
 
 
 def format_commitment_block(lines: list[str]) -> str:
-    kept = [line.strip() for line in lines if line and line.strip() and not is_crisis_text(line)]
+    kept = [line.strip() for line in lines if line and line.strip()]
     if not kept:
         return ""
     body = "\n".join(f"- {line}" for line in kept)

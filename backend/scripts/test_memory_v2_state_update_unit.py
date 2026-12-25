@@ -139,7 +139,7 @@ async def _run() -> None:
         if len(calls) != 1:
             _fail(f"enqueue_window should call once, got {len(calls)}")
         prompt = calls[0]
-        if "刚到上海" not in prompt or "七小时前的话" in prompt or "我想死" in prompt:
+        if "刚到上海" not in prompt or "七小时前的话" in prompt or "我想死" not in prompt:
             _fail(f"lookback window is wrong: {prompt}")
 
         calls.clear()

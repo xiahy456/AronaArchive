@@ -27,10 +27,8 @@ import httpx
 
 from ..config import PlannerConfig
 from ..image_input import ImagePayload, redact_image_fields
-from ..safety import is_crisis_text
 from ..logging_utils import LlmPurpose, log_llm_exchange, update_trace
 from .prompts import (
-    PLANNER_SYSTEM_CRISIS,
     TurnContext,
     build_planner_user_message,
     select_planner_system,
@@ -88,7 +86,6 @@ class PlannerClient:
         climate_block: str = "",
         image: ImagePayload | None = None,
         qq_images: list[str | ImagePayload] | None = None,
-        crisis: bool = False,
         memory_block: str = "",
         state_block: str = "",
         summary_block: str = "",
@@ -141,17 +138,14 @@ class PlannerClient:
         else:
             model = self.config.model
             user_content = user_payload
-        if crisis:
-            system_prompt = PLANNER_SYSTEM_CRISIS
-        else:
-            from ..stance.stance_schema import DEFAULT_STAGE
+        from ..stance.stance_schema import DEFAULT_STAGE
 
-            system_prompt = select_planner_system(
-                renderer_enabled=self.renderer_enabled,
-                stage=stage or DEFAULT_STAGE,
-                patch=patch,
-                initiative=bool((motive_block or "").strip()),
-            )
+        system_prompt = select_planner_system(
+            renderer_enabled=self.renderer_enabled,
+            stage=stage or DEFAULT_STAGE,
+            patch=patch,
+            initiative=bool((motive_block or "").strip()),
+        )
         payload: dict[str, Any] = {
             "model": model,
             "messages": [
@@ -305,7 +299,7 @@ def _glance_seen(raw: str) -> str:
     if not isinstance(parsed, dict):
         return ""
     seen = str(parsed.get("seen") or "").strip()
-    if not seen or is_crisis_text(seen):
+    if not seen:
         return ""
     lowered = seen.lower()
     if any(mark in seen or mark in lowered for mark in _UNSURE_MARKS):

@@ -26,7 +26,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.safety import is_crisis_text
 
 from .commitments import CommitmentBook
 from .db import Database
@@ -174,11 +173,7 @@ class MemoryV2:
             )
 
     def live_states(self) -> list[str]:
-        return [
-            line
-            for line in self.states.live()
-            if line.strip() and not is_crisis_text(line)
-        ]
+        return [line for line in self.states.live() if line.strip()]
 
     def state_block(self) -> str:
         return format_resident_block(self.live_states())

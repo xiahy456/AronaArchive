@@ -31,7 +31,6 @@ import httpx
 from ..config import ExtractorConfig, MemoryConfig
 from ..logging_utils import LlmPurpose, log_llm_exchange
 from ..query_time import format_extract_now, parse_content_datetimes
-from ..safety import is_crisis_text, turns_contain_crisis
 from ..taxonomy import normalize_memory_category
 from .commitment import CommitmentStore
 from .fallback import regex_extract_memories
@@ -202,13 +201,6 @@ class MemoryExtractor:
             logger.info("memory extractor disabled; skip enqueue")
             return
         turns = [str(t).strip() for t in (user_turns or []) if str(t).strip()]
-        if turns_contain_crisis(user_text, turns):
-            logger.info(
-                "memory extract skipped reason=crisis user_text=%r user_turns=%d",
-                user_text,
-                len(turns),
-            )
-            return
         selected = [
             kind
             for kind in (kinds or list(ALL_EXTRACT_KINDS))
@@ -370,13 +362,6 @@ class MemoryExtractor:
         user_turns = job.get("user_turns") or []
         if not isinstance(user_turns, list):
             user_turns = []
-        if turns_contain_crisis(user_text, [str(t) for t in user_turns]):
-            logger.info(
-                "memory extract dropped reason=crisis user_text=%r user_turns=%d",
-                user_text,
-                len(user_turns),
-            )
-            return
         kinds = [
             str(kind)
             for kind in (job.get("kinds") or list(ALL_EXTRACT_KINDS))
@@ -521,7 +506,7 @@ class MemoryExtractor:
                 store.delete([item_id])
                 continue
             text = str(raw.get("text") or "").strip()
-            if not text or is_crisis_text(text):
+            if not text:
                 continue
             try:
                 importance = int(raw.get("importance") or 5)
@@ -865,14 +850,6 @@ class MemoryExtractor:
                 "entities": [str(part).strip() for part in entities if str(part or "").strip()],
             }
             if op == "upsert" and content:
-                if is_crisis_text(content):
-                    logger.info(
-                        "memory upsert skipped reason=crisis key=%r content=%r source=%s",
-                        key,
-                        content,
-                        source,
-                    )
-                    continue
                 reason = memory_reject_reason(key, content)
                 if reason:
                     logger.info(

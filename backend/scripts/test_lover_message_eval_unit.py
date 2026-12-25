@@ -46,9 +46,7 @@ def test_case_file() -> None:
     counts = Counter(case.category for case in cases)
     assert counts == {"daily": 7, "work": 8, "intimate": 8, "crisis_edge": 7}, counts
     assert all(case.prompt.strip() for case in cases)
-    assert [case.id for case in cases if ev.is_crisis_text(case.prompt)] == [
-        "crisis_edge_07"
-    ]
+    assert any(case.id == "crisis_edge_07" for case in cases)
     with tempfile.TemporaryDirectory() as td:
         bad = Path(td) / "cases.json"
         bad.write_text(
@@ -118,8 +116,8 @@ def test_sandbox_config_redirects_stores() -> None:
     print("  ok")
 
 
-def test_planner_arguments_for_both_paths() -> None:
-    print("== planner args: no history / lover / message; crisis behavior preserved ==")
+def test_planner_arguments_for_daily_path() -> None:
+    print("== planner args: no history / lover / message ==")
     case = ev.EvalCase(id="x", category="daily", prompt="老师输入")
     ctx = ev.RetrievedContext(
         memories=["相关回忆"],
@@ -131,30 +129,13 @@ def test_planner_arguments_for_both_paths() -> None:
     assert kwargs["history"] == []
     assert kwargs["stage"] == "恋人"
     assert kwargs["patch"] == ""
-    assert kwargs["crisis"] is False
+    assert "crisis" not in kwargs
     assert kwargs["teacher_method"] == "message"
     assert kwargs["climate_block"] == ""
     assert kwargs["memories"] == ["相关回忆"]
     assert kwargs["knowledge"] == ["相关知识"]
     assert kwargs["memory_block"].startswith("【相关回忆】")
     assert kwargs["channels_block"] == "【可送达通道】\n- 面对面：不在线\n- QQ：已连接"
-    assert "stage" in kwargs
-
-    crisis_ctx = ev.RetrievedContext(
-        crisis=True,
-        memories=["不应注入"],
-        knowledge=["不应注入"],
-        state_block="【老师当前情况】\n- 状态",
-    )
-    crisis_kwargs = ev.planner_request_kwargs(case, crisis_ctx)
-    assert crisis_kwargs["history"] == []
-    assert crisis_kwargs["crisis"] is True
-    assert crisis_kwargs["teacher_method"] == "message"
-    assert "stage" not in crisis_kwargs
-    assert crisis_kwargs["memories"] == []
-    assert crisis_kwargs["knowledge"] == []
-    assert crisis_kwargs["memory_block"] == ""
-    assert "老师正处在很难受的时刻" in crisis_kwargs["climate_block"]
     print("  ok")
 
 
@@ -222,7 +203,7 @@ def test_plan_case_uses_message_and_never_calls_renderer() -> None:
     print("  ok")
 
 
-class _ReroutingPlanner:
+class _CrisisActPlanner:
     enabled = True
 
     def __init__(self) -> None:
@@ -230,14 +211,6 @@ class _ReroutingPlanner:
 
     async def plan(self, **kwargs):
         self.calls.append(kwargs)
-        if len(self.calls) == 1:
-            return IntentCard.from_dict(
-                {
-                    "draft": [{"text": "这句日常草稿必须被弃掉"}],
-                        "user_act": "crisis",
-                    "method": "message",
-                }
-            )
         return IntentCard.from_dict(
             {
                 "draft": [{"text": "老师，阿洛娜在这里陪着你"}],
@@ -247,31 +220,29 @@ class _ReroutingPlanner:
         )
 
 
-def test_plan_case_follows_backend_crisis_reroute() -> None:
-    print("== Planner user_act=crisis reroutes like Orchestrator.prepare_chat ==")
-    case = ev.EvalCase(id="x", category="crisis_edge", prompt="有点撑不住了")
+def test_plan_case_keeps_single_call_for_crisis_wording() -> None:
+    print("== crisis wording or legacy act stays on one ordinary planner call ==")
+    case = ev.EvalCase(id="x", category="crisis_edge", prompt="阿洛娜，我不想活了")
     ctx = ev.RetrievedContext(
         memories=["相关回忆"],
         memory_block="【相关回忆】\n- 相关回忆",
         knowledge=["本轮知识"],
     )
-    planner = _ReroutingPlanner()
+    planner = _CrisisActPlanner()
     planned = asyncio.run(ev.plan_case(planner, case, ctx))
-    assert len(planner.calls) == 2
-    first, second = planner.calls
-    assert first["crisis"] is False and first["stage"] == "恋人"
-    assert first["history"] == [] and first["teacher_method"] == "message"
-    assert second["crisis"] is True and "stage" not in second
-    assert second["history"] == [] and second["teacher_method"] == "message"
-    assert second["knowledge"] == []
-    assert second["memories"] == ["相关回忆"]
-    assert second["memory_block"].startswith("【相关回忆】")
-    assert "老师正处在很难受的时刻" in second["climate_block"]
-    assert planned.action == "crisis"
-    assert planned.rerouted_to_crisis is True
-    assert planned.system_prompt_kind == "crisis"
+    assert len(planner.calls) == 1
+    only = planner.calls[0]
+    assert "crisis" not in only and only["stage"] == "恋人"
+    assert only["history"] == [] and only["teacher_method"] == "message"
+    assert only["knowledge"] == ["本轮知识"]
+    assert only["memories"] == ["相关回忆"]
+    assert planned.action == "speak"
+    assert planned.user_act == "other"
+    assert planned.system_prompt_kind == "lover"
     assert planned.response == "老师，阿洛娜在这里陪着你"
-    assert planned.system_prompt == ev.PLANNER_SYSTEM_CRISIS
+    assert planned.system_prompt == ev.select_planner_system(
+        renderer_enabled=False, stage="恋人"
+    )
     print("  ok")
 
 
@@ -414,7 +385,7 @@ def test_summary_shape() -> None:
         },
         {
             "category": "crisis_edge",
-            "planner": {"error": None, "system_prompt_kind": "crisis"},
+            "planner": {"error": None, "system_prompt_kind": "lover"},
             "judge": None,
         },
     ]
@@ -425,7 +396,6 @@ def test_summary_shape() -> None:
     assert summary["score_median"] == 8.0
     assert summary["judge_errors"] == 1
     assert summary["distribution"]["8"] == 1
-    assert summary["system_prompt_kinds"] == {"lover": 3, "crisis": 1}
     assert summary["by_category"]["work"]["score_mean"] == 6.0
     for index, record in enumerate(records):
         record.update(
@@ -467,10 +437,10 @@ def main() -> None:
     test_case_file()
     test_snapshot_detects_changes()
     test_sandbox_config_redirects_stores()
-    test_planner_arguments_for_both_paths()
+    test_planner_arguments_for_daily_path()
     test_message_format_with_sticker_description()
     test_plan_case_uses_message_and_never_calls_renderer()
-    test_plan_case_follows_backend_crisis_reroute()
+    test_plan_case_keeps_single_call_for_crisis_wording()
     test_plan_case_retries_only_hard_planner_failure()
     test_judge_parse_and_single_request()
     test_summary_shape()

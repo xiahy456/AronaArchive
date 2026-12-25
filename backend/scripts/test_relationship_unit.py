@@ -201,7 +201,8 @@ def test_classify_and_events() -> None:
     print("== classify / event table ==")
     assert classify_user_act("嗯") == "short_ack"
     assert classify_user_act("好累") == "fatigue"
-    assert classify_user_act("我不想活了") == "crisis"
+    assert classify_user_act("我不想活了") == "other"
+    assert "crisis" not in USER_DELTAS
     assert classify_user_act("加班撑不住了") == "fatigue"
     assert classify_user_act("你觉得我做得对吗？") == "seek_validation"
     assert classify_user_act("谢谢你还记得") == "gratitude"
@@ -576,29 +577,27 @@ def test_planner_user_act_backfill(tmp: Path) -> None:
     if abs(invalid.state.trust - after_invalid_rule) > 1e-9:
         _fail("invalid planner act must not change climate")
 
-    crisis = RelationshipEngine.from_path(
-        tmp / "rel_crisis.json", RelationshipSettings(beta=0.0)
+    legacy = RelationshipEngine.from_path(
+        tmp / "rel_legacy.json", RelationshipSettings(beta=0.0)
     )
-    crisis.on_user_text(other_line)
-    after_crisis_rule = (
-        crisis.state.trust,
-        crisis.state.dependence,
-        crisis.state.tension,
+    legacy.on_user_text(other_line)
+    after_legacy_rule = (
+        legacy.state.trust,
+        legacy.state.dependence,
+        legacy.state.tension,
     )
-    noted, backfilled = crisis.note_planner_user_act("crisis")
-    if backfilled:
-        _fail("crisis must not backfill")
-    if crisis.state.last_user_act == "crisis":
-        _fail("must not mark an everyday turn as crisis for gating")
-    if crisis.state.last_user_act != "other":
-        _fail(f"expected last_user_act other, got {crisis.state.last_user_act}")
-    after_crisis = (
-        crisis.state.trust,
-        crisis.state.dependence,
-        crisis.state.tension,
+    noted, backfilled = legacy.note_planner_user_act("crisis")
+    if noted != "other" or backfilled:
+        _fail("removed crisis act must normalize to other without backfill")
+    if legacy.state.last_user_act != "other":
+        _fail(f"expected last_user_act other, got {legacy.state.last_user_act}")
+    after_legacy = (
+        legacy.state.trust,
+        legacy.state.dependence,
+        legacy.state.tension,
     )
-    if after_crisis != after_crisis_rule:
-        _fail("crisis skip must not change A/B/C")
+    if after_legacy != after_legacy_rule:
+        _fail("unknown act must not change A/B/C")
 
     touch = RelationshipEngine.from_path(
         tmp / "rel_touch.json", RelationshipSettings(beta=0.0)
@@ -679,8 +678,8 @@ def test_climate_recovery_window() -> None:
     print("  ok")
 
 
-def test_recovery_reenter_urgent_and_crisis() -> None:
-    print("== re-enter urgent clears recovery; crisis has no transition ==")
+def test_recovery_reenter_urgent() -> None:
+    print("== re-enter urgent clears recovery ==")
     state = RelationshipState(
         trust=0.6,
         dependence=0.3,
@@ -697,23 +696,11 @@ def test_recovery_reenter_urgent_and_crisis() -> None:
         _fail(f"expected cling_risk, got {urgent.climate}")
     if urgent.transition_note or state.recover_remaining != 0 or state.recovering_from:
         _fail("urgent re-entry should clear recovery")
-
-    crisis_state = RelationshipState(
-        trust=0.6,
-        dependence=0.3,
-        tension=0.3,
-        last_climate="rupture",
-    )
-    crisis = decide(crisis_state, "crisis")
-    if crisis.transition_note or "【过渡】" in planner_climate_block(crisis):
-        _fail("crisis block must not include transition")
-    if "很难受" not in planner_climate_block(crisis):
-        _fail("crisis block should stay on crisis copy")
     print("  ok")
 
 
 def test_fact_repair_must_not() -> None:
-    print("== fact repair ban on daily turns, not crisis ==")
+    print("== fact repair ban on daily turns ==")
     play = decide(RelationshipState(trust=0.6, dependence=0.3, tension=0.3), "other")
     if "硬撑事实错误" not in play.must_not:
         _fail(f"secure_play missing fact-repair ban: {play.must_not}")
@@ -734,12 +721,6 @@ def test_fact_repair_must_not() -> None:
         _fail(f"rupture should keep argue-ban and fact-repair: {rupture.must_not}")
     if "硬撑事实错误" not in planner_climate_block(rupture):
         _fail("rupture climate block missing fact-repair ban")
-
-    crisis = decide(RelationshipState(trust=0.6, dependence=0.3, tension=0.3), "crisis")
-    if "硬撑事实错误" in crisis.must_not:
-        _fail(f"crisis must_not should not include fact-repair: {crisis.must_not}")
-    if "硬撑事实错误" in planner_climate_block(crisis):
-        _fail("crisis climate block should not include fact-repair")
     print("  ok")
 
 
@@ -870,7 +851,7 @@ def main() -> None:
     test_seek_validation_raises_b()
     test_planner_block_has_no_numbers()
     test_climate_recovery_window()
-    test_recovery_reenter_urgent_and_crisis()
+    test_recovery_reenter_urgent()
     test_fact_repair_must_not()
     test_non_urgent_one_turn_transition()
     test_proactive_recovery_gates()

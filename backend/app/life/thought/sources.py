@@ -25,12 +25,10 @@ from datetime import datetime
 
 from ...channel import method_label
 from ...query_time import format_clock_stamp, format_full_datetime
-from ...safety import is_crisis_text
 from ..journal import ACTIVITY_SUMMARY
 from ..state import THOUGHT_RUMINATION_PREFIX, InnerState
 from .store import PendingTrigger, ThoughtLedger
 
-CRISIS_LINE = "老师刚才很难过"
 JOURNAL_TAIL = 6
 KNOWLEDGE_MAX = 2
 KNOWLEDGE_MARKS = ("基沃托斯", "学生")
@@ -132,8 +130,7 @@ def select_sources(
     facts = ctx or SourceContext()
     if trigger.kind == "glance" and not (facts.glance_text or "").strip():
         return SourceText(cancelled=True, text="")
-    seen = {"crisis": False}
-    sections = _sections(trigger, now, inner, ledger, facts, seen)
+    sections = _sections(trigger, now, inner, ledger, facts)
     return SourceText(cancelled=False, text=_render(sections))
 
 
@@ -148,12 +145,11 @@ def fill_need(
     facts = ctx or SourceContext()
     at = now or datetime.now()
     sections = _parse_sections(text)
-    seen = {"crisis": CRISIS_LINE in (text or "")}
     for name in names:
         header = _NEED_SECTION.get(str(name or "").strip())
         if header is None or sections.get(header):
             continue
-        rows = _need_rows(header, at, facts, seen)
+        rows = _need_rows(header, at, facts)
         if rows:
             sections[header] = rows
     return _render(sections)
@@ -165,33 +161,32 @@ def _sections(
     inner: InnerState,
     ledger: ThoughtLedger,
     ctx: SourceContext,
-    seen: dict[str, bool],
 ) -> dict[str, list[str]]:
     kind = trigger.kind
     focus = _focus_text(ledger, inner, trigger, ctx)
     sections: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
-    sections["当前时间"] = [_keep(format_clock_stamp(now), seen)]
-    sections["老师当前情况"] = _state_rows(ctx, seen)
-    sections["阿洛娜此刻"] = _here(kind, inner, trigger, ctx, seen)
-    sections["上一次想法"] = _previous(ledger, seen)
-    sections["她的笔记"] = _notes(kind, ctx, seen)
-    sections["今天"] = _today(kind, ctx, seen)
-    sections["最近的话"] = _talk(kind, ctx, seen)
-    sections["老师的档案"] = _archive(kind, trigger, now, ctx, seen)
-    sections["相关常识"] = _knowledge(kind, focus, ctx, seen)
-    sections["现状"] = _status(kind, now, ctx, seen)
+    sections["当前时间"] = [_keep(format_clock_stamp(now))]
+    sections["老师当前情况"] = _state_rows(ctx)
+    sections["阿洛娜此刻"] = _here(kind, inner, trigger, ctx)
+    sections["上一次想法"] = _previous(ledger)
+    sections["她的笔记"] = _notes(kind, ctx)
+    sections["今天"] = _today(kind, ctx)
+    sections["最近的话"] = _talk(kind, ctx)
+    sections["老师的档案"] = _archive(kind, trigger, now, ctx)
+    sections["相关常识"] = _knowledge(kind, focus, ctx)
+    sections["现状"] = _status(kind, now, ctx)
     if kind == "glance":
-        sections["瞥见"] = _glance_rows(ctx, seen)
+        sections["瞥见"] = _glance_rows(ctx)
     return sections
 
 
-def _state_rows(ctx: SourceContext, seen: dict[str, bool]) -> list[str]:
+def _state_rows(ctx: SourceContext) -> list[str]:
     rows: list[str] = []
     for raw in ctx.state_lines:
         text = str(raw or "").strip()
-        if not text or is_crisis_text(text):
+        if not text:
             continue
-        kept = _keep(text, seen)
+        kept = _keep(text)
         if kept:
             rows.append(kept)
     return rows
@@ -202,16 +197,15 @@ def _here(
     inner: InnerState,
     trigger: PendingTrigger,
     ctx: SourceContext,
-    seen: dict[str, bool],
 ) -> list[str]:
     rows = [
-        _keep(ACTIVITY_SUMMARY.get(inner.activity, "在教室"), seen),
-        _keep(f"心情{_MOOD.get(inner.private_mood, inner.private_mood)}", seen),
-        _keep(f"注意力在{_ATTENTION.get(inner.attention, inner.attention)}", seen),
+        _keep(ACTIVITY_SUMMARY.get(inner.activity, "在教室")),
+        _keep(f"心情{_MOOD.get(inner.private_mood, inner.private_mood)}"),
+        _keep(f"注意力在{_ATTENTION.get(inner.attention, inner.attention)}"),
     ]
     focus_id = trigger.focus_id
     for item in inner.rumination:
-        content = _keep(item.content, seen)
+        content = _keep(item.content)
         if not content:
             continue
         line = f"{item.id} {content}"
@@ -219,17 +213,17 @@ def _here(
             line = f"这一次回访 {line}"
         rows.append(line)
     if kind == "revisit" and ctx.last_user_act:
-        rows.append(_keep(f"老师当时是{ctx.last_user_act}", seen))
+        rows.append(_keep(f"老师当时是{ctx.last_user_act}"))
     if ctx.climate:
-        rows.append(_keep(f"气氛是{ctx.climate}", seen))
+        rows.append(_keep(f"气氛是{ctx.climate}"))
     return [row for row in rows if row]
 
 
-def _previous(ledger: ThoughtLedger, seen: dict[str, bool]) -> list[str]:
+def _previous(ledger: ThoughtLedger) -> list[str]:
     focus = ledger.focus
     from_focus = focus is not None and bool((focus.text or "").strip())
     text = (focus.text if from_focus else "") or ledger.last_focus
-    cleaned = _keep(text, seen)
+    cleaned = _keep(text)
     if not cleaned:
         return []
     spoken = focus is not None and focus.spoken
@@ -243,7 +237,7 @@ def _previous(ledger: ThoughtLedger, seen: dict[str, bool]) -> list[str]:
     return [line]
 
 
-def _notes(kind: str, ctx: SourceContext, seen: dict[str, bool]) -> list[str]:
+def _notes(kind: str, ctx: SourceContext) -> list[str]:
     pairs = [_note_body(row) for row in ctx.notes]
     if kind in {"spontaneous", "consolidate"}:
         chosen = pairs
@@ -253,7 +247,7 @@ def _notes(kind: str, ctx: SourceContext, seen: dict[str, bool]) -> list[str]:
         return []
     rows: list[str] = []
     for text, at in chosen:
-        line = _keep(text, seen)
+        line = _keep(text)
         if not line:
             continue
         if isinstance(at, datetime):
@@ -273,40 +267,39 @@ def _note_body(row: object) -> tuple[str, datetime | None]:
 def _today(
     kind: str,
     ctx: SourceContext,
-    seen: dict[str, bool],
 ) -> list[str]:
     rows = [
-        _keep("面对面窗口在线" if ctx.teacher_online else "面对面窗口不在线", seen),
-        _keep("QQ已连接" if ctx.qq_connected else "QQ未连接", seen),
+        _keep("面对面窗口在线" if ctx.teacher_online else "面对面窗口不在线"),
+        _keep("QQ已连接" if ctx.qq_connected else "QQ未连接"),
     ]
     if ctx.seconds_since_teacher is not None:
-        rows.append(_keep(f"距老师上次说话{_ago(ctx.seconds_since_teacher)}", seen))
+        rows.append(_keep(f"距老师上次说话{_ago(ctx.seconds_since_teacher)}"))
     if ctx.seconds_since_arona_direct is not None:
         rows.append(
-            _keep(f"距她上次与老师面对面说话{_ago(ctx.seconds_since_arona_direct)}", seen)
+            _keep(f"距她上次与老师面对面说话{_ago(ctx.seconds_since_arona_direct)}")
         )
     if ctx.seconds_since_arona_message is not None:
         rows.append(
-            _keep(f"距她上次在QQ上说话{_ago(ctx.seconds_since_arona_message)}", seen)
+            _keep(f"距她上次在QQ上说话{_ago(ctx.seconds_since_arona_message)}")
         )
     if ctx.dialogue_state == "unanswered":
-        rows.append(_keep("对话状态：老师的最后一条消息她还没有回复", seen))
+        rows.append(_keep("对话状态：老师的最后一条消息她还没有回复"))
     elif ctx.dialogue_state == "answered":
-        rows.append(_keep("对话状态：老师的最后一条消息她已经回复过了", seen))
+        rows.append(_keep("对话状态：老师的最后一条消息她已经回复过了"))
     if kind == "consolidate":
         journal = list(ctx.journal)
     elif kind in {"spontaneous", "arrived"}:
         journal = list(ctx.journal[-JOURNAL_TAIL:])
     else:
         journal = []
-    rows.extend(line for line in (_keep(row, seen) for row in journal) if line)
+    rows.extend(line for line in (_keep(row) for row in journal) if line)
     return [row for row in rows if row]
 
 
-def _talk(kind: str, ctx: SourceContext, seen: dict[str, bool]) -> list[str]:
+def _talk(kind: str, ctx: SourceContext) -> list[str]:
     if kind not in {"spontaneous", "memory", "aftertaste", "left"}:
         return []
-    return _format_messages(ctx.recent_messages, seen)
+    return _format_messages(ctx.recent_messages)
 
 
 def _archive(
@@ -314,12 +307,11 @@ def _archive(
     trigger: PendingTrigger,
     now: datetime,
     ctx: SourceContext,
-    seen: dict[str, bool],
 ) -> list[str]:
     if kind == "aftertaste":
-        return [line for line in (_keep(row, seen) for row in ctx.reused_memories) if line]
+        return [line for line in (_keep(row) for row in ctx.reused_memories) if line]
     if kind == "memory" and ctx.memory_content:
-        body = _keep(ctx.memory_content, seen)
+        body = _keep(ctx.memory_content)
         if not body:
             return []
         mark = "已经说过" if _acked_today(ctx.memory_key or trigger.memory_key, ctx, now) else "还没提过"
@@ -334,7 +326,7 @@ def _archive(
                 if goal_key == key:
                     content = goal_content
                     break
-        body = _keep(content, seen)
+        body = _keep(content)
         if not body:
             return []
         mark = "已经说过" if _acked_today(key, ctx, now) else "还没提过"
@@ -346,32 +338,30 @@ def _knowledge(
     kind: str,
     focus: str,
     ctx: SourceContext,
-    seen: dict[str, bool],
 ) -> list[str]:
     if kind == "aftertaste":
         rows = list(ctx.reused_knowledge[:KNOWLEDGE_MAX])
-        return [line for line in (_keep(row, seen) for row in rows) if line]
+        return [line for line in (_keep(row) for row in rows) if line]
     if ctx.knowledge is None or not _wants_knowledge(focus):
         return []
     found = list(ctx.knowledge(focus))[:KNOWLEDGE_MAX]
-    return [line for line in (_keep(row, seen) for row in found) if line]
+    return [line for line in (_keep(row) for row in found) if line]
 
 
 def _status(
     kind: str,
     now: datetime,
     ctx: SourceContext,
-    seen: dict[str, bool],
 ) -> list[str]:
     del now
     if kind != "arrived" or ctx.away_sec is None:
         return []
-    line = _keep(f"离开了{_ago(ctx.away_sec)}", seen)
+    line = _keep(f"离开了{_ago(ctx.away_sec)}")
     return [line] if line else []
 
 
-def _glance_rows(ctx: SourceContext, seen: dict[str, bool]) -> list[str]:
-    line = _keep(ctx.glance_text, seen)
+def _glance_rows(ctx: SourceContext) -> list[str]:
+    line = _keep(ctx.glance_text)
     if not line:
         return []
     if isinstance(ctx.glance_at, datetime):
@@ -383,33 +373,31 @@ def _need_rows(
     header: str,
     now: datetime,
     ctx: SourceContext,
-    seen: dict[str, bool],
 ) -> list[str]:
     if header == "老师的档案":
-        rows = [line for line in (_keep(row, seen) for row in ctx.reused_memories) if line]
+        rows = [line for line in (_keep(row) for row in ctx.reused_memories) if line]
         if rows:
             return rows
         if ctx.memory_content:
-            body = _keep(ctx.memory_content, seen)
+            body = _keep(ctx.memory_content)
             return [body] if body else []
         return []
     if header == "瞥见":
-        return _glance_rows(ctx, seen)
+        return _glance_rows(ctx)
     if header == "相关常识":
-        return _knowledge("spontaneous", ctx.focus_text, ctx, seen)
+        return _knowledge("spontaneous", ctx.focus_text, ctx)
     if header == "最近的话":
-        return _format_messages(ctx.recent_messages, seen)
+        return _format_messages(ctx.recent_messages)
     del now
     return []
 
 
 def _format_messages(
     messages: Sequence[TalkMessage],
-    seen: dict[str, bool],
 ) -> list[str]:
     rows: list[str] = []
     for message in messages:
-        text = _keep(message.content, seen)
+        text = _keep(message.content)
         if text:
             who = "老师" if message.role == "user" else "阿洛娜"
             rows.append(_speak_line(who, text, message.at, message.method))
@@ -444,7 +432,7 @@ def _focus_text(
 
 def _wants_knowledge(focus: str) -> bool:
     text = (focus or "").strip()
-    if not text or is_crisis_text(text):
+    if not text:
         return False
     return any(mark in text for mark in KNOWLEDGE_MARKS)
 
@@ -460,16 +448,8 @@ def _acked_today(key: str, ctx: SourceContext, now: datetime) -> bool:
     return stamp.date() == now.date()
 
 
-def _keep(text: str, seen: dict[str, bool]) -> str:
-    line = " ".join((text or "").split())
-    if not line:
-        return ""
-    if is_crisis_text(line):
-        if seen["crisis"]:
-            return ""
-        seen["crisis"] = True
-        return CRISIS_LINE
-    return line
+def _keep(text: str) -> str:
+    return " ".join((text or "").split())
 
 
 def _ago(seconds: float) -> str:
