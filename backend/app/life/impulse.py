@@ -390,21 +390,6 @@ async def _noop_send(_payload: dict[str, Any]) -> None:
     return None
 
 
-_LEGACY_WHY_MARKER = "阿洛娜为什么要说这个："
-
-
-def _thought_why(impulse: Impulse) -> str:
-    """Prefer the stored reason. Older impulses kept it inside instruction."""
-    why = (getattr(impulse, "why", "") or "").strip()
-    if why:
-        return why
-    instruction = (getattr(impulse, "instruction", "") or "").strip()
-    if _LEGACY_WHY_MARKER not in instruction:
-        return ""
-    rest = instruction.split(_LEGACY_WHY_MARKER, 1)[1]
-    return rest.split("。", 1)[0].strip()
-
-
 async def _speak_impulse(
     state: Any,
     *,
@@ -447,7 +432,7 @@ async def _speak_impulse(
     if impulse.from_thought:
         from ..planner.prompts import build_thought_motive_block
 
-        motive_block = build_thought_motive_block(impulse.hint, _thought_why(impulse))
+        motive_block = build_thought_motive_block(impulse.hint)
     if busy_id:
         hub.set_busy(busy_id, True)
     spoke = False

@@ -751,7 +751,9 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 ### `life`
 
-内心思考的【最近的话】以本次思考开始时刻为准，按本地时间精确到秒，包含窗口两端。自发、记忆、回味和离开时，首轮按日志顺序展示窗内已提交的面对面和 QQ 消息；其他触发可通过 `need=["recent_talk"]` 补取同一份快照。逐条判断，不补齐问答，空窗省略整节。回复状态仍根据保留的有效发言判断。
+内心思考只输出 `focus`、`thought`、`keep`、`memory_note`、`urge`（`speak` / `about`）和 `need` 字段。`need` 只接受 `knowledge` 和 `recent_talk`；首轮出现任一有效请求才进行第二次思考，二跳结果仍要求 `need: []`。请求 `knowledge` 时按原规则补充【相关常识】；请求 `recent_talk` 时用两倍时间窗的完整对话替换或插入【最近的话】。两项同时请求时在本次二跳一并完成。思考产生的发言统一以 `thought` 冲动进入生活循环，`speak=false` 表示本次不开口。
+
+内心思考的【最近的话】以本次思考开始时刻为准，按本地时间精确到秒，包含窗口两端。自发、记忆、回味和离开时，首轮按日志顺序展示 `life.thought.recent_talk_hours` 小时窗内已提交的面对面和 QQ 消息；其他触发首轮不展示。首轮返回 `need=["recent_talk"]` 时，二跳展示同一对话快照中最近 `2 × recent_talk_hours` 小时内的全部合格消息，整段替换首轮内容且不重复；两次调用共用初始快照，调用期间新增或修改的消息留到下次思考。逐条判断，不补齐问答，空窗省略整节。回复状态仍根据保留的有效发言判断，并保留思考期间已发言和老师待回复两条开口保护。
 
 窗口只覆盖 `conversation.max_entries` 保留的记录（事件也占用条数），独立于 `conversation.max_history_turns` 和 `conversation.planner_history_hours`。聊天密集时可缩短窗口以减少输入长度。修改 `config.yaml` 后重启后端生效。
 
@@ -776,7 +778,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `think_hold_sec` | `120` | 「想某件事」活动最多持续秒数；心事条目本身保留 |
 | `glance_interval_sec` | `1200` | 两次瞥屏的最短间隔（秒）；听写不缩短 |
 | `thought.thinking` | `false` | 内心思考 LLM 是否开启思考；开启后输出上限不足 8192 时抬到 8192 |
-| `thought.recent_talk_hours` | `12` | 仅控制思考材料【最近的话】的回看小时数，须为有限正数，支持 `0.5` 等小数 |
+| `thought.recent_talk_hours` | `12` | 首轮思考材料【最近的话】的回看小时数，须为有限正数，支持 `0.5` 等小数；二跳按 `recent_talk` 请求回看其两倍时长 |
 
 
 

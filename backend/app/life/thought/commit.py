@@ -48,12 +48,6 @@ def commit_inner(
     items = list(inner.rumination)
     if parsed.keep == "drop":
         items = [item for item in items if not _is_thought(item)]
-    elif parsed.forget_id:
-        items = [
-            item
-            for item in items
-            if not (_is_thought(item) and item.id == parsed.forget_id)
-        ]
     if parsed.keep == "open" and parsed.focus:
         items = [item for item in items if not _is_thought(item)]
         concern_id = f"thought-{stamp.strftime('%Y%m%d%H%M%S')}"
@@ -87,8 +81,6 @@ def commit_inner(
     else:
         ledger.thought_hour = hour
         ledger.thought_count = 1
-    if parsed.feeling:
-        ledger.last_feeling = parsed.feeling
     if queued is not None:
         if queued.kind == "glance" and (queued.detail or "").strip():
             ledger.last_glance_seen = queued.detail.strip()

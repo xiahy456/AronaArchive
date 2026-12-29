@@ -34,50 +34,20 @@ def maybe_offer_thought(
     *,
     now: datetime,
     motive_pending: bool = False,
-    facts: tuple = (),
-    welcome: Any = None,
     hold_speech: bool = False,
-    gate_kind: str = "",
 ) -> bool:
     """Enqueue speech when she decided to say it. A pending motive or a fresh line yields."""
     about = (parsed.about or "").strip()
-    why = (parsed.why or "").strip()
-    if hold_speech or motive_pending or not parsed.speak or not about or parsed.wait == "later":
+    if hold_speech or motive_pending or not parsed.speak or not about:
         return False
-    created = now.replace(microsecond=0)
-    if parsed.wait != "simmer":
-        created = created - timedelta(seconds=SIMMER_SEC)
-    del welcome
-    kind = parsed.kind if parsed.kind else "thought"
-    if kind == "welcome" and gate_kind != "arrived":
-        kind = "thought"
-    source_id, due_soon, extra = _fact_source(kind, facts)
+    created = now.replace(microsecond=0) - timedelta(seconds=SIMMER_SEC)
     impulse = Impulse(
-        kind=kind,  # type: ignore[arg-type]
+        kind="thought",
         created_at=created,
-        source_id=source_id,
         hint=about,
-        why=why,
         instruction="",
         history_marker=f"{THOUGHT_HISTORY_PREFIX}{about}",
-        extra_memories=extra,
-        due_soon=due_soon,
         allow_speak=True,
         from_thought=True,
     )
     return offer_impulse(engine, impulse)
-
-
-def _fact_source(kind: str, facts: tuple) -> tuple[str, bool, tuple[str, ...]]:
-    """Attach the only matching fact. Several of the same kind are left unguessed."""
-    if kind in {"", "thought"}:
-        return "", False, ()
-    matched = [fact for fact in facts if str(getattr(fact, "kind", "") or "") == kind]
-    if len(matched) != 1:
-        return "", False, ()
-    fact = matched[0]
-    key = str(getattr(fact, "key", "") or "")
-    due = bool(getattr(fact, "due_soon", False))
-    text = str(getattr(fact, "text", "") or "").strip()
-    extra = (text,) if text and kind in {"goal", "mood_followup", "festival"} else ()
-    return key, due, extra

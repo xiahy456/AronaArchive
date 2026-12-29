@@ -134,7 +134,6 @@ class ThoughtLedger:
     speak_count: int = 0
     thought_hour: str = ""
     thought_count: int = 0
-    last_feeling: str = ""
     last_glance_seen: str = ""
     consolidated_day: str = ""
     seen_memory_keys: list[str] = field(default_factory=list)
@@ -170,7 +169,6 @@ class ThoughtLedger:
             "speak_count": self.speak_count,
             "thought_hour": self.thought_hour,
             "thought_count": self.thought_count,
-            "last_feeling": self.last_feeling,
             "last_glance_seen": self.last_glance_seen,
             "consolidated_day": self.consolidated_day,
             "seen_memory_keys": list(self.seen_memory_keys),
@@ -212,9 +210,6 @@ class ThoughtLedger:
             thought_count = 0
         if thought_count < 0:
             thought_count = 0
-        feeling = str(data.get("last_feeling") or "").strip()
-        if feeling not in {"calm", "bright", "weary", "preoccupied", "sleepy"}:
-            feeling = ""
         ledger = cls(
             last_thought_at=parse_life_dt(data.get("last_thought_at")),
             last_focus=last_focus,
@@ -223,7 +218,6 @@ class ThoughtLedger:
             speak_count=speak_count,
             thought_hour=str(data.get("thought_hour") or "").strip(),
             thought_count=thought_count,
-            last_feeling=feeling,
             last_glance_seen=glance,
             consolidated_day=str(data.get("consolidated_day") or "").strip(),
             seen_memory_keys=keys,

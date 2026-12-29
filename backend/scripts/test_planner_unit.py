@@ -361,7 +361,7 @@ def main() -> None:
     assert life_msg.index("【阿洛娜此刻】") < life_msg.index("【老师本轮消息】")
     assert "突然加入的事件" in life_msg
     assert "禁止把【阿洛娜此刻】或【未出口的心事】写进 draft" in life_msg
-    motive = build_thought_motive_block("老师还在吗", "想确认老师还在")
+    motive = build_thought_motive_block("老师还在吗")
     motive_msg = build_planner_user_message(
         user_text="这段不该出现",
         history=[],
@@ -385,7 +385,7 @@ def main() -> None:
     assert "禁止把【阿洛娜此刻】或【未出口的心事】写进 draft" in motive_msg
     assert motive_msg.index("【阿洛娜此刻】") < motive_msg.index("【输入性质】")
     assert motive_msg.index("【对话状态】") < motive_msg.index("【阿洛娜想到的事情】")
-    assert "【阿洛娜想到的事情】\n（无）" in build_thought_motive_block("", "理由")
+    assert "【阿洛娜想到的事情】\n（无）" in build_thought_motive_block("")
 
     answered_msg = build_planner_user_message(
         user_text="",

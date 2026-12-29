@@ -67,7 +67,7 @@ def gather_context(
             notes.append((text, at if isinstance(at, datetime) else None))
     life_cfg = getattr(getattr(state, "config", None), "life", None)
     hours = getattr(getattr(life_cfg, "thought", None), "recent_talk_hours", DEFAULT_RECENT_TALK_HOURS)
-    recent_messages, dialogue_state = _dialogue(state, now, hours)
+    recent_messages, extended_messages, dialogue_state = _dialogue(state, now, hours)
     since_teacher = None
     if isinstance(teacher_at, datetime):
         since_teacher = max(0.0, (now - teacher_at).total_seconds())
@@ -86,6 +86,7 @@ def gather_context(
         journal=tuple(summaries),
         notes=tuple(notes),
         recent_messages=recent_messages,
+        extended_recent_messages=extended_messages,
         goals=goals,
         glance_text=_picked_glance[0],
         glance_at=_picked_glance[1],
@@ -164,19 +165,21 @@ def _local_second(at: datetime) -> datetime:
 
 def _dialogue(
     state: "AppState", now: datetime, hours: float
-) -> tuple[tuple[TalkMessage, ...], str]:
+) -> tuple[tuple[TalkMessage, ...], tuple[TalkMessage, ...], str]:
     conversation = getattr(getattr(state, "orchestrator", None), "conversations", None)
     if conversation is None:
-        return (), ""
+        return (), (), ""
     try:
         entries = conversation.entries()
     except Exception:
         logger.exception("thought dialogue read failed")
-        return (), ""
+        return (), (), ""
 
     anchor = _local_second(now)
-    window_seconds = hours * 3600
+    window_seconds = float(hours) * 3600
+    extended_seconds = window_seconds * 2
     messages: list[TalkMessage] = []
+    extended: list[TalkMessage] = []
     dialogue_state = ""
     for entry in entries:
         role = entry.role
@@ -194,9 +197,15 @@ def _dialogue(
             at = _local_second(datetime.fromisoformat((entry.time or "").strip()))
         except (ValueError, OverflowError, OSError):
             continue
-        if 0 <= (anchor - at).total_seconds() <= window_seconds:
-            messages.append(TalkMessage(role, content, at, entry.method))
-    return tuple(messages), dialogue_state
+        age = (anchor - at).total_seconds()
+        if age < 0:
+            continue
+        if age <= extended_seconds:
+            message = TalkMessage(role, content, at, entry.method)
+            extended.append(message)
+            if age <= window_seconds:
+                messages.append(message)
+    return tuple(messages), tuple(extended), dialogue_state
 
 
 def _goals(state: "AppState") -> tuple[tuple[str, str], ...]:

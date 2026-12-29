@@ -39,7 +39,7 @@ from app.life.thought.context import gather_context  # noqa: E402
 from app.life.thought.loop import _hold_speech, thought_tick_once  # noqa: E402
 from app.life.journal import LifeJournal  # noqa: E402
 from app.life.engine import LifeEngine  # noqa: E402
-from app.life.impulse import _thought_why, deliver_impulse  # noqa: E402
+from app.life.impulse import deliver_impulse  # noqa: E402
 from app.life.policy import SIMMER_SEC, LifeSettings, decide  # noqa: E402
 from app.life.thought.speech import maybe_offer_thought  # noqa: E402
 from app.life.presence import presence_emotion  # noqa: E402
@@ -808,12 +808,18 @@ def test_sources_for_each_trigger() -> None:
 
     added = fill_need(
         "【当前时间】\n现在",
-        ["memory", "nope"],
-        SourceContext(reused_memories=("补上的档案",)),
+        ["memory", "screen", "nope"],
+        SourceContext(
+            reused_memories=("补上的档案",),
+            memory_content="档案内容",
+            glance_text="屏幕上的内容",
+        ),
         now=now,
     )
-    if "【老师的档案】" not in added or "补上的档案" not in added or "nope" in added:
-        _fail(f"fill_need should add only known sections, got {added}")
+    if "【老师的档案】" in added or "【瞥见】" in added or "nope" in added:
+        _fail(f"fill_need should ignore removed need kinds, got {added}")
+    if "【当前时间】\n现在" not in added:
+        _fail(f"fill_need should keep existing material, got {added}")
     print("  ok")
 
 
@@ -850,10 +856,9 @@ def test_commit_boundaries() -> None:
                 {
                     "focus": "那份文档还开着",
                     "thought": "我自己先记着，不告诉老师。",
-                    "feeling": "preoccupied",
                     "keep": "open",
                     "memory_note": "老师在改文档",
-                    "urge": {"speak": False, "about": "", "wait": "now"},
+                    "urge": {"speak": False, "about": ""},
                 },
                 ensure_ascii=False,
             )
@@ -883,8 +888,8 @@ def test_commit_boundaries() -> None:
             _fail("the monologue must stay out of archives")
         if "老师在改文档" not in note_blob or "记起：那份文档还开着" not in journal_blob:
             _fail("note and journal should keep the focus")
-        if ledger.speak_count != 1 or ledger.last_feeling != "preoccupied":
-            _fail(f"ledger feeling/speak mismatch: {ledger}")
+        if ledger.speak_count != 1 or hasattr(ledger, "last_feeling"):
+            _fail(f"ledger speak/legacy field mismatch: {ledger}")
         if ledger.pending_triggers:
             _fail("a queued trigger should leave after a successful commit")
         block = format_interrupt_block(inner)
@@ -916,32 +921,47 @@ def test_commit_boundaries() -> None:
         if presence_emotion(weary) != "frustration":
             _fail("weary thinking should map to frustration")
 
-        bad_feeling = _parsed(
+        legacy_fields = _parsed(
             json.dumps(
                 {
                     "focus": "老师还在吗",
                     "thought": "想问一句。",
                     "feeling": "not-a-mood",
+                    "confidence": "low",
                     "keep": "open",
-                    "urge": {"speak": True, "about": "老师还在吗", "wait": "sometime"},
+                    "urge": {
+                        "speak": "false",
+                        "about": "老师还在吗",
+                        "wait": "sometime",
+                        "kind": "dinner",
+                        "why": "旧理由",
+                    },
                 },
                 ensure_ascii=False,
             )
         )
-        if bad_feeling.feeling or bad_feeling.wait != "now" or bad_feeling.about != "老师还在吗":
-            _fail(f"illegal enums should drop only themselves, got {bad_feeling}")
+        if (
+            legacy_fields.speak
+            or legacy_fields.about != "老师还在吗"
+            or legacy_fields.need
+            or any(
+                hasattr(legacy_fields, name)
+                for name in ("feeling", "confidence", "forget_id", "why", "wait", "kind")
+            )
+        ):
+            _fail(f"legacy fields should be ignored and speak must be a true boolean, got {legacy_fields}")
         spoken = commit_inner(
             now=now + timedelta(seconds=5),
             inner=inner,
             ledger=ledger,
-            parsed=bad_feeling,
+            parsed=legacy_fields,
             journal=journal,
             arona=arona,
         )
         if spoken.pending_impulse is not None or ledger.speak_count != 1:
-            _fail("speak=true must not enqueue or count a speech")
+            _fail("speak=false or legacy speak string must not enqueue or count a speech")
         if not any(item.content == "老师还在吗" for item in spoken.rumination):
-            _fail("illegal feeling must still keep the focus")
+            _fail("legacy fields must still keep the focus")
 
         crisis = _parsed(
             json.dumps(
@@ -969,7 +989,7 @@ def test_commit_boundaries() -> None:
         if not any(item.content == "老师刚才的难过还在" for item in kept.rumination):
             _fail("focus should remain when the note is stored")
         if not any(item.id == "imp-dinner" for item in kept.rumination):
-            _fail("forget_id must not delete an impulse concern")
+            _fail("removed forget_id must not delete an impulse concern")
 
         dropped = _parsed(json.dumps({"focus": "", "thought": "放下吧", "keep": "drop"}))
         cleared = commit_inner(
@@ -1723,19 +1743,13 @@ def test_live_dialogue_scenes() -> None:
     print("  ok")
 
 
-def _urge(
-    about: str = "老师还在吗",
-    *,
-    speak: bool = True,
-    wait: str = "now",
-    why: str = "",
-) -> object:
+def _urge(about: str = "老师还在吗", *, speak: bool = True) -> object:
     raw = json.dumps(
         {
             "focus": "老师还在吗",
             "thought": "想问一句。",
             "keep": "open",
-            "urge": {"speak": speak, "about": about, "wait": wait, "why": why},
+            "urge": {"speak": speak, "about": about},
         },
         ensure_ascii=False,
     )
@@ -1746,7 +1760,7 @@ def _urge(
 
 
 def test_thought_speech_boundaries() -> None:
-    print("== thought impulse offer, simmer, and speech results ==")
+    print("== thought impulse offer and legacy urge fields ==")
     now = _now()
     speech = Path(__file__).resolve().parents[1] / "app" / "life" / "thought" / "speech.py"
     if "decide_proactive" in speech.read_text(encoding="utf-8"):
@@ -1763,53 +1777,49 @@ def test_thought_speech_boundaries() -> None:
             _fail(f"hint should keep the about, got {impulse}")
         expected_created = now.replace(microsecond=0) - timedelta(seconds=SIMMER_SEC)
         if impulse.created_at != expected_created:
-            _fail(f"wait=now should already be due, got {impulse.created_at}")
-        simmered = LifeEngine.from_path(root / "simmer-offer.json", LifeSettings())
-        if not maybe_offer_thought(simmered, _urge(wait="simmer"), now=now):
-            _fail("wait=simmer should enqueue")
-        if simmered.state.pending_impulse is None or simmered.state.pending_impulse.created_at != now.replace(microsecond=0):
-            _fail("wait=simmer should start the simmer from now")
+            _fail(f"thought speech should already be due, got {impulse.created_at}")
         if "系统事件" in impulse.history_marker or "系统事件" in impulse.instruction:
             _fail("the marker must stay a fact")
-        if impulse.why or impulse.instruction:
-            _fail("an empty why should stay off the impulse")
-        reasoned = LifeEngine.from_path(root / "why.json", LifeSettings())
-        if not maybe_offer_thought(reasoned, _urge(why="想确认老师还在"), now=now):
-            _fail("a reason should still enqueue")
-        reasoned_impulse = reasoned.state.pending_impulse
-        if (
-            reasoned_impulse is None
-            or reasoned_impulse.why != "想确认老师还在"
-            or reasoned_impulse.instruction
-            or reasoned_impulse.hint != "老师还在吗"
-        ):
-            _fail(f"why should stay on the impulse, got {reasoned_impulse}")
-        legacy = Impulse(
-            kind="thought",
-            hint="老师还在吗",
-            instruction=(
-                "用阿洛娜的口吻向老师说出这一点：老师还在吗。"
-                "阿洛娜为什么要说这个：想确认老师还在。"
-                "不要复述内心独白。"
-            ),
-            from_thought=True,
-        )
-        if _thought_why(legacy) != "想确认老师还在":
-            _fail(f"an older instruction should still yield why, got {_thought_why(legacy)}")
-        legacy.why = "已经记下"
-        if _thought_why(legacy) != "已经记下":
-            _fail("a stored why should win over the older instruction")
+        if impulse.instruction or hasattr(impulse, "why"):
+            _fail(f"thought impulse should not carry legacy why/instruction, got {impulse}")
         if any(item.id.startswith("imp-thought") for item in engine.state.rumination):
             _fail("thought speech must not add an impulse concern")
+
+        legacy = _parsed(
+            json.dumps(
+                {
+                    "focus": "老师还在吗",
+                    "thought": "想问一句。",
+                    "keep": "open",
+                    "urge": {
+                        "speak": True,
+                        "about": "老师还在吗",
+                        "wait": "later",
+                        "kind": "dinner",
+                        "why": "旧理由",
+                    },
+                    "confidence": "low",
+                },
+                ensure_ascii=False,
+            )
+        )
+        legacy_engine = LifeEngine.from_path(root / "legacy-fields.json", LifeSettings())
+        if not maybe_offer_thought(legacy_engine, legacy, now=now):
+            _fail("removed wait/kind/why/confidence fields must not change speech eligibility")
+        legacy_impulse = legacy_engine.state.pending_impulse
+        if (
+            legacy_impulse is None
+            or legacy_impulse.kind != "thought"
+            or legacy_impulse.created_at != expected_created
+        ):
+            _fail(f"legacy kind/wait must not alter impulse scheduling, got {legacy_impulse}")
+
         for climate in ("fragile", "rupture", "cold_tool", "cling_risk", "steady", "secure_play"):
             fresh = LifeEngine.from_path(root / f"{climate}.json", LifeSettings())
             if not maybe_offer_thought(fresh, _urge(), now=now):
                 _fail(f"{climate} must not block a decision to speak")
 
-        for parsed, reason in (
-            (_urge(wait="later"), "later"),
-            (_urge(about=""), "empty"),
-        ):
+        for parsed, reason in ((_urge(about=""), "empty"),):
             quiet = LifeEngine.from_path(root / f"{reason}.json", LifeSettings())
             if maybe_offer_thought(quiet, parsed, now=now):
                 _fail(f"{reason} should not enqueue")
@@ -2003,7 +2013,7 @@ def test_live_thought_speech() -> None:
         _fail("the configured planner key is required; this test does not skip")
     from app.planner.prompts import build_thought_motive_block
 
-    motive = build_thought_motive_block("老师还在吗", "想确认老师还在")
+    motive = build_thought_motive_block("老师还在吗")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     log_path = BACKEND_DIR / "logs" / f"thought-step5-{stamp}.json"
 
@@ -2101,13 +2111,21 @@ def _hop_state(now: datetime, ledger: ThoughtLedger) -> SimpleNamespace:
 
 
 def test_second_hop() -> None:
-    print("== second hop only when she is unsure or missing a section ==")
+    print("== second hop only when need asks for supported material ==")
     from app.life.thought.prompt import SECOND_HOP_NOTE, THOUGHT_SYSTEM, second_hop_system
 
     if "这是同一次思考的再想" in THOUGHT_SYSTEM:
         _fail("the first hop prompt should stay unchanged")
     if SECOND_HOP_NOTE not in second_hop_system() or "need 必须是空数组" not in second_hop_system():
         _fail("the second hop should add the rethink sentence")
+    for removed in ("feeling", "forget_id", "confidence", "urge.kind", "urge.why", "urge.wait"):
+        if removed in THOUGHT_SYSTEM:
+            _fail(f"system prompt should not require removed field {removed}")
+    if "memory、screen" in THOUGHT_SYSTEM:
+        _fail("system prompt should not offer removed need kinds")
+    for wanted in ("knowledge", "recent_talk", '"need": []', '"speak": true|false'):
+        if wanted not in THOUGHT_SYSTEM:
+            _fail(f"system prompt should describe {wanted}")
     now = _now()
 
     def _payload(
@@ -2116,22 +2134,20 @@ def test_second_hop() -> None:
         keep: str = "open",
         speak: bool = False,
         about: str = "",
-        why: str = "",
-        confidence: str = "high",
         need: list[str] | None = None,
         marker: str = "",
+        extra: dict | None = None,
     ) -> str:
-        return json.dumps(
-            {
-                "focus": focus,
-                "thought": marker or "先放心里。",
-                "keep": keep,
-                "confidence": confidence,
-                "need": need or [],
-                "urge": {"speak": speak, "about": about, "why": why, "wait": "now"},
-            },
-            ensure_ascii=False,
-        )
+        data = {
+            "focus": focus,
+            "thought": marker or "先放心里。",
+            "keep": keep,
+            "need": need or [],
+            "urge": {"speak": speak, "about": about},
+        }
+        if extra:
+            data.update(extra)
+        return json.dumps(data, ensure_ascii=False)
 
     async def _once(
         replies: list[str],
@@ -2163,94 +2179,55 @@ def test_second_hop() -> None:
 
     quiet = asyncio.run(
         _once(
-            [_payload(speak=False, confidence="low")],
+            [_payload(speak=False, need=[]),],
             SourceContext(climate="steady"),
         )
     )
     if quiet.calls != 1 or quiet.life.state.pending_impulse is not None:
-        _fail(f"low confidence without speech or need should stop, got {quiet.calls}")
+        _fail(f"empty need should stop after one call, got {quiet.calls}")
 
-    changed = asyncio.run(
+    removed_need = asyncio.run(
+        _once(
+            [_payload(speak=False, need=["memory", "screen", "nope"])],
+            SourceContext(
+                climate="steady",
+                reused_memories=("旧档案",),
+                memory_content="档案正文",
+                glance_text="旧瞥屏",
+            ),
+        )
+    )
+    if removed_need.calls != 1:
+        _fail(f"removed need kinds must not trigger a hop, got {removed_need.calls}")
+
+    legacy_sure = asyncio.run(
         _once(
             [
-                _payload(speak=True, about="老师还在吗", why="想确认老师还在", confidence="low", focus="第一次想问"),
-                _payload(speak=False, keep="open", focus="先放在心里"),
+                _payload(
+                    speak=True,
+                    about="老师还在吗",
+                    extra={"confidence": "low", "feeling": "calm"},
+                )
             ],
             SourceContext(climate="steady"),
         )
     )
-    if changed.calls != 2:
-        _fail(f"an unsure speech should look twice, got {changed.calls}")
-    if changed.life.state.pending_impulse is not None:
-        _fail("a second decision not to speak should stay private")
-    if not any(item.content == "先放在心里" for item in changed.life.state.rumination):
-        _fail(f"the concern should follow the second keep, got {changed.life.state.rumination}")
-    if any(item.content == "第一次想问" for item in changed.life.state.rumination):
-        _fail("the first focus should not remain after the second result")
-
-    remembered: list[str] = []
-    memory = asyncio.run(
-        _once(
-            [
-                _payload(speak=False, confidence="high", need=["memory"], marker="FIRST_JSON_MARK"),
-                _payload(speak=False, keep="drop", need=["memory", "screen"]),
-            ],
-            SourceContext(climate="steady", reused_memories=("补上的档案",)),
-            seen=remembered,
+    if legacy_sure.calls != 1 or legacy_sure.life.state.pending_impulse is None:
+        _fail(
+            "removed confidence must not trigger a second look, "
+            f"got {legacy_sure.calls} {legacy_sure.life.state.pending_impulse}"
         )
-    )
-    if memory.calls != 2:
-        _fail(f"a memory need should look twice and then stop, got {memory.calls}")
-    second_text = remembered[1]
-    if "【老师的档案】" not in second_text or "补上的档案" not in second_text:
-        _fail(f"the second look should gain the memory section, got {second_text}")
-    if "【上一次结果】" not in second_text or "FIRST_JSON_MARK" not in second_text:
-        _fail(f"the second look should keep the first JSON, got {second_text}")
-    if any(item.id.startswith("thought-") for item in memory.life.state.rumination):
-        _fail("the second keep=drop should clear the concern")
-
-    sure = asyncio.run(
-        _once(
-            [_payload(speak=False, confidence="high")],
-            SourceContext(climate="steady"),
-        )
-    )
-    if sure.calls != 1:
-        _fail(f"a sure silence should call once, got {sure.calls}")
 
     for climate in ("cling_risk", "fragile"):
         spoken = asyncio.run(
             _once(
-                [_payload(speak=True, about="老师还在吗", why="想确认老师还在", confidence="high", focus="老师还在吗")],
+                [_payload(speak=True, about="老师还在吗", focus="老师还在吗")],
                 SourceContext(climate=climate),
             )
         )
         impulse = spoken.life.state.pending_impulse
         if spoken.calls != 1 or impulse is None or impulse.hint != "老师还在吗":
             _fail(f"{climate} must not add a hop or rewrite the about, got {spoken.calls} {impulse}")
-
-    kept = asyncio.run(
-        _once(
-            [
-                _payload(
-                    speak=True,
-                    about="老师还在吗",
-                    why="想确认老师还在",
-                    confidence="low",
-                    focus="老师还在吗",
-                ),
-                "not-json",
-            ],
-            SourceContext(climate="steady"),
-        )
-    )
-    kept_impulse = kept.life.state.pending_impulse
-    if kept.calls != 2 or kept_impulse is None or kept_impulse.hint != "老师还在吗":
-        _fail(f"a failed second look should keep the first urge, got {kept.calls} {kept_impulse}")
-    if kept_impulse.why != "想确认老师还在":
-        _fail("a failed second look should keep why")
-    if not any(item.content == "老师还在吗" for item in kept.life.state.rumination):
-        _fail("a failed second look should commit the first focus")
 
     asked: list[str] = []
 
@@ -2262,8 +2239,13 @@ def test_second_hop() -> None:
     lore = asyncio.run(
         _once(
             [
-                _payload(speak=False, confidence="high", need=["knowledge"], focus="基沃托斯的学生"),
-                _payload(speak=False, keep="drop"),
+                _payload(
+                    need=["knowledge", "memory", "knowledge"],
+                    focus="基沃托斯的学生",
+                    marker="FIRST_JSON_MARK",
+                    extra={"confidence": "high", "urge": {"speak": False, "about": "", "kind": "dinner"}},
+                ),
+                _payload(speak=False, keep="drop", need=["knowledge"]),
             ],
             SourceContext(climate="steady", knowledge=_knowledge),
             seen=lore_seen,
@@ -2273,6 +2255,95 @@ def test_second_hop() -> None:
         _fail(f"knowledge should search the first focus once, got {lore.calls} {asked}")
     if "常识甲" not in lore_seen[1]:
         _fail(f"the second look should include the knowledge section, got {lore_seen[1]}")
+    previous_block = lore_seen[1].split("【上一次结果】\n", 1)[1]
+    previous_json = json.loads(previous_block)
+    if "FIRST_JSON_MARK" not in previous_block or set(previous_json) != {
+        "focus", "thought", "keep", "memory_note", "urge", "need"
+    }:
+        _fail(f"the second look should rebuild only the current result fields, got {previous_block}")
+    if previous_json["need"] != ["knowledge"] or set(previous_json["urge"]) != {"speak", "about"}:
+        _fail(f"the previous result should carry filtered need and current urge, got {previous_json}")
+
+    talk = TalkMessage("user", "更早一句", now - timedelta(hours=2))
+    first = TalkMessage("assistant", "近一句", now - timedelta(minutes=5))
+    both_seen: list[str] = []
+    both = asyncio.run(
+        _once(
+            [
+                _payload(
+                    need=["recent_talk", "knowledge", "screen", "recent_talk"],
+                    focus="基沃托斯的学生",
+                ),
+                _payload(speak=False, keep="drop"),
+            ],
+            SourceContext(
+                climate="steady",
+                recent_messages=(first,),
+                extended_recent_messages=(talk, first),
+                knowledge=_knowledge,
+            ),
+            seen=both_seen,
+        )
+    )
+    if both.calls != 2 or "更早一句" not in both_seen[1] or "常识甲" not in both_seen[1]:
+        _fail(f"both needs should fill in one second hop, got {both.calls} {both_seen[-1]}")
+    if "旧瞥屏" in both_seen[1]:
+        _fail("removed screen need must stay out of the second look")
+
+    changed = asyncio.run(
+        _once(
+            [
+                _payload(
+                    speak=True,
+                    about="老师还在吗",
+                    focus="第一次想问",
+                    need=["recent_talk"],
+                ),
+                _payload(speak=False, keep="open", focus="先放在心里", need=[]),
+            ],
+            SourceContext(climate="steady"),
+        )
+    )
+    if changed.calls != 2:
+        _fail(f"a supported need should look twice, got {changed.calls}")
+    if changed.life.state.pending_impulse is not None:
+        _fail("a second decision not to speak should stay private")
+    if not any(item.content == "先放在心里" for item in changed.life.state.rumination):
+        _fail(f"the concern should follow the second keep, got {changed.life.state.rumination}")
+    if any(item.content == "第一次想问" for item in changed.life.state.rumination):
+        _fail("the first focus should not remain after the second result")
+
+    kept = asyncio.run(
+        _once(
+            [
+                _payload(
+                    speak=True,
+                    about="老师还在吗",
+                    need=["recent_talk"],
+                    focus="老师还在吗",
+                ),
+                "not-json",
+            ],
+            SourceContext(climate="steady"),
+        )
+    )
+    kept_impulse = kept.life.state.pending_impulse
+    if kept.calls != 2 or kept_impulse is None or kept_impulse.hint != "老师还在吗":
+        _fail(f"a failed second look should keep the first urge, got {kept.calls} {kept_impulse}")
+    if not any(item.content == "老师还在吗" for item in kept.life.state.rumination):
+        _fail("a failed second look should commit the first focus")
+
+    no_extra = asyncio.run(
+        _once(
+            [
+                _payload(speak=False, need=["knowledge", "recent_talk"]),
+                _payload(speak=False, keep="drop", need=[]),
+            ],
+            SourceContext(climate="steady"),
+        )
+    )
+    if no_extra.calls != 2:
+        _fail(f"valid need requests should still look twice without new material, got {no_extra.calls}")
     print("  ok")
 
 
@@ -2358,13 +2429,10 @@ def test_event_triggers() -> None:
                         "focus": "老师还在吗",
                         "thought": "想问一句。",
                         "keep": "open",
-                        "confidence": "high",
                         "need": [],
                         "urge": {
                             "speak": True,
                             "about": "老师还在吗",
-                            "why": "想确认老师还在",
-                            "wait": "now",
                         },
                     },
                     ensure_ascii=False,
@@ -2452,8 +2520,7 @@ def test_event_triggers() -> None:
                         "focus": "老师还在吗",
                         "thought": "想问一句。",
                         "keep": "open",
-                        "confidence": "high",
-                        "urge": {"speak": True, "about": "老师还在吗", "why": "想确认老师还在", "wait": "now"},
+                        "urge": {"speak": True, "about": "老师还在吗"},
                     },
                     ensure_ascii=False,
                 )
@@ -2481,8 +2548,7 @@ def test_event_triggers() -> None:
                         "focus": "老师先走了",
                         "thought": "想留一句。",
                         "keep": "open",
-                        "confidence": "high",
-                        "urge": {"speak": True, "about": "老师还在吗", "why": "想确认老师还在", "wait": "now"},
+                        "urge": {"speak": True, "about": "老师还在吗"},
                     },
                     ensure_ascii=False,
                 )
@@ -2541,7 +2607,7 @@ def test_event_triggers() -> None:
         fresh = LifeEngine.from_path(root / "arrived-life.json", LifeSettings())
         if not maybe_offer_thought(
             fresh,
-            _urge(about="老师还在吗", why="想确认老师还在"),
+            _urge(about="老师还在吗"),
             now=now,
         ):
             _fail("already having greeted must not block another line")
@@ -2590,8 +2656,9 @@ def test_recent_talk_config() -> None:
 
 def test_recent_talk_window() -> None:
     print("== recent talk boundaries, ordering and speech guards ==")
-    now = _now().replace(hour=18, microsecond=500000)
+    now = datetime(2026, 9, 23, 18, 0, 0)
     start = now - timedelta(hours=12)
+    far = start - timedelta(hours=12)
     second = timedelta(seconds=1)
     history = ConversationManager(max_history_turns=1, planner_history_hours=0)
     state = _talk_state(history, now, "spontaneous")
@@ -2602,56 +2669,108 @@ def test_recent_talk_window() -> None:
         text = select_sources(trigger, now, InnerState(), ThoughtLedger(), ctx).text
         return ctx, text
 
+    def expanded(ctx: SourceContext, text: str) -> str:
+        return fill_need(text, ["recent_talk"], ctx, now=now)
+
     assert material()[0].dialogue_state == ""
-    history.append("a", "user", "窗外提问", at=start - second)
+    history.append("a", "user", "窗外提问", at=far - second)
     ctx, text = material()
     assert not _talk_rows(text) and "还没有回复" in text
     assert ctx.dialogue_state == "unanswered" and _hold_speech(now, ctx, {})
-    assert "【最近的话】" not in fill_need(text, ["recent_talk"], ctx, now=now)
+    assert "【最近的话】" not in expanded(ctx, text)
 
-    history.append("a", "assistant", "边界回复", at=start)
+    history.append("a", "assistant", "二跳边界", at=far)
     ctx, text = material()
-    assert _talk_rows(text) == ["[2026年9月23日 06:00:00 面对面交流] 阿洛娜: 边界回复"]
+    assert not _talk_rows(text)
+    assert _talk_rows(expanded(ctx, text)) == [
+        "[2026年9月22日 18:00:00 面对面交流] 阿洛娜: 二跳边界"
+    ]
     assert ctx.dialogue_state == "answered" and not _hold_speech(now, ctx, {})
     assert _hold_speech(now, ctx, {"message": now + second})
-    history.append("b", "user", "又问", at=now - timedelta(minutes=1))
-    expected = _talk_rows(text) + ["[2026年9月23日 17:59:00 面对面交流] 老师: 又问"]
-    assert _talk_rows(material()[1]) == expected
+
+    history.append("a", "assistant", "首轮边界", at=start)
+    ctx, text = material()
+    assert _talk_rows(text) == ["[2026年9月23日 06:00:00 面对面交流] 阿洛娜: 首轮边界"]
+    assert _talk_rows(expanded(ctx, text)) == [
+        "[2026年9月22日 18:00:00 面对面交流] 阿洛娜: 二跳边界",
+        "[2026年9月23日 06:00:00 面对面交流] 阿洛娜: 首轮边界",
+    ]
+
+    history.append("b", "user", "二跳内首轮外", at=start - second)
+    ctx, text = material()
+    assert _talk_rows(text) == ["[2026年9月23日 06:00:00 面对面交流] 阿洛娜: 首轮边界"]
+    assert _talk_rows(expanded(ctx, text)) == [
+        "[2026年9月22日 18:00:00 面对面交流] 阿洛娜: 二跳边界",
+        "[2026年9月23日 06:00:00 面对面交流] 阿洛娜: 首轮边界",
+        "[2026年9月23日 05:59:59 面对面交流] 老师: 二跳内首轮外",
+    ]
+    assert ctx.dialogue_state == "unanswered" and _hold_speech(now, ctx, {})
+
+    history.append("b", "assistant", "此刻回复", at=now)
+    ctx, text = material()
+    assert _talk_rows(text) == [
+        "[2026年9月23日 06:00:00 面对面交流] 阿洛娜: 首轮边界",
+        "[2026年9月23日 18:00:00 面对面交流] 阿洛娜: 此刻回复",
+    ]
+    assert len(expanded(ctx, text).split("【最近的话】")) == 2
     history.max_history_turns = 100
     history.planner_history_hours = 24
-    assert _talk_rows(material()[1]) == expected
+    assert len(_talk_rows(expanded(ctx, text))) == 4
     state.config.life.thought.recent_talk_hours = 0.5
-    assert _talk_rows(material()[1]) == expected[1:]
-    assert material()[0].dialogue_state == "unanswered"
+    ctx, text = material()
+    assert _talk_rows(text) == ["[2026年9月23日 18:00:00 面对面交流] 阿洛娜: 此刻回复"]
+    assert _talk_rows(expanded(ctx, text)) == [
+        "[2026年9月23日 18:00:00 面对面交流] 阿洛娜: 此刻回复"
+    ]
 
-    now = now.replace(hour=0, minute=15)
+    now = datetime(2026, 9, 23, 0, 15, 0)
+    history = ConversationManager()
+    state = _talk_state(history, now, "left")
+    state.config.life.thought.recent_talk_hours = 0.5
+    trigger = PendingTrigger(kind="left")
     history.append("b", "assistant", "现在", at=now)
     history.append("b", "assistant", "未来", at=now + second)
-    assert material()[0].dialogue_state == ""
+    ctx, text = material()
+    assert ctx.dialogue_state == ""
+    assert _talk_rows(text) == ["[2026年9月23日 00:15:00 面对面交流] 阿洛娜: 现在"]
     for stamp in ("", "坏时间"):
         history.append("b", "user", "缺少有效时间", at=now)
         history.entries()[-1].time = stamp
-        assert material()[0].dialogue_state == "unanswered"
+        ctx, text = material()
+        assert ctx.dialogue_state == "unanswered"
     for minutes in (31, 30, 30):
         history.append("b", "user", "同秒", at=now - timedelta(minutes=minutes))
     history.append("b", "assistant", "带时区", at=now)
     history.entries()[-1].time = (now - second).astimezone(timezone.utc).isoformat()
-    assert _talk_rows(material()[1]) == [
+    ctx, text = material()
+    assert _talk_rows(text) == [
         "[2026年9月23日 00:15:00 面对面交流] 阿洛娜: 现在",
         "[2026年9月22日 23:45:00 面对面交流] 老师: 同秒",
         "[2026年9月22日 23:45:00 面对面交流] 老师: 同秒",
         "[2026年9月23日 00:14:59 面对面交流] 阿洛娜: 带时区",
     ]
+    assert _talk_rows(expanded(ctx, text)) == [
+        "[2026年9月23日 00:15:00 面对面交流] 阿洛娜: 现在",
+        "[2026年9月22日 23:44:00 面对面交流] 老师: 同秒",
+        "[2026年9月22日 23:45:00 面对面交流] 老师: 同秒",
+        "[2026年9月22日 23:45:00 面对面交流] 老师: 同秒",
+        "[2026年9月23日 00:14:59 面对面交流] 阿洛娜: 带时区",
+    ]
     state.config.life.thought.recent_talk_hours = 1e300
-    assert [msg.content for msg in material()[0].recent_messages] == [
+    ctx, text = material()
+    assert [msg.content for msg in ctx.recent_messages] == [
         "现在", "同秒", "同秒", "同秒", "带时区",
     ]
+    assert _talk_rows(expanded(ctx, text)) == _talk_rows(text)
 
 
 def test_recent_talk_prompts() -> None:
     print("== recent talk in first and second model inputs ==")
     now = _now()
-    initial = json.dumps({"thought": "再看看", "confidence": "high", "need": ["recent_talk"]})
+    initial = json.dumps(
+        {"focus": "再看看", "thought": "再看看", "keep": "open", "need": ["recent_talk"]},
+        ensure_ascii=False,
+    )
     for kind in ("spontaneous", "memory", "aftertaste", "left", "arrived"):
         history = ConversationManager(max_history_turns=1)
         history.append("old", "user", "昨天", at=now - timedelta(days=1))
@@ -2664,22 +2783,35 @@ def test_recent_talk_prompts() -> None:
         expected.append("老师: 最后一条")
         state = _talk_state(history, now, kind)
         prompts = []
+        entry_calls = {"n": 0}
+        original_entries = history.entries
+
+        def counted_entries():
+            entry_calls["n"] += 1
+            return original_entries()
+
+        history.entries = counted_entries
 
         async def complete(text: str) -> str:
             prompts.append(text)
             if len(prompts) == 1:
                 history.append("b", "assistant", "调用期间新增", at=now)
-                history.entries()[1].content = "调用期间更改"
+                original_entries()[1].content = "调用期间更改"
                 return initial
-            return '{"thought":"先放心里。","confidence":"high","need":[]}'
+            return '{"thought":"先放心里。","need":[]}'
 
         asyncio.run(thought_tick_once(state, now, complete=complete))
         assert len(prompts) == 2, (kind, prompts)
+        assert entry_calls["n"] == 1, (kind, entry_calls)
         first, second = prompts
         rows = _talk_rows(second)
-        assert [row.split("] ", 1)[1] for row in rows] == expected, kind
-        assert _talk_rows(first) == ([] if kind == "arrived" else rows)
-        assert second.endswith("【上一次结果】\n" + initial)
+        assert [row.split("] ", 1)[1] for row in rows] == ["老师: 昨天"] + expected, kind
+        assert _talk_rows(first) == (
+            [] if kind == "arrived" else [row for row in rows if "昨天" not in row]
+        ), kind
+        assert "调用期间新增" not in second and "调用期间更改" not in second
+        previous = json.loads(second.split("【上一次结果】\n", 1)[1])
+        assert previous["focus"] == "再看看" and previous["need"] == ["recent_talk"]
 
     history = ConversationManager()
     for content in ("我想死", "割腕", "普通的一句"):
@@ -2689,6 +2821,20 @@ def test_recent_talk_prompts() -> None:
     text = fill_need("【今天】\n在线", ["recent_talk"], ctx, now=now)
     assert "老师刚才很难过" not in text and "我想死" in text and "割腕" in text
     assert len(_talk_rows(text)) == 3
+
+    empty_history = ConversationManager()
+    empty_state = _talk_state(empty_history, now, "arrived")
+    empty_prompts: list[str] = []
+
+    async def empty_complete(text: str) -> str:
+        empty_prompts.append(text)
+        if len(empty_prompts) == 1:
+            return '{"thought":"再看看","need":["recent_talk"]}'
+        return '{"thought":"先放心里。","need":[]}'
+
+    asyncio.run(thought_tick_once(empty_state, now, complete=empty_complete))
+    assert len(empty_prompts) == 2
+    assert "【最近的话】" not in empty_prompts[0] and "【最近的话】" not in empty_prompts[1]
 
 
 def test_recent_talk_persistence() -> None:
@@ -2852,10 +2998,7 @@ def test_rest_consolidate() -> None:
             "urge": {
                 "speak": True,
                 "about": "休息时想说的话",
-                "why": "想让老师知道她还在",
-                "wait": "now",
             },
-            "confidence": "high",
         },
         ensure_ascii=False,
     )
@@ -2865,8 +3008,7 @@ def test_rest_consolidate() -> None:
             "thought": "不用再改。",
             "keep": "drop",
             "memory_note": "",
-            "urge": {"speak": False, "about": "", "wait": "now"},
-            "confidence": "high",
+            "urge": {"speak": False, "about": ""},
         },
         ensure_ascii=False,
     )
@@ -3056,7 +3198,7 @@ def test_situation_facts_do_not_enqueue() -> None:
             now,
             InnerState(),
             ThoughtLedger(),
-            SourceContext(situation=tuple(facts)),
+            SourceContext(),
         ).text
         if "现在处于晚饭窗口" in rendered or "交报告" in rendered:
             _fail(f"thought material must not carry scheduler facts, got {rendered}")
@@ -3088,7 +3230,7 @@ def test_situation_facts_do_not_enqueue() -> None:
             life_journal=None,
             orchestrator=None,
         )
-        ctx = SourceContext(situation=tuple(facts), teacher_online=True, climate="cling_risk")
+        ctx = SourceContext(teacher_online=True, climate="cling_risk")
 
         async def _tick(payload: str) -> int:
             calls = {"n": 0}
@@ -3105,7 +3247,7 @@ def test_situation_facts_do_not_enqueue() -> None:
                 "focus": "晚饭到了",
                 "thought": "先不说。",
                 "keep": "drop",
-                "urge": {"speak": False, "about": "", "kind": "dinner", "wait": "now"},
+                "urge": {"speak": False, "about": ""},
             },
             ensure_ascii=False,
         )
@@ -3155,11 +3297,13 @@ def test_situation_facts_do_not_enqueue() -> None:
         impulse = engine.state.pending_impulse
         if (
             impulse is None
-            or impulse.kind != "dinner"
+            or impulse.kind != "thought"
             or not impulse.allow_speak
             or not impulse.from_thought
         ):
-            _fail(f"dinner speech should enqueue as dinner, got {impulse}")
+            _fail(f"thought speech must ignore legacy kind and enqueue as thought, got {impulse}")
+        if impulse.created_at != later.replace(microsecond=0) - timedelta(seconds=SIMMER_SEC):
+            _fail(f"legacy wait must not delay thought speech, got {impulse.created_at}")
         if "cling" in (impulse.instruction or "") and "沉默" in (impulse.instruction or ""):
             _fail("climate must not rewrite the line")
 
@@ -3191,7 +3335,7 @@ def test_situation_facts_do_not_enqueue() -> None:
             thought_store=store,
         )
         if not asyncio.run(flush_impulse(app, now=later)):
-            _fail("the dinner impulse should be speakable")
+            _fail("the thought impulse should be speakable")
         if scheduler.state.care_done:
             _fail(f"life speech must not mark care_done, got {scheduler.state.care_done}")
         if scheduler.state.last_proactive_at:
@@ -3224,8 +3368,8 @@ def test_situation_facts_do_not_enqueue() -> None:
 
         asyncio.run(_goal())
         queued = engine.state.pending_impulse
-        if queued is None or queued.kind != "goal" or queued.source_id != "report":
-            _fail(f"a muted goal should still enqueue, got {queued}")
+        if queued is None or queued.kind != "thought" or queued.source_id:
+            _fail(f"legacy goal kind must be ignored, got {queued}")
 
         unknown = json.dumps(
             {
@@ -3246,10 +3390,10 @@ def test_situation_facts_do_not_enqueue() -> None:
 
         bare_impulse = LifeEngine.from_path(root / "bare.json", LifeSettings())
         parsed = parse_inner(unknown)
-        if parsed is None or parsed.kind != "thought" or parsed.about != "老师还在吗":
-            _fail(f"an unknown kind should stay speakable as thought, got {parsed}")
+        if parsed is None or parsed.about != "老师还在吗" or hasattr(parsed, "kind"):
+            _fail(f"a legacy kind should be ignored, got {parsed}")
         if not maybe_offer_thought(bare_impulse, parsed, now=now):
-            _fail("an unknown kind should still enqueue")
+            _fail("a legacy kind should still enqueue")
         if bare_impulse.state.pending_impulse.kind != "thought":
             _fail(bare_impulse.state.pending_impulse)
 
@@ -3286,17 +3430,17 @@ def test_arrival_greeting_falls_back_only_on_failure() -> None:
     afternoon = datetime(2026, 9, 23, 15, 0, 0)
     teacher_day = datetime(2026, 9, 10, 15, 0, 0)
 
-    def _payload(kind: str, speak: bool, about: str) -> str:
-        return json.dumps(
-            {
-                "focus": about or "上线了",
-                "thought": "先看一眼。",
-                "keep": "drop",
-                "urge": {"speak": speak, "about": about, "kind": kind, "wait": "now"},
-                "confidence": "high",
-            },
-            ensure_ascii=False,
-        )
+    def _payload(speak: bool, about: str, *, legacy_kind: str = "") -> str:
+        data = {
+            "focus": about or "上线了",
+            "thought": "先看一眼。",
+            "keep": "drop",
+            "urge": {"speak": speak, "about": about},
+        }
+        if legacy_kind:
+            data["urge"]["kind"] = legacy_kind
+            data["urge"]["wait"] = "now"
+        return json.dumps(data, ensure_ascii=False)
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -3402,10 +3546,10 @@ def test_arrival_greeting_falls_back_only_on_failure() -> None:
             _fail(f"a greeted slot must not enter the thought, got {greeted.text}")
 
         hello = _world(afternoon)
-        asyncio.run(_greet(hello, afternoon, _payload("welcome", True, "下午好")))
+        asyncio.run(_greet(hello, afternoon, _payload(True, "下午好", legacy_kind="welcome")))
         impulse = hello.life.state.pending_impulse
-        if impulse is None or impulse.kind != "welcome" or impulse.hint != "下午好":
-            _fail(f"arrival should enqueue her greeting, got {impulse}")
+        if impulse is None or impulse.kind != "thought" or impulse.hint != "下午好":
+            _fail(f"arrival should enqueue her greeting as thought, got {impulse}")
         hello.hub = _Hub()
         hello.journal = None
         if not asyncio.run(flush_impulse(hello, now=afternoon)):
@@ -3416,7 +3560,7 @@ def test_arrival_greeting_falls_back_only_on_failure() -> None:
             _fail("fallback must not add a second line")
 
         quiet_ask = _world(afternoon + timedelta(minutes=1))
-        asyncio.run(_greet(quiet_ask, afternoon, _payload("thought", True, "老师还在吗")))
+        asyncio.run(_greet(quiet_ask, afternoon, _payload(True, "老师还在吗")))
         asked = quiet_ask.life.state.pending_impulse
         if asked is None or asked.kind != "thought" or asked.hint != "老师还在吗":
             _fail(f"asking if he is there should stay thought, got {asked}")
@@ -3424,19 +3568,19 @@ def test_arrival_greeting_falls_back_only_on_failure() -> None:
             _fail("a non-greeting must not mark the period")
 
         declined = _world(afternoon + timedelta(minutes=2))
-        asyncio.run(_greet(declined, afternoon, _payload("welcome", False, "")))
+        asyncio.run(_greet(declined, afternoon, _payload(False, "")))
         if declined.life.state.pending_impulse is not None or declined.welcome._period_greeted:
             _fail("speak false must not welcome and must not fall back")
 
         later = afternoon + timedelta(minutes=3)
         again = _world(later)
         again.welcome.mark_period_greeted("2026-09-23", "afternoon")
-        asyncio.run(_greet(again, later, _payload("welcome", True, "又见面了")))
-        if again.life.state.pending_impulse is None or again.life.state.pending_impulse.kind != "welcome":
+        asyncio.run(_greet(again, later, _payload(True, "又见面了", legacy_kind="welcome")))
+        if again.life.state.pending_impulse is None or again.life.state.pending_impulse.kind != "thought":
             _fail("already greeting must not block her from speaking again")
         silent = _world(afternoon + timedelta(minutes=4))
         silent.welcome.mark_period_greeted("2026-09-23", "afternoon")
-        asyncio.run(_greet(silent, afternoon, _payload("welcome", False, "")))
+        asyncio.run(_greet(silent, afternoon, _payload(False, "")))
         pending = silent.life.state.pending_impulse
         if pending is not None:
             _fail(f"a silent return must not add 下午好, got {pending.instruction}")
@@ -3449,16 +3593,16 @@ def test_arrival_greeting_falls_back_only_on_failure() -> None:
             _fail("a failed parse must not leave an impulse")
 
         slow = _world(afternoon + timedelta(minutes=6), fallback=0.2)
-        asyncio.run(_greet(slow, afternoon, _payload("thought", True, "老师还在吗"), delay=1))
+        asyncio.run(_greet(slow, afternoon, _payload(True, "老师还在吗"), delay=1))
         if slow.spoken:
             _fail(f"a slow thought must not fall back to welcome, got {slow.spoken}")
         if slow.life.state.pending_impulse is not None:
             _fail("a late thought must not enqueue after the wait")
 
         goal = _world(afternoon + timedelta(minutes=7))
-        asyncio.run(_greet(goal, afternoon, _payload("goal", True, "报告快到了")))
-        if goal.life.state.pending_impulse is None or goal.life.state.pending_impulse.kind != "goal":
-            _fail("a goal arrival should enqueue as goal")
+        asyncio.run(_greet(goal, afternoon, _payload(True, "报告快到了", legacy_kind="goal")))
+        if goal.life.state.pending_impulse is None or goal.life.state.pending_impulse.kind != "thought":
+            _fail("a legacy goal kind should enqueue as thought")
         if goal.welcome._period_greeted:
             _fail("a goal must not mark the period before it is spoken")
         goal.hub = _Hub()
@@ -3468,7 +3612,7 @@ def test_arrival_greeting_falls_back_only_on_failure() -> None:
             _fail("a spoken goal must not mark the period")
 
         festive = _world(teacher_day, festival=True)
-        asyncio.run(_greet(festive, teacher_day, _payload("festival", True, "教师节快乐")))
+        asyncio.run(_greet(festive, teacher_day, _payload(True, "教师节快乐", legacy_kind="festival")))
         festive.hub = _Hub()
         festive.journal = None
         if not asyncio.run(flush_impulse(festive, now=teacher_day)):
@@ -3481,23 +3625,16 @@ def test_arrival_greeting_falls_back_only_on_failure() -> None:
 
 
 def test_festival_speech_marks_done_outside_arrival() -> None:
-    print("== festival blessings mark festival_done even outside arrival ==")
+    print("== legacy thought kinds and scheduler facts do not affect speech ==")
     from app.config import FestivalConfig, IdleConfig, CareConfig, GoalConfig, MoodFollowupConfig
     from app.life.impulse import flush_impulse
     from app.life.thought.schema import parse_inner
-    from app.proactive.scheduler import ProactiveScheduler, SituationFact
+    from app.proactive.scheduler import ProactiveScheduler
     from app.proactive.welcome import WelcomeState
 
     national_day = datetime(2026, 10, 1, 11, 47, 0)
-    facts = (
-        SituationFact(
-            kind="festival",
-            text="今天是国庆节，还没祝贺",
-            key="national",
-        ),
-    )
 
-    def _parsed(kind: str, about: str):
+    def _parsed(about: str):
         raw = json.dumps(
             {
                 "focus": about,
@@ -3506,17 +3643,17 @@ def test_festival_speech_marks_done_outside_arrival() -> None:
                 "urge": {
                     "speak": True,
                     "about": about,
-                    "kind": kind,
-                    "wait": "now",
+                    "kind": "festival",
+                    "wait": "later",
                     "why": "今天是国庆节",
                 },
-                "confidence": "high",
+                "confidence": "low",
             },
             ensure_ascii=False,
         )
         parsed = parse_inner(raw)
         if parsed is None:
-            _fail(f"festival urge should parse: {raw}")
+            _fail(f"legacy festival urge should parse: {raw}")
         return parsed
 
     async def _send(_payload: dict) -> None:
@@ -3575,84 +3712,39 @@ def test_festival_speech_marks_done_outside_arrival() -> None:
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-
-        spontaneous = _app(root, "spontaneous", "老师，国庆节快乐～")
+        app = _app(root, "thought", "老师，国庆节快乐～")
         if not maybe_offer_thought(
-            spontaneous.life,
-            _parsed("festival", "国庆节快乐"),
+            app.life,
+            _parsed("跟老师说一声国庆节快乐"),
             now=national_day,
-            facts=facts,
-            welcome=spontaneous.welcome,
-            gate_kind="spontaneous",
         ):
-            _fail("a spontaneous festival blessing should enqueue")
-        impulse = spontaneous.life.state.pending_impulse
-        if impulse is None or impulse.kind != "festival" or impulse.source_id != "national":
-            _fail(f"spontaneous festival must keep festival kind and id, got {impulse}")
+            _fail("a thought blessing should enqueue")
+        impulse = app.life.state.pending_impulse
+        if (
+            impulse is None
+            or impulse.kind != "thought"
+            or impulse.source_id
+            or impulse.instruction
+            or impulse.created_at != national_day.replace(microsecond=0) - timedelta(seconds=SIMMER_SEC)
+        ):
+            _fail(f"legacy kind/wait/why must be ignored, got {impulse}")
         if impulse.first_in_slot or impulse.slot_id or impulse.date_key:
-            _fail("spontaneous festival must not attach welcome-period context")
-        if not asyncio.run(flush_impulse(spontaneous, now=national_day)):
-            _fail("the spontaneous festival line should speak")
-        if spontaneous.scheduler.state.festival_done:
+            _fail("thought speech must not attach welcome-period context")
+        if not asyncio.run(flush_impulse(app, now=national_day)):
+            _fail("the thought line should speak")
+        if app.scheduler.state.festival_done:
             _fail(
                 f"life speech must not mark festival_done, "
-                f"got {spontaneous.scheduler.state.festival_done}"
+                f"got {app.scheduler.state.festival_done}"
             )
-        if spontaneous.welcome._period_greeted:
-            _fail("spontaneous festival must not mark the welcome period")
-        after = spontaneous.scheduler.situation_facts(national_day)
+        if app.scheduler.state.care_done:
+            _fail(f"life speech must not mark care_done, got {app.scheduler.state.care_done}")
+        if app.welcome._period_greeted:
+            _fail("thought speech must not mark the welcome period")
+        after = app.scheduler.situation_facts(national_day)
         texts = [item.text for item in after if item.kind == "festival"]
         if texts != ["今天是国庆节，还没祝贺"]:
             _fail(f"scheduler facts stay unread by life, got {texts}")
-
-        breakfast = _app(root, "breakfast", "老师，国庆节快乐～早饭窗口开了哦")
-        if not maybe_offer_thought(
-            breakfast.life,
-            _parsed("breakfast", "国庆节快乐，还有早饭窗口到了"),
-            now=national_day,
-            facts=facts
-            + (
-                SituationFact(
-                    kind="breakfast",
-                    text="现在处于早饭窗口，今天还没提过早饭",
-                ),
-            ),
-            welcome=breakfast.welcome,
-            gate_kind="spontaneous",
-        ):
-            _fail("a breakfast line that also blesses the festival should enqueue")
-        meal = breakfast.life.state.pending_impulse
-        if meal is None or meal.kind != "breakfast":
-            _fail(f"breakfast kind should stay breakfast, got {meal}")
-        if not asyncio.run(flush_impulse(breakfast, now=national_day)):
-            _fail("the breakfast festival line should speak")
-        if breakfast.scheduler.state.festival_done or breakfast.scheduler.state.care_done:
-            _fail(
-                "life speech must not mark festival or care, "
-                f"festival={breakfast.scheduler.state.festival_done} "
-                f"care={breakfast.scheduler.state.care_done}"
-            )
-
-        thought_only = _app(root, "thought", "老师，国庆节快乐呀！")
-        if not maybe_offer_thought(
-            thought_only.life,
-            _parsed("thought", "跟老师说一声国庆节快乐"),
-            now=national_day,
-            facts=facts,
-            welcome=thought_only.welcome,
-            gate_kind="spontaneous",
-        ):
-            _fail("a thought-kind festival blessing should enqueue")
-        plain = thought_only.life.state.pending_impulse
-        if plain is None or plain.kind != "thought":
-            _fail(f"thought kind should stay thought, got {plain}")
-        if not asyncio.run(flush_impulse(thought_only, now=national_day)):
-            _fail("the thought festival line should speak")
-        if thought_only.scheduler.state.festival_done:
-            _fail(
-                f"life speech must not mark festival_done, "
-                f"got {thought_only.scheduler.state.festival_done}"
-            )
     print("  ok")
 
 
@@ -3688,12 +3780,9 @@ def test_aftertaste_speech_guards() -> None:
             "focus": "老师还在吗",
             "thought": "想问一句。",
             "keep": "open",
-            "confidence": "high",
             "urge": {
                 "speak": True,
                 "about": "老师还在吗",
-                "why": "想确认老师还在",
-                "wait": "now",
             },
         },
         ensure_ascii=False,
@@ -3902,13 +3991,9 @@ def test_memory_speech_waits_for_the_pending_reply() -> None:
             "focus": "每天都来找我",
             "thought": "这句话我想收着。",
             "keep": "open",
-            "confidence": "high",
             "urge": {
                 "speak": True,
                 "about": "老师你回来了",
-                "why": "想让他知道我在",
-                "wait": "now",
-                "kind": "welcome",
             },
         },
         ensure_ascii=False,
@@ -3975,7 +4060,7 @@ def test_spoke_at_channels_and_legacy_load() -> None:
 
 
 def test_memory_sees_recent_talk_and_not_a_welcome() -> None:
-    print("== memory keeps recent talk, and welcome stays a thought ==")
+    print("== memory keeps recent talk, and all thought speech is thought ==")
     now = _now()
     text = select_sources(
         PendingTrigger(kind="memory", memory_key="goal_daily"),
@@ -3990,17 +4075,15 @@ def test_memory_sees_recent_talk_and_not_a_welcome() -> None:
         root = Path(tmp)
         memory = LifeEngine.from_path(root / "memory.json", LifeSettings())
         arrived = LifeEngine.from_path(root / "arrived.json", LifeSettings())
-        urged = _urge()
-        urged.kind = "welcome"
-        urged.about = "老师你回来了"
-        if not maybe_offer_thought(memory, urged, now=now, gate_kind="memory"):
-            _fail("a memory welcome should still enqueue as a thought")
+        urged = _urge(about="老师你回来了")
+        if not maybe_offer_thought(memory, urged, now=now):
+            _fail("a memory thought should enqueue")
         if memory.state.pending_impulse is None or memory.state.pending_impulse.kind != "thought":
-            _fail(f"memory must not become a welcome, got {memory.state.pending_impulse}")
-        if not maybe_offer_thought(arrived, urged, now=now, gate_kind="arrived"):
-            _fail("an arrival welcome should enqueue")
-        if arrived.state.pending_impulse is None or arrived.state.pending_impulse.kind != "welcome":
-            _fail(f"arrival should keep welcome, got {arrived.state.pending_impulse}")
+            _fail(f"memory must stay thought, got {memory.state.pending_impulse}")
+        if not maybe_offer_thought(arrived, urged, now=now):
+            _fail("an arrival thought should enqueue")
+        if arrived.state.pending_impulse is None or arrived.state.pending_impulse.kind != "thought":
+            _fail(f"arrival must also stay thought, got {arrived.state.pending_impulse}")
     print("  ok")
 
 

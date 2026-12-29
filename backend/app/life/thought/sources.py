@@ -62,12 +62,6 @@ _ATTENTION = {
     "diffuse": "散着",
 }
 
-_NEED_SECTION = {
-    "memory": "老师的档案",
-    "screen": "瞥见",
-    "knowledge": "相关常识",
-    "recent_talk": "最近的话",
-}
 
 
 @dataclass(frozen=True)
@@ -92,6 +86,7 @@ class SourceContext:
     journal: tuple[str, ...] = ()
     notes: tuple[str | tuple[str, datetime | None], ...] = ()
     recent_messages: tuple[TalkMessage, ...] = ()
+    extended_recent_messages: tuple[TalkMessage, ...] | None = None
     reused_memories: tuple[str, ...] = ()
     reused_knowledge: tuple[str, ...] = ()
     goals: tuple[tuple[str, str], ...] = ()
@@ -109,7 +104,6 @@ class SourceContext:
     due_soon_sec: float = 3600.0
     focus_text: str = ""
     knowledge: Callable[[str], Sequence[str]] | None = None
-    situation: tuple = ()
     state_lines: tuple[str, ...] = ()
 
 
@@ -143,15 +137,24 @@ def fill_need(
 ) -> str:
     """Add sections named by a second hop. Unknown names are ignored."""
     facts = ctx or SourceContext()
-    at = now or datetime.now()
     sections = _parse_sections(text)
-    for name in names:
-        header = _NEED_SECTION.get(str(name or "").strip())
-        if header is None or sections.get(header):
-            continue
-        rows = _need_rows(header, at, facts)
-        if rows:
-            sections[header] = rows
+    for raw_name in names:
+        name = str(raw_name or "").strip()
+        if name == "recent_talk":
+            source = (
+                facts.extended_recent_messages
+                if facts.extended_recent_messages is not None
+                else facts.recent_messages
+            )
+            sections["最近的话"] = _format_messages(source)
+        elif name == "knowledge":
+            header = "相关常识"
+            if sections.get(header):
+                continue
+            rows = _knowledge("spontaneous", facts.focus_text, facts)
+            if rows:
+                sections[header] = rows
+    del now
     return _render(sections)
 
 
@@ -367,29 +370,6 @@ def _glance_rows(ctx: SourceContext) -> list[str]:
     if isinstance(ctx.glance_at, datetime):
         line = f"[{format_full_datetime(ctx.glance_at)}] {line}"
     return [line]
-
-
-def _need_rows(
-    header: str,
-    now: datetime,
-    ctx: SourceContext,
-) -> list[str]:
-    if header == "老师的档案":
-        rows = [line for line in (_keep(row) for row in ctx.reused_memories) if line]
-        if rows:
-            return rows
-        if ctx.memory_content:
-            body = _keep(ctx.memory_content)
-            return [body] if body else []
-        return []
-    if header == "瞥见":
-        return _glance_rows(ctx)
-    if header == "相关常识":
-        return _knowledge("spontaneous", ctx.focus_text, ctx)
-    if header == "最近的话":
-        return _format_messages(ctx.recent_messages)
-    del now
-    return []
 
 
 def _format_messages(

@@ -258,10 +258,9 @@ def _journal_bullets(day_block: str) -> list[str]:
     return bullets
 
 
-def build_thought_motive_block(about: str, why: str) -> str:
+def build_thought_motive_block(about: str) -> str:
     """Inner motive for a line she already decided to say. Not a teacher turn."""
     point = (about or "").strip() or "（无）"
-    del why  # the reason section was folded into the strategy rules above
     return (
         "【输入性质】\n"
         "你会收到【阿洛娜想到的事情】。\n"

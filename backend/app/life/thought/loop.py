@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 import logging
 import random
 from dataclasses import dataclass, replace
@@ -189,7 +190,7 @@ async def _think(
     if _needs_second_hop(parsed):
         second_raw = await _invoke(
             caller,
-            _second_user(sources.text, raw or "", parsed, ctx, now),
+            _second_user(sources.text, parsed, ctx, now),
             system=second_hop_system(**_thought_kwargs(state)),
         )
         second = parse_inner(second_raw)
@@ -229,10 +230,7 @@ async def _think(
         parsed,
         now=now,
         motive_pending=motive_pending,
-        facts=tuple(getattr(offered_ctx, "situation", ()) or ()),
-        welcome=getattr(state, "welcome", None),
         hold_speech=_hold_speech(now, offered_ctx, live_spoke),
-        gate_kind=decision.kind,
     )
     if decision.kind == "consolidate":
         await _write_day_summary(state, now)
@@ -305,31 +303,40 @@ def _hold_speech(now: datetime, ctx: Any, live_spoke: Any) -> bool:
 
 
 def _needs_second_hop(parsed: InnerThought) -> bool:
-    """One more look when she is unsure about speaking, or she named a missing section."""
-    if parsed.confidence == "low" and parsed.speak:
-        return True
+    """One more look only when she named a missing section."""
     return bool(parsed.need)
 
 
 def _second_user(
     text: str,
-    raw: str,
     parsed: InnerThought,
     ctx: SourceContext | None,
     now: datetime,
 ) -> str:
-    """Original material, sections she asked for, then the first JSON unchanged."""
+    """Original material, sections she asked for, then the first result JSON."""
     hop_ctx = ctx
     focus = (parsed.focus or "").strip()
     if hop_ctx is not None and focus:
         hop_ctx = replace(hop_ctx, focus_text=focus)
     filled = fill_need(text, parsed.need, hop_ctx, now=now)
-    previous = (raw or "").strip()
-    if not previous:
-        return filled
+    previous = _previous_json(parsed)
     if not filled:
         return f"【上一次结果】\n{previous}"
     return f"{filled}\n\n【上一次结果】\n{previous}"
+
+
+def _previous_json(parsed: InnerThought) -> str:
+    return json.dumps(
+        {
+            "focus": parsed.focus,
+            "thought": parsed.thought,
+            "keep": parsed.keep,
+            "memory_note": parsed.memory_note,
+            "urge": {"speak": parsed.speak, "about": parsed.about},
+            "need": list(parsed.need),
+        },
+        ensure_ascii=False,
+    )
 
 
 async def _invoke(caller: Any, user_text: str, *, system: str | None = None) -> Any:

@@ -22,25 +22,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-_FEELINGS = frozenset({"calm", "bright", "weary", "preoccupied", "sleepy"})
 _KEEPS = frozenset({"open", "drop"})
-_WAITS = frozenset({"now", "simmer", "later"})
-_CONFIDENCE = frozenset({"high", "low"})
-_NEEDS = frozenset({"memory", "screen", "knowledge", "recent_talk"})
-URGE_KINDS = frozenset(
-    {
-        "breakfast",
-        "lunch",
-        "dinner",
-        "sleep",
-        "festival",
-        "goal",
-        "mood_followup",
-        "idle",
-        "welcome",
-        "thought",
-    }
-)
+_NEEDS = frozenset({"knowledge", "recent_talk"})
 THOUGHT_HISTORY_PREFIX = "她想提起："
 
 
@@ -53,16 +36,10 @@ def is_thought_history_marker(text: str | None) -> bool:
 class InnerThought:
     focus: str = ""
     thought: str = ""
-    feeling: str = ""
     keep: str = ""
     memory_note: str = ""
-    forget_id: str = ""
     speak: bool = False
     about: str = ""
-    why: str = ""
-    wait: str = "now"
-    kind: str = "thought"
-    confidence: str = ""
     need: list[str] = field(default_factory=list)
 
 
@@ -86,12 +63,7 @@ def parse_inner(raw: str | None) -> InnerThought | None:
     keep = keep_raw if keep_raw in _KEEPS else ""
     if not focus and not thought and not keep:
         return None
-    feeling_raw = str(data.get("feeling") or "").strip()
-    feeling = feeling_raw if feeling_raw in _FEELINGS else ""
     urge = data.get("urge") if isinstance(data.get("urge"), dict) else {}
-    wait_raw = str(urge.get("wait") or "").strip()
-    kind_raw = str(urge.get("kind") or "").strip()
-    confidence_raw = str(data.get("confidence") or "").strip()
     need_raw = data.get("need") if isinstance(data.get("need"), list) else []
     need = []
     for item in need_raw:
@@ -101,15 +73,9 @@ def parse_inner(raw: str | None) -> InnerThought | None:
     return InnerThought(
         focus=focus,
         thought=thought,
-        feeling=feeling,
         keep=keep,
         memory_note=str(data.get("memory_note") or "").strip(),
-        forget_id=str(data.get("forget_id") or "").strip(),
-        speak=bool(urge.get("speak")),
+        speak=urge.get("speak") is True,
         about=str(urge.get("about") or "").strip(),
-        why=str(urge.get("why") or "").strip(),
-        wait=wait_raw if wait_raw in _WAITS else "now",
-        kind=kind_raw if kind_raw in URGE_KINDS else "thought",
-        confidence=confidence_raw if confidence_raw in _CONFIDENCE else "",
         need=need,
     )

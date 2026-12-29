@@ -93,11 +93,17 @@ def test_legacy_values_are_ignored() -> None:
     if state.last_user_act != "other":
         _fail(f"legacy crisis act should normalize to other: {state.last_user_act!r}")
     ledger = ThoughtLedger.from_dict(
-        {"last_crisis_at": "2026-01-01T00:00:00", "last_feeling": "calm"}
+        {
+            "last_crisis_at": "2026-01-01T00:00:00",
+            "last_feeling": "calm",
+            "last_focus": "那份文档",
+        }
     )
     if hasattr(ledger, "last_crisis_at"):
         _fail("ThoughtLedger must not keep last_crisis_at")
-    if ledger.last_feeling != "calm":
+    if hasattr(ledger, "last_feeling"):
+        _fail("ThoughtLedger must not keep last_feeling")
+    if ledger.last_focus != "那份文档":
         _fail(f"legacy ledger load lost valid fields: {ledger!r}")
     print("  ok")
 
