@@ -20,11 +20,7 @@
 from __future__ import annotations
 
 from ...stance.overlay_loader import format_overlay_block
-from ...stance.stance_schema import (
-    DEFAULT_STAGE,
-    EMPTY_PATCH_NOTE,
-    normalize_stage,
-)
+from ...stance.stance_schema import DEFAULT_STAGE, normalize_stage
 
 _THOUGHT_PREFIX = """你是桌面陪伴助手「阿洛娜」。请你根据以下内容进行思考，并决定想什么、在意什么、要不要让老师知道。思考结果用 JSON 格式输出。reasoning 与思考结果都需要使用简体中文。
 
@@ -95,20 +91,13 @@ SECOND_HOP_NOTE = (
 )
 
 
-def format_personal_patch_section(patch: str = "") -> str:
-    body = (patch or "").strip() or EMPTY_PATCH_NOTE
-    return f"## 个性化补丁\n{body}\n"
-
-
-def build_thought_system(*, stage: str = DEFAULT_STAGE, patch: str = "") -> str:
+def build_thought_system(*, stage: str = DEFAULT_STAGE) -> str:
     stage_name = normalize_stage(stage)
     overlay = format_overlay_block(stage_name, include_anchors=False)
     return (
         _THOUGHT_PREFIX.format(stage=stage_name).rstrip()
         + "\n\n"
         + overlay.rstrip()
-        + "\n\n"
-        + format_personal_patch_section(patch).rstrip()
         + "\n"
         + _THOUGHT_TAIL
     )
@@ -117,6 +106,6 @@ def build_thought_system(*, stage: str = DEFAULT_STAGE, patch: str = "") -> str:
 THOUGHT_SYSTEM = build_thought_system()
 
 
-def second_hop_system(*, stage: str = DEFAULT_STAGE, patch: str = "") -> str:
+def second_hop_system(*, stage: str = DEFAULT_STAGE) -> str:
     """First-hop prompt plus the one sentence that allows a second look."""
-    return build_thought_system(stage=stage, patch=patch).rstrip() + "\n\n" + SECOND_HOP_NOTE
+    return build_thought_system(stage=stage).rstrip() + "\n\n" + SECOND_HOP_NOTE

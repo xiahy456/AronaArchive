@@ -27,18 +27,17 @@ import httpx
 from ..config import PlannerConfig, StanceConfig
 from ..logging_utils import LlmPurpose, log_llm_exchange
 from .stance import history_for_prompt
-from .stance_schema import EMPTY_PATCH_NOTE, DayRecord, StanceState
+from .stance_schema import DayRecord, StanceState
 
 logger = logging.getLogger(__name__)
 
-STANCE_SYSTEM = """你是「阶段决策」助手。根据老师与阿洛娜某一天的原始对话，判断这一天最接近哪一档关系阶段，并返回带有"target_stage"、"confidence"、"evidence"、"rationale"、"personal_patch"的JSON对象。
+STANCE_SYSTEM = """你是「阶段决策」助手。根据老师与阿洛娜某一天的原始对话，判断这一天最接近哪一档关系阶段，并返回带有"target_stage"、"confidence"、"evidence"、"rationale"的JSON对象。
 
 返回 JSON 字段：
 1. "target_stage" 最接近的关系阶段。可选阶段（禁止自造）：朋友、挚友、恋人。
 2. "confidence" 对该关系阶段判断的置信度（禁止自造）：low、medium、high。
 3. "evidence" 支持该关系阶段判断的证据，必须从【当天对话】中阿洛娜与老师的消息逐字复制，可多条；禁止改写、禁止概括。
 4. "rationale" 支持该关系阶段判断的理由。
-5. "personal_patch" 个性化补丁。
 
 相关设定：
 1. 阿洛娜（Arona）是电子设备「什亭之匣」的操作系统管理员，老师的人工智能助手。阿洛娜是女性，没有现实中的身体，但是和人一样具有外貌与性格，像人一样用自然的语言说话。
@@ -48,11 +47,10 @@ STANCE_SYSTEM = """你是「阶段决策」助手。根据老师与阿洛娜某�
 1. 只依据【当天对话】原文判断。往日观察与已提交阶段仅供参考，不能因为它们而直接照抄。
 2. 已提交阶段不会因为你这一次的 target_stage 立刻改变。
 3. 换档或偏离已提交阶段时，evidence 里必须同时包含若干条阿洛娜与老师的发言。阿洛娜自己的撒娇、吃醋、表白不能单独支撑换档。
-4. personal_patch 只记录称呼或说话习惯（如昵称）。没有可靠证据时 op 必须为 keep、text 为空。set/clear 需要高置信证据。
-5. 只输出一个 JSON 对象，不要 Markdown。
+4. 只输出一个 JSON 对象，不要 Markdown。
 
 JSON：
-{"target_stage":"朋友|挚友|恋人","confidence":"low|medium|high","evidence":["..."],"rationale":"...","personal_patch":{"op":"keep|set|clear","text":"","evidence":[]}}
+{"target_stage":"朋友|挚友|恋人","confidence":"low|medium|high","evidence":["..."],"rationale":"..."}
 """
 
 
@@ -64,10 +62,8 @@ def build_stance_user_message(
 ) -> str:
     history = history_for_prompt(state, history_days=history_days)
     hist_block = _format_history(history)
-    patch = (state.personal_patch or "").strip() or EMPTY_PATCH_NOTE
     return (
         f"【已提交阶段】{state.committed_stage}\n\n"
-        f"【已提交个性化补丁】\n{patch}\n\n"
         f"【近{history_days}日观察】\n{hist_block}\n\n"
         f"【当天对话】\n{day_text.strip() or '（无）'}\n\n"
         "请输出唯一 JSON 对象。"
@@ -79,10 +75,8 @@ def _format_history(days: list[DayRecord]) -> str:
         return "（无）"
     lines: list[str] = []
     for item in days:
-        patch = item.patch_text or "（无）"
         lines.append(
-            f"- {item.date} target={item.target_stage} confidence={item.confidence} "
-            f"patch_op={item.patch_op} patch={patch}\n"
+            f"- {item.date} target={item.target_stage} confidence={item.confidence}\n"
             f"  rationale: {item.rationale or '（无）'}"
         )
     return "\n".join(lines)

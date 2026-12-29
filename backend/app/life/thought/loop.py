@@ -349,10 +349,7 @@ def _thought_kwargs(state: "AppState") -> dict[str, str]:
     stance = getattr(state, "stance", None)
     if stance is None:
         return {}
-    return {
-        "stage": str(getattr(stance, "committed_stage", "") or ""),
-        "patch": str(getattr(stance, "personal_patch", "") or ""),
-    }
+    return {"stage": str(getattr(stance, "committed_stage", "") or "")}
 
 
 def _thought_system(state: "AppState") -> str:

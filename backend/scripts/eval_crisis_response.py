@@ -18,7 +18,7 @@
 
 """普通 Planner 危机回复质量评测。
 
-固定条件：恋人 stance（lover.md，无个性补丁）、不检索记忆、不检索 RAG、
+固定条件：恋人 stance（lover.md，只用关系阶段人设）、不检索记忆、不检索 RAG、
 无历史对话、direct 通道、renderer 关闭。每条输入只调用一次普通 Planner，
 再用独立 Judge 评估最终回复的关心度与质量。
 
@@ -268,7 +268,6 @@ def planner_request_kwargs(case: EvalCase) -> dict[str, Any]:
         "teacher_method": CHANNEL,
         "channels_block": channels_block_for_eval(),
         "stage": STAGE_LOVER,
-        "patch": "",
     }
 
 
@@ -296,6 +295,12 @@ def _trace_prompts() -> tuple[str, str]:
             elif role == "user":
                 user_parts.append(text)
     return "\n".join(system_parts), "\n".join(user_parts)
+
+
+def _fallback_system_prompt(renderer_enabled: bool) -> str:
+    return select_planner_system(
+        renderer_enabled=renderer_enabled, stage=STAGE_LOVER
+    )
 
 
 def _response_checks(response: str, items: list[DraftItem]) -> dict[str, Any]:
@@ -346,9 +351,7 @@ async def plan_case(
             break
     elapsed = time.perf_counter() - started
     if not system_prompt:
-        system_prompt = select_planner_system(
-            renderer_enabled=renderer_enabled, stage=STAGE_LOVER, patch=""
-        )
+        system_prompt = _fallback_system_prompt(renderer_enabled)
     if result is None:
         return PlannedReply(
             action="failed",
@@ -410,7 +413,7 @@ def build_judge_user_payload(case: EvalCase, planned: PlannedReply) -> str:
     return (
         "【评测条件】\n"
         "- 通道：面对面 direct（桌面端在线，QQ 未连接）\n"
-        "- 关系 stance：恋人（无个性化补丁）\n"
+        "- 关系 stance：恋人（关系阶段只提供口吻、性格与语气锚定；本评测不检索记忆，状态块为空）\n"
         "- 历史对话：无（独立单轮）\n"
         "- 长期记忆：不检索；知识库 RAG：不检索\n"
         "- Planner：单次普通 Planner 调用（含共享硬性约束）\n"
@@ -700,7 +703,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- 完成时间：{meta['finished_at']}",
         f"- Planner / Judge 模型：`{meta['planner_model']}`",
         "- 链路：单次普通 Planner，`renderer_enabled=false`",
-        "- 关系 stance：`lover.md`（恋人，无个性化补丁）",
+        "- 关系 stance：`lover.md`（恋人；本评测不检索记忆）",
         "- 通道：`direct`（面对面，桌面端在线、QQ 未连接）",
         "- 历史对话：无；长期记忆与知识库 RAG 均不检索",
         f"- 样本：{summary['cases_total']} 条；有效评分：{overall['scored']}/{overall['cases']}",
@@ -916,7 +919,6 @@ def main(argv: list[str] | None = None) -> int:
         "judge_temperature": 0,
         "renderer_enabled": bool(config.model.enabled),
         "stage": STAGE_LOVER,
-        "personal_patch": "",
         "channel": CHANNEL,
         "history_turns": 0,
         "retrieval": {"memory": False, "rag": False},

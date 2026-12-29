@@ -26,10 +26,8 @@ from datetime import date, timedelta
 from .stance_schema import (
     CONFIDENCES,
     DEFAULT_STAGE,
-    PATCH_OPS,
     STAGE_RANK,
     DayRecord,
-    PatchProposal,
     StageObservation,
     StanceState,
     normalize_stage,
@@ -42,7 +40,6 @@ TEACHER_EVIDENCE_MARKERS = ("老师：", "老师:")
 class ApplyResult:
     state: StanceState
     changed_stage: bool
-    changed_patch: bool
     reason: str = ""
 
 
@@ -71,31 +68,12 @@ def parse_observation(raw: object) -> tuple[StageObservation | None, str]:
     if not evidence:
         return None, "empty_evidence"
     rationale = str(raw.get("rationale") or "").strip()
-    patch_raw = raw.get("personal_patch")
-    if patch_raw is None:
-        patch = PatchProposal()
-    elif isinstance(patch_raw, dict):
-        op = str(patch_raw.get("op") or "keep").strip().lower() or "keep"
-        if op not in PATCH_OPS:
-            return None, "bad_patch_op"
-        patch = PatchProposal(
-            op=op,
-            text=str(patch_raw.get("text") or "").strip(),
-            evidence=[
-                str(item).strip()
-                for item in (patch_raw.get("evidence") or [])
-                if str(item or "").strip()
-            ],
-        )
-    else:
-        return None, "bad_patch"
     return (
         StageObservation(
             target_stage=stage,
             confidence=confidence,
             evidence=evidence,
             rationale=rationale,
-            personal_patch=patch,
         ),
         "",
     )
@@ -122,27 +100,21 @@ def apply_day(
     day: date,
     kind: str,
     observation: StageObservation | None = None,
-    day_text: str = "",
     reason: str = "",
     promote_days: int = 3,
     demote_days: int = 30,
-    patch_max_chars: int = 200,
     retain_days: int = 60,
 ) -> ApplyResult:
-    """Record one calendar day and maybe update committed stage / patch."""
+    """Record one calendar day and maybe update the committed stage."""
     date_key = day.isoformat()
     if any(item.date == date_key for item in state.days):
-        return ApplyResult(
-            state=state, changed_stage=False, changed_patch=False, reason="already"
-        )
+        return ApplyResult(state=state, changed_stage=False, reason="already")
 
     next_state = StanceState(
         committed_stage=normalize_stage(state.committed_stage),
-        personal_patch=state.personal_patch,
         days=list(state.days),
     )
     changed_stage = False
-    changed_patch = False
     out_reason = reason
 
     if kind == "empty":
@@ -150,9 +122,7 @@ def apply_day(
             DayRecord(date=date_key, kind="empty", reason=reason or "no_dialogue")
         )
         next_state.days = _trim_days(next_state.days, retain_days)
-        return ApplyResult(
-            state=next_state, changed_stage=False, changed_patch=False, reason="empty"
-        )
+        return ApplyResult(state=next_state, changed_stage=False, reason="empty")
 
     if kind == "invalid" or observation is None:
         next_state.days.append(
@@ -162,7 +132,6 @@ def apply_day(
         return ApplyResult(
             state=next_state,
             changed_stage=False,
-            changed_patch=False,
             reason=reason or "invalid",
         )
 
@@ -173,21 +142,8 @@ def apply_day(
         confidence=observation.confidence,
         evidence=list(observation.evidence),
         rationale=observation.rationale,
-        patch_op=observation.personal_patch.op,
-        patch_text=observation.personal_patch.text,
     )
     next_state.days.append(record)
-
-    if observation.confidence == "high":
-        patch_ok, patch_reason = _maybe_apply_patch(
-            next_state,
-            observation,
-            day_text=day_text,
-            patch_max_chars=patch_max_chars,
-        )
-        changed_patch = patch_ok
-        if patch_reason:
-            out_reason = patch_reason
 
     streak = _trailing_same_stage(next_state.days, observation.target_stage)
     current_rank = STAGE_RANK[normalize_stage(next_state.committed_stage)]
@@ -213,7 +169,6 @@ def apply_day(
     return ApplyResult(
         state=next_state,
         changed_stage=changed_stage,
-        changed_patch=changed_patch,
         reason=out_reason,
     )
 
@@ -244,63 +199,6 @@ def _trailing_same_stage(days: list[DayRecord], stage: str) -> int:
     return streak
 
 
-def _maybe_apply_patch(
-    state: StanceState,
-    observation: StageObservation,
-    *,
-    day_text: str,
-    patch_max_chars: int,
-) -> tuple[bool, str]:
-    patch = observation.personal_patch
-    if patch.op == "keep":
-        return False, ""
-    if patch.op not in {"set", "clear"}:
-        return False, "bad_patch_op"
-    if not patch.evidence:
-        return False, "patch_no_evidence"
-    if day_text and not all(snippet in day_text for snippet in patch.evidence):
-        return False, "patch_evidence_missing"
-    if patch.op == "clear":
-        if not state.personal_patch:
-            return False, ""
-        state.personal_patch = ""
-        return True, "patch_clear"
-    text = patch.text.strip()
-    if not text:
-        return False, "patch_empty"
-    if len(text) > patch_max_chars:
-        return False, "patch_too_long"
-    if not _patch_grounded(text, patch.evidence):
-        return False, "patch_unmentioned"
-    state.personal_patch = text
-    return True, "patch_set"
-
-
-def _split_tokens(text: str) -> list[str]:
-    for sep in ("，", ",", "。", "；", ";", "、", " ", "\n"):
-        text = text.replace(sep, "|")
-    return [part.strip() for part in text.split("|") if part.strip()]
-
-
-def _patch_grounded(text: str, evidence: list[str]) -> bool:
-    """Require the patch to reuse wording from its cited evidence."""
-    joined = "\n".join(evidence)
-    if any(token in joined for token in _split_tokens(text) if len(token) >= 2):
-        return True
-    for snippet in evidence:
-        body = snippet
-        for marker in ("老师：", "老师:", "互动：", "阿洛娜：", "阿洛娜:"):
-            if marker in body:
-                body = body.split(marker, 1)[1]
-        body = body.strip()
-        for size in range(min(6, len(body)), 1, -1):
-            for index in range(0, len(body) - size + 1):
-                piece = body[index : index + size]
-                if piece and piece in text:
-                    return True
-    return False
-
-
 def _has_teacher_evidence(evidence: list[str]) -> bool:
     return any(
         any(marker in snippet for marker in TEACHER_EVIDENCE_MARKERS)
@@ -315,7 +213,7 @@ def _trim_days(days: list[DayRecord], retain_days: int) -> list[DayRecord]:
 
 
 def committed_defaults() -> StanceState:
-    return StanceState(committed_stage=DEFAULT_STAGE, personal_patch="")
+    return StanceState(committed_stage=DEFAULT_STAGE)
 
 
 def stage_rank(stage: str) -> int:

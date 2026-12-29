@@ -2110,6 +2110,69 @@ def _hop_state(now: datetime, ledger: ThoughtLedger) -> SimpleNamespace:
     )
 
 
+def test_thought_state_layer_not_patch() -> None:
+    print("== thought prompts omit patch and keep memory state layer ==")
+    from app.life.thought.loop import _thought_kwargs, _thought_system
+    from app.life.thought.prompt import build_thought_system, second_hop_system
+    from app.stance.stance_schema import StanceState
+
+    assert "patch" not in inspect.signature(build_thought_system).parameters
+    assert "patch" not in inspect.signature(second_hop_system).parameters
+    now = _now()
+    legacy_marker = "LEGACY_STANCE_PATCH_MARKER_7D1F"
+    preference = "老师希望被叫小老师。"
+    state = _hop_state(now, ThoughtLedger())
+    state.stance = StanceState.from_dict(
+        {
+            "committed_stage": "朋友",
+            "personal_patch": legacy_marker,
+            "days": [
+                {
+                    "date": "2026-09-22",
+                    "kind": "observation",
+                    "target_stage": "朋友",
+                    "confidence": "high",
+                    "evidence": ["老师：你好"],
+                    "rationale": "朋友",
+                    "patch_op": "keep",
+                    "patch_text": legacy_marker,
+                }
+            ],
+        }
+    )
+    state.memory_v2 = SimpleNamespace(live_states=lambda: [preference])
+    kwargs = _thought_kwargs(state)
+    assert kwargs == {"stage": "朋友"} and "patch" not in kwargs
+    for prompt in (_thought_system(state), second_hop_system(**kwargs)):
+        assert "助手与朋友" in prompt
+        for banned in (
+            legacy_marker,
+            "个性化补丁",
+            "没有额外称呼或说话习惯",
+            "不要自造昵称",
+        ):
+            assert banned not in prompt, (banned, prompt)
+
+    trigger = PendingTrigger(kind="spontaneous")
+    ctx = gather_context(state, now, trigger)
+    material = select_sources(
+        trigger, now, InnerState(), ThoughtLedger(), ctx
+    ).text
+    assert f"【老师当前情况】\n{preference}" in material
+    assert legacy_marker not in material
+    assert "个性化补丁" not in material
+
+    state.memory_v2 = SimpleNamespace(live_states=lambda: [])
+    empty_ctx = gather_context(state, now, trigger)
+    empty_material = select_sources(
+        trigger, now, InnerState(), ThoughtLedger(), empty_ctx
+    ).text
+    assert preference not in empty_material
+    assert "【老师当前情况】" not in empty_material
+    for banned in ("个性化补丁", "没有额外称呼或说话习惯"):
+        assert banned not in empty_material
+
+
 def test_second_hop() -> None:
     print("== second hop only when need asks for supported material ==")
     from app.life.thought.prompt import SECOND_HOP_NOTE, THOUGHT_SYSTEM, second_hop_system
@@ -4238,6 +4301,7 @@ def main() -> None:
     test_failed_call_writes_nothing()
     test_failed_call_defers_trigger()
     test_thought_thinking_config()
+    test_thought_state_layer_not_patch()
     test_second_hop()
     test_event_triggers()
     test_relationship_switch_hides_climate_from_thought()

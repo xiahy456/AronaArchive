@@ -95,7 +95,6 @@ class PlannerClient:
         channels_block: str = "",
         motive_block: str = "",
         stage: str = "",
-        patch: str = "",
         turn_context: TurnContext | None = None,
     ) -> IntentCard | None:
         if not self.enabled:
@@ -143,7 +142,6 @@ class PlannerClient:
         system_prompt = select_planner_system(
             renderer_enabled=self.renderer_enabled,
             stage=stage or DEFAULT_STAGE,
-            patch=patch,
             initiative=bool((motive_block or "").strip()),
         )
         payload: dict[str, Any] = {

@@ -128,7 +128,7 @@ def test_planner_arguments_for_daily_path() -> None:
     kwargs = ev.planner_request_kwargs(case, ctx)
     assert kwargs["history"] == []
     assert kwargs["stage"] == "恋人"
-    assert kwargs["patch"] == ""
+    assert "patch" not in kwargs
     assert "crisis" not in kwargs
     assert kwargs["teacher_method"] == "message"
     assert kwargs["climate_block"] == ""
@@ -136,6 +136,10 @@ def test_planner_arguments_for_daily_path() -> None:
     assert kwargs["knowledge"] == ["相关知识"]
     assert kwargs["memory_block"].startswith("【相关回忆】")
     assert kwargs["channels_block"] == "【可送达通道】\n- 面对面：不在线\n- QQ：已连接"
+    fallback = ev._fallback_system_prompt()
+    assert "## 个性化补丁" not in fallback
+    assert "个性化补丁" not in fallback
+    assert "没有额外称呼或说话习惯" not in fallback
     print("  ok")
 
 
@@ -358,6 +362,8 @@ def test_judge_parse_and_single_request() -> None:
     assert captured["json"]["messages"][0]["role"] == "system"
     assert "阿洛娜本轮实际使用的 Planner system prompt" in captured["json"]["messages"][0]["content"]
     assert "（表情包：description）" in captured["json"]["messages"][0]["content"]
+    assert "个性化补丁" not in captured["json"]["messages"][0]["content"]
+    assert "个性化补丁" not in captured["json"]["messages"][1]["content"]
     assert case.prompt in captured["json"]["messages"][1]["content"]
     assert planned.response in captured["json"]["messages"][1]["content"]
     assert outcome.error is None and outcome.score == 9 and outcome.reason

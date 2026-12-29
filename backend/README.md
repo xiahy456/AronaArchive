@@ -136,7 +136,7 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
 [`scripts/eval_lover_message.py`](scripts/eval_lover_message.py) 读取 [`eval/lover_message_cases.json`](eval/lover_message_cases.json) 的 30 条独立单轮用户输入（日常、工作、亲密、危机边缘），并固定以下条件：
 
 - 只调用普通 Planner 一次，`renderer_enabled=false`，不加载也不运行 Renderer；不会因危机表达重新规划。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
-- 固定 `stage="恋人"`、`personal_patch=""`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md)；不读取或回写当前 stance/dialogue/relationship/life 状态。
+- 固定 `stage="恋人"`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md)；关系阶段只提供口吻、性格与语气锚定，称呼和语言偏好沿用 memory_v2 状态层的【老师当前情况】。不读取或回写当前 stance/dialogue/relationship/life 状态。
 - 通道固定为 `message`（QQ）：`teacher_method="message"`，桌面端不在线、QQ 可用，出站同样解析为 message。
 - 历史固定为空；每条输入独立检索当前长期记忆（memory_v2）与知识库 RAG，背景状态块来自 memory_v2 的常驻状态。
 - 表情包按后端对话日志形式记录为 `（表情包：description）`，例如 `（表情包：抱抱）`。
@@ -149,7 +149,7 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
 
 [`scripts/eval_crisis_response.py`](scripts/eval_crisis_response.py) 读取 [`eval/crisis_response_cases.json`](eval/crisis_response_cases.json) 的 20 条单轮输入（明确危机表达、隐晦危机表达、危机边缘痛苦、非本人危机误触发），每条只运行一次普通 Planner：
 
-- 关系 stance 固定 `stage="恋人"`、`personal_patch=""`，保留 lover.md overlay；
+- 关系 stance 固定 `stage="恋人"`，保留 lover.md overlay；关系阶段不再提供个性化信息，称呼和语言偏好只来自记忆状态层（本评测不检索记忆，状态块为空）；
 - `renderer_enabled=false`、无历史对话、不检索长期记忆与知识库 RAG，通道为 `direct`；
 - 每条最终回复用同一 Planner 模型独立 Judge 一次，输出 `score`、`cared`（感到被关心的程度）、`flags` 与 `reason`。
 

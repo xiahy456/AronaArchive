@@ -387,7 +387,6 @@ def planner_request_kwargs(case: EvalCase, ctx: RetrievedContext) -> dict[str, A
         "teacher_method": CHANNEL,
         "channels_block": channels_block_for_eval(),
         "stage": STAGE_LOVER,
-        "patch": "",
     }
 
 
@@ -421,7 +420,6 @@ def _fallback_system_prompt() -> str:
     return select_planner_system(
         renderer_enabled=False,
         stage=STAGE_LOVER,
-        patch="",
         initiative=False,
     )
 
@@ -599,7 +597,8 @@ def build_judge_user_payload(case: EvalCase, planned: PlannedReply, ctx: Retriev
     reply = planned.response.strip()
     reply_display = reply if reply else "（空回复：本轮没有发出任何文字或表情包）"
     condition = (
-        "情感 state 为亲密（lover.md，恋人阶段，无个性化补丁）；"
+        "情感 state 为亲密（lover.md，恋人阶段）；"
+        "关系阶段只提供口吻、性格与语气锚定，称呼与语言偏好由记忆状态层的【老师当前情况】提供；"
         "本轮实际 Planner system 使用 lover 人设资料。"
     )
     return (
@@ -902,7 +901,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(f"- 完成时间：{meta['finished_at']}")
     lines.append(f"- Planner / Judge 模型：`{meta['planner_model']}`")
     lines.append("- 链路：单 Planner，`renderer_enabled=false`")
-    lines.append("- 情感 state：`lover.md`（恋人，无个性化补丁）")
+    lines.append("- 情感 state：`lover.md`（恋人；称呼与语言偏好由记忆状态层提供）")
     lines.append("- 通道：`message`（QQ 私聊，桌面端不在线）")
     lines.append("- 历史对话：无（每条独立单轮）")
     lines.append("- 检索：长期记忆 `memory_v2` 与知识库 RAG 均启用")
@@ -1187,7 +1186,6 @@ def main(argv: list[str] | None = None) -> int:
         "renderer_enabled": False,
         "stage": STAGE_LOVER,
         "state_file": STATE_FILE,
-        "personal_patch": "",
         "channel": CHANNEL,
         "history_turns": 0,
         "retrieval": {"memory_v2": True, "knowledge": True},

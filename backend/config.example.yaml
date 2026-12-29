@@ -233,7 +233,6 @@ stance:
   history_days: 14
   promote_days: 3
   demote_days: 30
-  patch_max_chars: 200
   timeout_sec: 120
 
 life:

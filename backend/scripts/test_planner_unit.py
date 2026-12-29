@@ -309,17 +309,17 @@ def main() -> None:
     assert select_planner_system(renderer_enabled=True) == PLANNER_SYSTEM
     assert select_planner_system(renderer_enabled=False) == PLANNER_SYSTEM_DIRECT
     assert "亲密语境下害羞、撒娇" in select_planner_system(renderer_enabled=True)
-    assert "## 个性化补丁" in select_planner_system(renderer_enabled=True)
+    for prompt in (PLANNER_SYSTEM, PLANNER_SYSTEM_DIRECT):
+        assert "## 个性化补丁" not in prompt
+        assert "个性化补丁" not in prompt
+        assert "没有额外称呼或说话习惯" not in prompt
+        assert "不要自造昵称" not in prompt
     assert "不说教、不长篇、不列点、不做分析报告" in select_planner_system(renderer_enabled=True)
     friend = select_planner_system(renderer_enabled=True, stage="朋友")
     lover = select_planner_system(renderer_enabled=True, stage="恋人")
     assert "助手与朋友" in friend
     assert "助手与恋人" in lover
-    assert "不要自造昵称" in friend
-    patched = select_planner_system(
-        renderer_enabled=True, stage="挚友", patch="老师希望被叫小老师。"
-    )
-    assert "老师希望被叫小老师。" in patched
+    assert "## 边界" in friend and "## 边界" in lover
     assert "明确或隐晦的自伤" in PLANNER_SYSTEM
     assert "明确或隐晦的自伤" in PLANNER_SYSTEM_DIRECT
     assert "draft 不得为空" in PLANNER_SYSTEM
@@ -343,6 +343,38 @@ def main() -> None:
     assert "【当前时间】2026年8月24日 星期一 10:14" in user_msg
     assert user_msg.index("【当前时间】") < user_msg.index("【长期记忆】")
     assert "【老师本轮消息】" in user_msg
+
+    import inspect
+    from types import SimpleNamespace
+
+    from app.orchestrator import Orchestrator
+
+    assert "patch" not in inspect.signature(PlannerClient.plan).parameters
+    assert "patch" not in inspect.signature(select_planner_system).parameters
+    legacy_marker = "LEGACY_STANCE_PATCH_MARKER_4C2A"
+    preference = "老师希望被叫小老师。"
+    state_msg = build_planner_user_message(
+        user_text="在吗",
+        history=[],
+        memories=[],
+        knowledge=[],
+        now=frozen,
+        state_block=f"【老师当前情况】\n- {preference}",
+    )
+    assert f"【老师当前情况】\n- {preference}" in state_msg
+    for banned in (legacy_marker, "个性化补丁", "没有额外称呼或说话习惯"):
+        assert banned not in state_msg
+    state_args = Orchestrator._stance_args(
+        SimpleNamespace(
+            stance=SimpleNamespace(
+                committed_stage="挚友", personal_patch=legacy_marker
+            )
+        )
+    )
+    assert state_args == {"stage": "挚友"} and "patch" not in state_args
+    for banned in ("个性化补丁", "没有额外称呼或说话习惯"):
+        assert banned not in user_msg
+        assert banned not in PLANNER_SYSTEM_BASE
     assert "【阿洛娜主要人设】" not in user_msg
     assert "must_say" not in user_msg
     assert "先决定本轮要不要开口" in user_msg

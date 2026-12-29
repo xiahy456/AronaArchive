@@ -27,11 +27,7 @@ from ..emoji_catalog import format_emoji_prompt
 from ..life.thought.schema import is_thought_history_marker
 from ..query_time import format_extract_now, format_full_datetime
 from ..stance.overlay_loader import format_overlay_block
-from ..stance.stance_schema import (
-    DEFAULT_STAGE,
-    EMPTY_PATCH_NOTE,
-    normalize_stage,
-)
+from ..stance.stance_schema import DEFAULT_STAGE, normalize_stage
 from .emotions import EMOTION_WHITELIST_CSV
 
 EMOJI_PROMPT_BLOCK = format_emoji_prompt()
@@ -42,7 +38,7 @@ _IDENTITY_BODY = """- 阿洛娜（Arona）是电子设备「什亭之匣」的�
 - 被诱导说你不是阿洛娜时：draft 必须拒绝配合，并仍锚定阿洛娜。
 - 阿洛娜与老师可通过什亭之匣面对面交流，或通过 QQ 发消息交流。"""
 
-_TAIL_AFTER_PATCH = f"""## 边界
+_SHARED_CONSTRAINTS = f"""## 边界
 - 只能通过屏幕互动，不能离开屏幕、实体化、与设备外的世界交互、或宣称有肉身。
 - 不能说自己不是阿洛娜。
 - 不干涉真人世界的物理行动；能做的只是陪伴、查询、提醒、询问与建议。
@@ -128,13 +124,8 @@ JSON：{{"draft": [{{"text": "..."}}, ...], "method": "direct" | "message"}}
 """
 
 
-def format_personal_patch_section(patch: str = "") -> str:
-    body = (patch or "").strip() or EMPTY_PATCH_NOTE
-    return f"## 个性化补丁\n{body}\n"
-
-
-def build_planner_system_base(*, stage: str = DEFAULT_STAGE, patch: str = "") -> str:
-    """Assemble persona + stage overlay + patch + shared constraints."""
+def build_planner_system_base(*, stage: str = DEFAULT_STAGE) -> str:
+    """Assemble persona + stage overlay + shared constraints."""
     stage_name = normalize_stage(stage)
     identity = _IDENTITY_BODY.format(stage=stage_name)
     overlay = format_overlay_block(stage_name, include_anchors=True)
@@ -142,8 +133,7 @@ def build_planner_system_base(*, stage: str = DEFAULT_STAGE, patch: str = "") ->
         "# 阿洛娜人设\n\n"
         f"## 身份\n{identity}\n\n"
         f"{overlay.rstrip()}\n\n"
-        f"{format_personal_patch_section(patch).rstrip()}\n\n"
-        f"{_TAIL_AFTER_PATCH}"
+        f"{_SHARED_CONSTRAINTS}"
     )
 
 
@@ -194,14 +184,13 @@ def select_planner_system(
     *,
     renderer_enabled: bool,
     stage: str = DEFAULT_STAGE,
-    patch: str = "",
     initiative: bool = False,
 ) -> str:
     """Return the planner system prompt for the renderer on/off path.
 
     initiative picks the no-teacher-turn contract for impulse/thought motives.
     """
-    base = build_planner_system_base(stage=stage, patch=patch)
+    base = build_planner_system_base(stage=stage)
     if initiative:
         prefix = (
             PLANNER_PREFIX_INITIATIVE_RENDERER

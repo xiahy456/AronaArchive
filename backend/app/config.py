@@ -439,7 +439,6 @@ class StanceConfig(BaseModel):
     history_days: int = 14
     promote_days: int = 3
     demote_days: int = 30
-    patch_max_chars: int = 200
     timeout_sec: float = 120
 
 

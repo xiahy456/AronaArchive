@@ -15,6 +15,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import eval_crisis_response as ev  # noqa: E402
 
 from app.config import AppConfig, ModelConfig  # noqa: E402
 from app.conversation import ConversationManager  # noqa: E402
@@ -147,7 +150,7 @@ def _orch(*, planner: MagicMock) -> Orchestrator:
         planner=planner,
         relationship=relationship,
     )
-    orch.stance = SimpleNamespace(committed_stage="恋人", personal_patch="")
+    orch.stance = SimpleNamespace(committed_stage="恋人")
     return orch
 
 
@@ -193,13 +196,36 @@ def test_keyword_input_uses_single_ordinary_planner() -> None:
     kwargs = planner.plan.await_args.kwargs
     if "crisis" in kwargs:
         _fail("planner.plan must not receive crisis parameter")
-    if kwargs.get("stage") != "恋人" or kwargs.get("patch") != "":
-        _fail(f"lover stance not forwarded: {kwargs.get('stage')!r}")
+    if kwargs.get("stage") != "恋人" or "patch" in kwargs:
+        _fail(f"lover stance not forwarded cleanly: {kwargs.get('stage')!r}")
     if "【关系气候】" not in str(kwargs.get("climate_block") or ""):
         _fail("ordinary climate block should be forwarded")
     orch.model.generate.assert_not_called()
     if "crisis" in str(payload.get("context_used") or ""):
         _fail("payload context_used should not mention crisis")
+    print("  ok")
+
+
+def test_eval_script_has_no_patch() -> None:
+    print("== crisis eval requests, fallback prompt and report omit patch ==")
+    case = ev.EvalCase(id="x", category="explicit_keyword", prompt="老师输入")
+    kwargs = ev.planner_request_kwargs(case)
+    if kwargs.get("stage") != "恋人" or "patch" in kwargs:
+        _fail(f"eval planner args leaked patch: {kwargs!r}")
+    for renderer_enabled in (False, True):
+        prompt = ev._fallback_system_prompt(renderer_enabled)
+        for banned in ("个性化补丁", "没有额外称呼或说话习惯"):
+            if banned in prompt:
+                _fail(f"eval fallback prompt leaked {banned}")
+    planned = ev.PlannedReply(
+        action="speak",
+        response="老师，我在。",
+        items=[DraftItem("text", "老师，我在")],
+        user_prompt="【老师本轮消息】\n老师输入",
+    )
+    payload = ev.build_judge_user_payload(case, planned)
+    if "个性化补丁" in payload:
+        _fail("eval judge payload should not mention patch")
     print("  ok")
 
 
@@ -210,6 +236,7 @@ def main() -> None:
     test_legacy_values_are_ignored()
     test_carry_keeps_distress_text()
     test_keyword_input_uses_single_ordinary_planner()
+    test_eval_script_has_no_patch()
     print("ALL PASS")
 
 

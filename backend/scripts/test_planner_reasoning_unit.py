@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 
 from analyze_planner_reasoning import inspect_record
@@ -34,7 +35,14 @@ def main() -> None:
     a, b = spec["system"]["A"], spec["system"]["B"]
     assert a == select_planner_system(renderer_enabled=False, stage="恋人")
     assert a.split("# 硬性约束")[0] == b.split("# 最终输出")[0]
-    assert a.split("# 硬性约束")[1].split("\n23. ")[0] == b.split("# 硬性约束")[1].split("\n23. ")[0]
+    a_constraints = a.split("# 硬性约束", 1)[1].split("\n# 最终输出", 1)[0]
+    b_constraints = b.split("# 硬性约束", 1)[1]
+    a_numbers = re.findall(r"(?m)^(\d+)\. ", a_constraints)
+    b_numbers = re.findall(r"(?m)^(\d+)\. ", b_constraints)
+    assert a_numbers[:-1] == b_numbers[:-1] and a_numbers[-1] == b_numbers[-1]
+    a_last = list(re.finditer(r"(?m)^(\d+)\. ", a_constraints))[-1]
+    b_last = list(re.finditer(r"(?m)^(\d+)\. ", b_constraints))[-1]
+    assert a_constraints[: a_last.start()].rstrip() == b_constraints[: b_last.start()].rstrip()
     assert "## Thinking Mode Instructions" not in b and "在 responce 中原样复制" in b
     counts = Counter((c["method"], c["order"]) for c in spec["cases"])
     assert len(counts) == 4 and set(counts.values()) == {5}

@@ -34,7 +34,6 @@ STAGE_RANK: dict[str, int] = {
 DEFAULT_STAGE = STAGE_STEADY
 
 CONFIDENCES: frozenset[str] = frozenset({"low", "medium", "high"})
-PATCH_OPS: frozenset[str] = frozenset({"keep", "set", "clear"})
 
 DayKind = Literal["observation", "empty", "invalid"]
 STAGE_FILES: dict[str, str] = {
@@ -42,8 +41,6 @@ STAGE_FILES: dict[str, str] = {
     STAGE_STEADY: "steady.md",
     STAGE_LOVER: "lover.md",
 }
-
-EMPTY_PATCH_NOTE = "没有额外称呼或说话习惯，不要自造昵称。"
 
 
 def normalize_stage(value: object | None, *, default: str = DEFAULT_STAGE) -> str:
@@ -54,26 +51,11 @@ def normalize_stage(value: object | None, *, default: str = DEFAULT_STAGE) -> st
 
 
 @dataclass
-class PatchProposal:
-    op: str = "keep"
-    text: str = ""
-    evidence: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "op": self.op,
-            "text": self.text,
-            "evidence": list(self.evidence),
-        }
-
-
-@dataclass
 class StageObservation:
     target_stage: str
     confidence: str
     evidence: list[str] = field(default_factory=list)
     rationale: str = ""
-    personal_patch: PatchProposal = field(default_factory=PatchProposal)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -81,7 +63,6 @@ class StageObservation:
             "confidence": self.confidence,
             "evidence": list(self.evidence),
             "rationale": self.rationale,
-            "personal_patch": self.personal_patch.to_dict(),
         }
 
 
@@ -93,8 +74,6 @@ class DayRecord:
     confidence: str = ""
     evidence: list[str] = field(default_factory=list)
     rationale: str = ""
-    patch_op: str = "keep"
-    patch_text: str = ""
     reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -105,8 +84,6 @@ class DayRecord:
             "confidence": self.confidence,
             "evidence": list(self.evidence),
             "rationale": self.rationale,
-            "patch_op": self.patch_op,
-            "patch_text": self.patch_text,
             "reason": self.reason,
         }
 
@@ -129,8 +106,6 @@ class DayRecord:
                 if str(item or "").strip()
             ],
             rationale=str(raw.get("rationale") or "").strip(),
-            patch_op=str(raw.get("patch_op") or "keep").strip() or "keep",
-            patch_text=str(raw.get("patch_text") or "").strip(),
             reason=str(raw.get("reason") or "").strip(),
         )
 
@@ -138,13 +113,11 @@ class DayRecord:
 @dataclass
 class StanceState:
     committed_stage: str = DEFAULT_STAGE
-    personal_patch: str = ""
     days: list[DayRecord] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "committed_stage": self.committed_stage,
-            "personal_patch": self.personal_patch,
             "days": [item.to_dict() for item in self.days],
         }
 
@@ -159,6 +132,5 @@ class StanceState:
                 days.append(item)
         return cls(
             committed_stage=normalize_stage(raw.get("committed_stage")),
-            personal_patch=str(raw.get("personal_patch") or "").strip(),
             days=days,
         )

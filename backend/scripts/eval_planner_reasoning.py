@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 from datetime import datetime
@@ -47,18 +48,29 @@ reasoning 与 responce 都需要是简体中文。
 JSON：{"draft": [{"text": "..."}, ...], "method": "direct" | "message"}
 
 """
-RULE_23_B = """23. 输出前先**在 reasoning 中书写最终的输出 JSON 文本**，然后自检 draft 是否符合上述的所有要求。重点检查 draft 是否做到：不重复近期已经说过的话、不编造事实、语言自然、不奉承、对表情包回复自然。最后在 responce 中原样复制 reasoning 中的 JSON 文本。
+RULE_B_BODY = """输出前先**在 reasoning 中书写最终的输出 JSON 文本**，然后自检 draft 是否符合上述的所有要求。重点检查 draft 是否做到：不重复近期已经说过的话、不编造事实、语言自然、不奉承、对表情包回复自然。最后在 responce 中原样复制 reasoning 中的 JSON 文本。
 """
 
 
 def system_prompts(renderer_enabled: bool) -> dict[str, str]:
-    a = select_planner_system(renderer_enabled=renderer_enabled, stage=STAGE_LOVER, patch="")
-    heading, last = "# 硬性约束\n", "\n23. "
-    if a.count(heading) != 1 or a.count(last) != 1 or "## Thinking Mode Instructions" not in a:
+    a = select_planner_system(renderer_enabled=renderer_enabled, stage=STAGE_LOVER)
+    heading = "# 硬性约束\n"
+    final_heading = "\n# 最终输出"
+    if (
+        a.count(heading) != 1
+        or a.count(final_heading) != 1
+        or "## Thinking Mode Instructions" not in a
+    ):
         raise ValueError("项目中的 A 版提示词结构已变，请先核对两版差异")
-    prefix, rules = a.split(heading)
-    common, _ = rules.split(last)
-    return {"A": a, "B": prefix + OUTPUT_B + heading + common + "\n" + RULE_23_B}
+    prefix, rules = a.split(heading, 1)
+    constraints, _ = rules.split(final_heading, 1)
+    matches = list(re.finditer(r"(?m)^(\d+)\. ", constraints))
+    if not matches:
+        raise ValueError("项目中的 A 版提示词缺少编号约束，请先核对两版差异")
+    last = matches[-1]
+    common = constraints[: last.start()].rstrip()
+    rule = f"{last.group(1)}. {RULE_B_BODY}"
+    return {"A": a, "B": prefix + OUTPUT_B + heading + common + "\n" + rule}
 
 
 def user_prompt(case: dict) -> str:

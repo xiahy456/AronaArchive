@@ -85,7 +85,6 @@ async def review_day(
             kind="empty",
             promote_days=cfg.promote_days,
             demote_days=cfg.demote_days,
-            patch_max_chars=cfg.patch_max_chars,
             retain_days=max(cfg.demote_days + 5, 60),
         )
         _commit(state, store, result.state)
@@ -108,7 +107,6 @@ async def review_day(
             reason=parse_reason or "parse_failed",
             promote_days=cfg.promote_days,
             demote_days=cfg.demote_days,
-            patch_max_chars=cfg.patch_max_chars,
             retain_days=max(cfg.demote_days + 5, 60),
         )
         _commit(state, store, result.state)
@@ -126,7 +124,6 @@ async def review_day(
             reason=bad,
             promote_days=cfg.promote_days,
             demote_days=cfg.demote_days,
-            patch_max_chars=cfg.patch_max_chars,
             retain_days=max(cfg.demote_days + 5, 60),
         )
         _commit(state, store, result.state)
@@ -138,21 +135,18 @@ async def review_day(
         day=target,
         kind="observation",
         observation=obs,
-        day_text=day_text,
         promote_days=cfg.promote_days,
         demote_days=cfg.demote_days,
-        patch_max_chars=cfg.patch_max_chars,
         retain_days=max(cfg.demote_days + 5, 60),
     )
     _commit(state, store, result.state)
     logger.info(
-        "stance day=%s stage=%s target=%s conf=%s promote=%s patch=%s reason=%s",
+        "stance day=%s stage=%s target=%s conf=%s promote=%s reason=%s",
         date_key,
         result.state.committed_stage,
         obs.target_stage,
         obs.confidence,
         result.changed_stage,
-        result.changed_patch,
         result.reason,
     )
     return result.state
