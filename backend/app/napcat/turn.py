@@ -40,6 +40,7 @@ class QqTurn:
     carry: list[DraftItem] = field(default_factory=list)
     draft: ChatPlan | None = None
     draft_covers: int = 0
+    dialogue_turn: int = 0
 
     def pending(self) -> bool:
         return any((piece.text or "").strip() or piece.images for piece in self.inputs)

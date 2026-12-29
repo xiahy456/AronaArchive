@@ -156,6 +156,29 @@ def _qq_busy(state: AppState) -> bool:
     return state.hub.is_busy(QQ_SESSION_ID)
 
 
+def _begin_memory_turn(orchestrator: Any, session_id: str) -> int:
+    begin = getattr(orchestrator, "begin_dialogue_turn", None)
+    if begin is None:
+        return 0
+    try:
+        return int(begin(session_id) or 0)
+    except Exception:
+        logger.exception("begin dialogue turn failed session=%s", session_id)
+        return 0
+
+
+def _abandon_memory_turn(orchestrator: Any, turn_id: int, reason: str) -> None:
+    if not turn_id:
+        return
+    abandon = getattr(orchestrator, "abandon_dialogue_turn", None)
+    if abandon is None:
+        return
+    try:
+        abandon(turn_id, reason)
+    except Exception:
+        logger.exception("abandon dialogue turn failed turn=%s", turn_id)
+
+
 class AppState:
     def __init__(
         self,
@@ -223,6 +246,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
     inflight_user: str | None = None
     commit_task: asyncio.Task[None] | None = None
     wait_extended = False
+    listen_turn = 0
 
     async def send(payload: dict[str, Any]) -> None:
         msg_type = payload.get("type")
@@ -333,6 +357,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         send_fn: Any | None = None,
         release_busy: bool = True,
         interrupt_ctx: InnerState | None = None,
+        dialogue_turn: int = 0,
     ) -> None:
         nonlocal inflight_kind
         inflight_kind = "chat"
@@ -350,19 +375,22 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                     logger.info("followup acked by user keys=%s", acked)
             state.scheduler.note_user_activity()
         try:
-            await state.orchestrator.handle_chat(
-                session_id=session_id,
-                content=content,
-                options=options,
-                send=outbound,
-                request_json=request_json,
-                started_at=started_at,
-                abort_check=abort_check,
-                on_committed=_clear_inflight,
-                image=image,
-                interrupt_ctx=interrupt_ctx,
-                on_life_action=_on_life_action,
-            )
+            chat_kwargs: dict[str, Any] = {
+                "session_id": session_id,
+                "content": content,
+                "options": options,
+                "send": outbound,
+                "request_json": request_json,
+                "started_at": started_at,
+                "abort_check": abort_check,
+                "on_committed": _clear_inflight,
+                "image": image,
+                "interrupt_ctx": interrupt_ctx,
+                "on_life_action": _on_life_action,
+            }
+            if dialogue_turn:
+                chat_kwargs["dialogue_turn"] = dialogue_turn
+            await state.orchestrator.handle_chat(**chat_kwargs)
             if inflight_user:
                 turn_buffer.prepend(inflight_user)
                 _sync_listen_pending()
@@ -380,6 +408,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
             except Exception:
                 pass
         finally:
+            _abandon_memory_turn(state.orchestrator, dialogue_turn, "chat_uncommitted")
             inflight_kind = None
             _mark_generation(state, session_id, None)
             if release_busy:
@@ -634,6 +663,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         abort_check,
         image: ImagePayload | None,
         interrupt_ctx: InnerState | None = None,
+        dialogue_turn: int = 0,
     ) -> None:
         nonlocal inflight_user
         cfg = state.config.computer_use
@@ -646,6 +676,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                 abort_check,
                 image,
                 interrupt_ctx=interrupt_ctx,
+                dialogue_turn=dialogue_turn,
             )
             return
 
@@ -669,6 +700,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                     send_fn=gated_send,
                     release_busy=False,
                     interrupt_ctx=interrupt_ctx,
+                    dialogue_turn=dialogue_turn,
                 )
 
             async def run_cu() -> None:
@@ -690,6 +722,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         finally:
             if not operated:
                 state.hub.set_busy(session_id, False)
+            _abandon_memory_turn(state.orchestrator, dialogue_turn, "turn_not_chat")
 
     async def _interrupt_generation(*, restore_inflight: bool) -> None:
         nonlocal chat_task, generation_id, inflight_user
@@ -716,6 +749,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
 
     async def _commit_turn(*, force: bool = False) -> None:
         nonlocal commit_task, chat_task, inflight_user, wait_extended, generation_id
+        nonlocal listen_turn
         commit_task = None
         try:
             if not force and not turn_buffer.listening:
@@ -723,6 +757,8 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
             image = turn_buffer.pop_image()
             drained = turn_buffer.drain()
             if not drained or is_unusable_user_text(drained):
+                _abandon_memory_turn(state.orchestrator, listen_turn, "empty_voice")
+                listen_turn = 0
                 logger.info(
                     "listen commit skipped session=%s reason=unusable text=%r",
                     session_id,
@@ -749,9 +785,15 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                 await _interrupt_generation(restore_inflight=True)
             if is_probe_text(drained, state.config.computer_use.probe_token):
                 logger.info("listen commit computer_use probe session=%s", session_id)
+                _abandon_memory_turn(state.orchestrator, listen_turn, "computer_use_probe")
+                listen_turn = 0
                 inflight_user = None
                 chat_task = asyncio.create_task(_run_computer_use_probe())
                 return
+            dialogue_turn = listen_turn
+            listen_turn = 0
+            if not dialogue_turn:
+                dialogue_turn = _begin_memory_turn(state.orchestrator, session_id)
             transcript_ctx = _note_teacher_turn("teacher_transcript")
             my_id = generation_id
             inflight_user = drained
@@ -773,6 +815,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                     lambda: generation_id != my_id,
                     image,
                     interrupt_ctx=transcript_ctx,
+                    dialogue_turn=dialogue_turn,
                 )
             )
         finally:
@@ -963,6 +1006,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                         logger.info("WS computer_use probe session=%s", session_id)
                         chat_task = asyncio.create_task(_run_computer_use_probe())
                         continue
+                    dialogue_turn = _begin_memory_turn(state.orchestrator, session_id)
                     spoke_ctx = _note_teacher_turn("teacher_spoke")
                     chat_task = asyncio.create_task(
                         _run_routed_user_turn(
@@ -973,6 +1017,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                             None,
                             image,
                             interrupt_ctx=spoke_ctx,
+                            dialogue_turn=dialogue_turn,
                         )
                     )
                 elif msg_type == TYPE_COMPUTER_USE_OBSERVATION:
@@ -1047,6 +1092,10 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                     await _cancel_commit()
                     wait_extended = False
                     if listening:
+                        _abandon_memory_turn(
+                            state.orchestrator, listen_turn, "listen_restarted"
+                        )
+                        listen_turn = 0
                         turn_buffer.set_listening(True)
                         _sync_listen_pending()
                         state.hub.set_listening(session_id, True)
@@ -1105,6 +1154,10 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                         continue
                     if state.scheduler is not None:
                         state.scheduler.note_user_activity()
+                    _abandon_memory_turn(
+                        state.orchestrator, listen_turn, "new_voice_segment"
+                    )
+                    listen_turn = _begin_memory_turn(state.orchestrator, session_id)
                     turn_buffer.push(
                         text=text,
                         speaker=speaker,
@@ -1168,6 +1221,8 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                 pass
             except Exception:
                 logger.exception("Error while cancelling chat task session=%s", session_id)
+        _abandon_memory_turn(state.orchestrator, listen_turn, "disconnected")
+        listen_turn = 0
         state.generation_interrupts.pop(session_id, None)
         state.hub.unregister(session_id)
         state.note_listen_pending(session_id, False)

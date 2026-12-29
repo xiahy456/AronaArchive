@@ -281,13 +281,14 @@ def report(out: Path, review: Path) -> None:
 
 
 ARCHIVE_FILES = ("run.json", "judge.json", "key.json", "blind.txt", "oral.json")
+ERROR_FILES = ("errors.jsonl", "judge/errors.jsonl", "oral/errors.jsonl")
 
 
 def export(out: Path, destination: Path) -> None:
     with ZipFile(destination, "x", ZIP_DEFLATED, compresslevel=9) as archive:
         for name in ARCHIVE_FILES:
             archive.write(out / name, name)
-        for name in ("errors.jsonl", "judge/errors.jsonl", "oral/errors.jsonl"):
+        for name in ERROR_FILES:
             if (out / name).exists():
                 archive.write(out / name, name)
 
@@ -299,6 +300,10 @@ def restore(source: Path, out: Path) -> None:
     with ZipFile(source) as archive:
         for name in ARCHIVE_FILES:
             (out / name).write_bytes(archive.read(name))
+        for name in ERROR_FILES:
+            if name in archive.namelist():
+                (out / name).parent.mkdir(exist_ok=True)
+                (out / name).write_bytes(archive.read(name))
 
 
 if __name__ == "__main__":

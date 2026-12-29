@@ -55,7 +55,7 @@ def is_planner_json(obj: object) -> bool:
             and isinstance(obj["draft"], list) and all(map(is_item, obj["draft"])))
 
 
-def inspect_reasoning(reasoning: str, content: str, final: object) -> dict:
+def reasoning_candidates(reasoning: str) -> tuple[list, list]:
     """用 JSON 解码器找完整候选；数组和单个元素不能冒充最终 JSON。"""
     objects, arrays = [], []
     i = 0
@@ -73,7 +73,11 @@ def inspect_reasoning(reasoning: str, content: str, final: object) -> dict:
         elif isinstance(obj, list) and obj and all(map(is_item, obj)):
             arrays.append(obj)
         i = end
+    return objects, arrays
 
+
+def inspect_reasoning(reasoning: str, content: str, final: object) -> dict:
+    objects, arrays = reasoning_candidates(reasoning)
     # A 要求恰在末尾，B 允许后续自检。两版按同一套指标分别报告。
     candidate, literal, end = objects[-1] if objects else (None, None, 0)
     present = candidate is not None

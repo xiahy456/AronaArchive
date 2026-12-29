@@ -49,6 +49,7 @@ from .util import (
 logger = logging.getLogger(__name__)
 
 CompleteFn = Callable[[str, str, str, float], Awaitable[dict[str, Any]]]
+CommitmentOutcomeFn = Callable[[int, bool, str], None]
 
 
 def prepare_window(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -111,6 +112,8 @@ class Extractor:
         extract_max_new: int = 3,
         current_max_chars: int = 200,
         enabled: bool = True,
+        commitment_enabled: bool = True,
+        on_commitments_done: CommitmentOutcomeFn | None = None,
         events_temperature: float = 0.1,
         events_thinking: bool = False,
         commitment_temperature: float = 0.1,
@@ -135,6 +138,8 @@ class Extractor:
         self.extract_max_new = max(0, int(extract_max_new))
         self.current_max_chars = int(current_max_chars)
         self.enabled = enabled
+        self.commitment_enabled = bool(commitment_enabled)
+        self.on_commitments_done = on_commitments_done
         self.events_temperature = float(events_temperature)
         self.events_thinking = bool(events_thinking)
         self.commitment_temperature = float(commitment_temperature)
@@ -142,7 +147,7 @@ class Extractor:
         self._injected_complete = complete is not None
         self._complete = complete or self._http_complete
         self._clock = clock or datetime.now
-        self._queue: asyncio.Queue[list[dict[str, Any]]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[list[dict[str, Any]], int]] = asyncio.Queue()
         self._task: asyncio.Task[None] | None = None
         self._calls = 0
         self._call_day = ""
@@ -155,8 +160,8 @@ class Extractor:
             return True
         return api_key_ready(self.api_key)
 
-    def enqueue(self, window: list[dict[str, Any]]) -> None:
-        self._queue.put_nowait(prepare_window(window))
+    def enqueue(self, window: list[dict[str, Any]], *, turn_id: int = 0) -> None:
+        self._queue.put_nowait((prepare_window(window), int(turn_id or 0)))
 
     async def start(self) -> None:
         if self._task is not None:
@@ -177,35 +182,69 @@ class Extractor:
 
     async def _loop(self) -> None:
         while not self._stopped:
-            window = await self._queue.get()
+            window, turn_id = await self._queue.get()
             try:
-                await self.process(window)
+                await self.process(window, turn_id=turn_id)
             except Exception:
                 logger.exception("memory_v2 extract failed")
 
-    async def process(self, window: list[dict[str, Any]]) -> None:
+    def _notify_commitments(self, turn_id: int, ok: bool, reason: str = "") -> None:
+        if not turn_id or self.on_commitments_done is None:
+            return
+        try:
+            self.on_commitments_done(turn_id, bool(ok), reason)
+        except Exception:
+            logger.exception("memory_v2 commitment schedule notify failed turn=%s", turn_id)
+
+    async def _extract_commitments_layer(
+        self,
+        transcript: str,
+        now: datetime,
+        turn_id: int,
+    ) -> None:
+        try:
+            await self._run_layer(
+                "commitments", lambda: self._extract_commitments(transcript, now)
+            )
+        except Exception:
+            self._notify_commitments(turn_id, False, "extract_failed")
+            raise
+        self._notify_commitments(turn_id, True)
+
+    async def process(
+        self,
+        window: list[dict[str, Any]],
+        *,
+        turn_id: int = 0,
+    ) -> None:
         rows = _trim(
             prepare_window(window),
             max_turns=self.window_max_turns,
             max_chars=self.window_max_chars,
         )
         if not rows:
+            self._notify_commitments(turn_id, False, "empty_window")
             return
         if not self.has_api():
             logger.warning(
                 "memory_v2 extract disabled: no API key; nothing was written"
             )
             self.trace.write({"kind": "extract", "skipped": "no_api_key"})
+            self._notify_commitments(turn_id, False, "no_api_key")
             return
         transcript = _format_window(rows)
         now = self._clock()
-        results = await asyncio.gather(
-            self._run_layer("events", lambda: self._extract_events(transcript, now)),
-            self._run_layer(
-                "commitments", lambda: self._extract_commitments(transcript, now)
-            ),
-        )
-        for name, result in zip(("events", "commitments"), results):
+        names = ["events"]
+        tasks: list[Awaitable[None]] = [
+            self._run_layer("events", lambda: self._extract_events(transcript, now))
+        ]
+        if self.commitment_enabled:
+            names.append("commitments")
+            tasks.append(self._extract_commitments_layer(transcript, now, turn_id))
+        else:
+            self._notify_commitments(turn_id, False, "disabled")
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for name, result in zip(names, results):
             if isinstance(result, Exception):
                 logger.warning("memory_v2 %s extract failed: %s", name, result)
 
@@ -289,9 +328,13 @@ class Extractor:
             temperature=self.commitment_temperature,
             thinking=self.commitment_thinking,
         )
-        raw_items = parsed.get("commitments") or []
+        if not isinstance(parsed, dict):
+            raise ValueError("memory_v2 commitment response must be a JSON object")
+        raw_items = parsed.get("commitments")
         if not isinstance(raw_items, list):
-            return
+            raise ValueError(
+                "memory_v2 commitment response must contain a commitments list"
+            )
         known = {_norm(line) for line in existing}
         added = 0
         for item in raw_items:

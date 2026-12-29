@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
@@ -84,6 +85,7 @@ class CommitmentScanner:
         scan_default_sec: int = 14400,
         scan_max_sec: int = 14400,
         scan_min_sec: int = 300,
+        scan_after_dialogue_sec: float = 240,
         lookback_hours: float = 24,
         inject_max: int = 2,
         current_max_chars: int = 200,
@@ -93,6 +95,7 @@ class CommitmentScanner:
         thinking: bool = False,
         complete: CompleteFn | None = None,
         clock: ClockFn | None = None,
+        monotonic: ClockFn | None = None,
         sleeper: SleepFn | None = None,
     ) -> None:
         self.commitments = commitments
@@ -108,6 +111,9 @@ class CommitmentScanner:
         self.scan_default_sec = int(scan_default_sec)
         self.scan_max_sec = int(scan_max_sec)
         self.scan_min_sec = int(scan_min_sec)
+        self.scan_after_dialogue_sec = float(scan_after_dialogue_sec)
+        if self.scan_after_dialogue_sec <= 0:
+            raise ValueError("scan_after_dialogue_sec must be positive")
         self.lookback_hours = float(lookback_hours)
         self.inject_max = max(0, int(inject_max))
         self.current_max_chars = int(current_max_chars)
@@ -118,8 +124,15 @@ class CommitmentScanner:
         self._injected_complete = complete is not None
         self._complete = complete or self._http_complete
         self._clock = clock or (lambda: datetime.now().timestamp())
-        self._sleeper = sleeper or asyncio.sleep
+        self._monotonic = monotonic or time.monotonic
+        self._sleeper = sleeper
+        self._wake = asyncio.Event()
         self._stopped = False
+        self._turn_seq = 0
+        self._dialogue_turn: int | None = None
+        self._dialogue_phase = ""
+        self._dialogue_deadline: float | None = None
+        self._dialogue_session = ""
 
     def has_api(self) -> bool:
         if not self.enabled:
@@ -128,28 +141,229 @@ class CommitmentScanner:
             return True
         return api_key_ready(self.api_key)
 
-    async def run(self, stop: asyncio.Event | None = None) -> None:
-        self._stopped = False
-        while not self._stopped:
-            if stop is not None and stop.is_set():
-                return
-            await self.step()
+    def _trace_dialogue(
+        self,
+        action: str,
+        turn_id: int | None,
+        *,
+        reason: str = "",
+        phase: str = "",
+        session: str = "",
+    ) -> None:
+        if turn_id is None:
+            return
+        row: dict[str, Any] = {
+            "kind": "dialogue_wait",
+            "action": action,
+            "turn_id": turn_id,
+        }
+        if reason:
+            row["reason"] = reason
+        if phase:
+            row["phase"] = phase
+        if action == "start":
+            row["next_after_sec"] = self.scan_after_dialogue_sec
+        if session:
+            row["session"] = session
+        try:
+            self.trace.write(row, at=float(self._clock()))
+        except Exception:
+            logger.warning("memory_v2 dialogue wait trace failed", exc_info=True)
+
+    def _clear_dialogue(self, reason: str, *, trace: bool = True) -> None:
+        turn_id = self._dialogue_turn
+        if turn_id is None:
+            return
+        phase = self._dialogue_phase
+        session = self._dialogue_session
+        self._dialogue_turn = None
+        self._dialogue_phase = ""
+        self._dialogue_deadline = None
+        self._dialogue_session = ""
+        if trace:
+            self._trace_dialogue(
+                "cancel",
+                turn_id,
+                reason=reason,
+                phase=phase,
+                session=session,
+            )
+
+    def begin_dialogue(self, session_id: str = "") -> int:
+        self._turn_seq += 1
+        turn_id = self._turn_seq
+        if not self.enabled or self._stopped:
+            return turn_id
+        if self._dialogue_turn is not None:
+            self._clear_dialogue("new_dialogue")
+        self._dialogue_turn = turn_id
+        self._dialogue_phase = "received"
+        self._dialogue_deadline = None
+        self._dialogue_session = str(session_id or "")
+        self._wake.set()
+        return turn_id
+
+    def dialogue_extracting(self, turn_id: int) -> None:
+        if turn_id and self._dialogue_turn == turn_id and self._dialogue_phase == "received":
+            self._dialogue_phase = "extracting"
+            self._wake.set()
+
+    def abandon_dialogue(self, turn_id: int, reason: str = "dialogue_aborted") -> None:
+        if not turn_id or self._dialogue_turn != turn_id:
+            return
+        if self._dialogue_phase != "received":
+            return
+        self._clear_dialogue(reason)
+        self._wake.set()
+
+    def settle_dialogue(self, turn_id: int, ok: bool, reason: str = "") -> None:
+        if not turn_id or self._dialogue_turn != turn_id:
+            return
+        if self._dialogue_phase not in {"received", "extracting"}:
+            return
+        if ok and self.enabled and not self._stopped and self.has_api():
+            self._dialogue_phase = "waiting"
+            self._dialogue_deadline = float(self._monotonic()) + self.scan_after_dialogue_sec
+            self._trace_dialogue(
+                "start",
+                turn_id,
+                session=self._dialogue_session,
+            )
+        else:
+            if ok and not reason:
+                reason = "no_api_key" if not self.has_api() else "scanner_stopped"
+            self._clear_dialogue(reason or "extract_failed")
+        self._wake.set()
 
     def stop(self) -> None:
         self._stopped = True
+        self._clear_dialogue("scanner_stopped")
+        self._wake.set()
 
-    async def step(self) -> None:
+    def _decision(self) -> tuple[str, float | None]:
+        if self._stopped:
+            return "stop", None
+        if self.enabled and self._dialogue_turn is not None:
+            if self._dialogue_phase == "waiting" and self._dialogue_deadline is not None:
+                remaining = self._dialogue_deadline - float(self._monotonic())
+                if remaining <= 0:
+                    return "post_dialogue", 0.0
+                return "hold", remaining
+            return "hold", None
         now = float(self._clock())
         nxt = self.commitments.next_scan_at()
         if nxt is None:
             nxt = now + self.scan_default_sec
             self.commitments.set_next_scan_at(nxt)
-        delay = nxt - float(self._clock())
-        if delay > 0:
-            await self._sleeper(delay)
-        await self.scan_once(float(self._clock()))
+        delay = float(nxt) - now
+        if delay <= 0:
+            return "scheduled", 0.0
+        return "hold", delay
 
-    async def scan_once(self, now: float) -> None:
+    async def _wait_on_wake(
+        self,
+        timeout: float | None,
+        stop: asyncio.Event | None,
+    ) -> None:
+        if timeout is not None and timeout <= 0:
+            return
+        tasks = [asyncio.create_task(self._wake.wait())]
+        if stop is not None:
+            tasks.append(asyncio.create_task(stop.wait()))
+        try:
+            await asyncio.wait(
+                tasks,
+                timeout=timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _wait_for_next(self, stop: asyncio.Event | None) -> str | None:
+        while True:
+            self._wake.clear()
+            if self._stopped or (stop is not None and stop.is_set()):
+                return None
+            action, delay = self._decision()
+            if action in {"scheduled", "post_dialogue"}:
+                return action
+            if action == "stop":
+                return None
+            if self._sleeper is not None:
+                if delay is None:
+                    await self._wake.wait()
+                elif delay > 0:
+                    await self._sleeper(delay)
+                else:
+                    await asyncio.sleep(0)
+            else:
+                await self._wait_on_wake(delay, stop)
+
+    def _consume_due_dialogue(self) -> int | None:
+        turn_id = self._dialogue_turn
+        if turn_id is None or self._dialogue_phase != "waiting":
+            return None
+        deadline = self._dialogue_deadline
+        if deadline is None or float(self._monotonic()) < deadline:
+            return None
+        session = self._dialogue_session
+        self._dialogue_turn = None
+        self._dialogue_phase = ""
+        self._dialogue_deadline = None
+        self._dialogue_session = ""
+        self._trace_dialogue("fire", turn_id, session=session)
+        return turn_id
+
+    async def _step(self, stop: asyncio.Event | None) -> bool:
+        action = await self._wait_for_next(stop)
+        if action is None:
+            return False
+        now = float(self._clock())
+        if action == "post_dialogue":
+            turn_id = self._consume_due_dialogue()
+            if turn_id is None:
+                return False
+            await self.scan_once(now, trigger="post_dialogue", turn_id=turn_id)
+        else:
+            await self.scan_once(now)
+        return True
+
+    async def run(self, stop: asyncio.Event | None = None) -> None:
+        self._stopped = False
+        while not self._stopped:
+            if stop is not None and stop.is_set():
+                return
+            if not await self._step(stop):
+                if self._stopped or (stop is not None and stop.is_set()):
+                    return
+                continue
+
+    async def step(self) -> None:
+        await self._step(None)
+
+    def _write_scan_trace(
+        self,
+        row: dict[str, Any],
+        *,
+        at: float,
+        trigger: str,
+        turn_id: int | None,
+    ) -> None:
+        row["trigger"] = trigger
+        if turn_id is not None:
+            row["turn_id"] = turn_id
+        self.trace.write(row, at=at)
+
+    async def scan_once(
+        self,
+        now: float,
+        *,
+        trigger: str = "scheduled",
+        turn_id: int | None = None,
+    ) -> None:
         expired = self.commitments.expire(now, self.stale_after_sec)
         for item in expired:
             self.trace.write(
@@ -164,10 +378,10 @@ class CommitmentScanner:
             )
         active = self.commitments.active()
         considered = [{"id": item.id, "inject_count": item.inject_count} for item in active]
-        if not active:
+        if not active and trigger != "post_dialogue":
             when = now + self.scan_max_sec
             self.commitments.set_next_scan_at(when)
-            self.trace.write(
+            self._write_scan_trace(
                 {
                     "kind": "scan",
                     "next_after_sec": self.scan_max_sec,
@@ -180,13 +394,15 @@ class CommitmentScanner:
                     "failed": False,
                 },
                 at=now,
+                trigger=trigger,
+                turn_id=turn_id,
             )
             return
         if not self.has_api():
             logger.warning("memory_v2 commitment scan disabled: no API key")
             when = now + self.scan_max_sec
             self.commitments.set_next_scan_at(when)
-            self.trace.write(
+            self._write_scan_trace(
                 {
                     "kind": "scan",
                     "next_after_sec": self.scan_max_sec,
@@ -199,6 +415,8 @@ class CommitmentScanner:
                     "failed": False,
                 },
                 at=now,
+                trigger=trigger,
+                turn_id=turn_id,
             )
             return
         prompt = self._prompt(active, now)
@@ -209,16 +427,30 @@ class CommitmentScanner:
             )
         except Exception as exc:
             logger.warning("memory_v2 commitment scan failed: %s", exc)
-            self._fail(now, considered)
+            self._fail(now, considered, trigger=trigger, turn_id=turn_id)
             return
         if not isinstance(parsed, dict):
-            self._fail(now, considered)
+            self._fail(now, considered, trigger=trigger, turn_id=turn_id)
             return
-        self._apply(parsed, active, now, considered)
+        self._apply(
+            parsed,
+            active,
+            now,
+            considered,
+            trigger=trigger,
+            turn_id=turn_id,
+        )
 
-    def _fail(self, now: float, considered: list[dict[str, Any]]) -> None:
+    def _fail(
+        self,
+        now: float,
+        considered: list[dict[str, Any]],
+        *,
+        trigger: str = "scheduled",
+        turn_id: int | None = None,
+    ) -> None:
         self.commitments.set_next_scan_at(now + self.scan_max_sec)
-        self.trace.write(
+        self._write_scan_trace(
             {
                 "kind": "scan",
                 "next_after_sec": self.scan_max_sec,
@@ -231,6 +463,8 @@ class CommitmentScanner:
                 "failed": True,
             },
             at=now,
+            trigger=trigger,
+            turn_id=turn_id,
         )
 
     def _apply(
@@ -239,6 +473,9 @@ class CommitmentScanner:
         active: list[Commitment],
         now: float,
         considered: list[dict[str, Any]],
+        *,
+        trigger: str = "scheduled",
+        turn_id: int | None = None,
     ) -> None:
         known = {item.id: item for item in active}
         interval, clamped = _clamp_interval(
@@ -417,7 +654,7 @@ class CommitmentScanner:
                         deferred = "pending_commitment"
 
         self.commitments.set_next_scan_at(now + interval)
-        self.trace.write(
+        self._write_scan_trace(
             {
                 "kind": "scan",
                 "next_after_sec": interval,
@@ -434,6 +671,8 @@ class CommitmentScanner:
                 "failed": False,
             },
             at=now,
+            trigger=trigger,
+            turn_id=turn_id,
         )
 
     def _prompt(self, active: list[Commitment], now: float) -> str:

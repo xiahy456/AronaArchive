@@ -44,6 +44,29 @@ _DESKTOP_KINDS = frozenset({"chat", "welcome"})
 _UNSPOKEN = frozenset({"silence", "refuse", "failed", "empty"})
 
 
+def _begin_memory_turn(orchestrator: Any, session_id: str) -> int:
+    begin = getattr(orchestrator, "begin_dialogue_turn", None)
+    if begin is None:
+        return 0
+    try:
+        return int(begin(session_id) or 0)
+    except Exception:
+        logger.exception("qq begin dialogue turn failed session=%s", session_id)
+        return 0
+
+
+def _abandon_memory_turn(orchestrator: Any, turn_id: int, reason: str) -> None:
+    if not turn_id:
+        return
+    abandon = getattr(orchestrator, "abandon_dialogue_turn", None)
+    if abandon is None:
+        return
+    try:
+        abandon(turn_id, reason)
+    except Exception:
+        logger.exception("qq abandon dialogue turn failed turn=%s", turn_id)
+
+
 class QqPipeline:
     """One live round. New messages extend it instead of starting a parallel send."""
 
@@ -84,22 +107,32 @@ class QqPipeline:
         refs = tuple(images or ())
         if not cleaned and not refs:
             return
+        orch = getattr(self.state, "orchestrator", None)
+        dialogue_turn = _begin_memory_turn(orch, QQ_SESSION_ID) if orch is not None else 0
         piece = QqPiece(cleaned, refs, str(message_id or "").strip())
-        await self._interrupt_hands()
+        try:
+            await self._interrupt_hands()
+        except BaseException:
+            _abandon_memory_turn(orch, dialogue_turn, "qq_push_cancelled")
+            raise
         note = False
+        previous_turn = 0
         async with self._lock:
             note = not self._noted and not self._turn.inputs and not self._turn.sent
+            if dialogue_turn:
+                previous_turn = self._turn.dialogue_turn
+                self._turn.dialogue_turn = dialogue_turn
             self._turn.inputs.append(piece)
             self._last_input_at = time.monotonic()
             self._revision += 1
             if note:
                 self._noted = True
             self._ensure_loop_locked()
+        if previous_turn and previous_turn != dialogue_turn:
+            _abandon_memory_turn(orch, previous_turn, "new_qq_input")
         self._touch_scheduler(cleaned, activity_only=True)
-        if note:
-            orch = getattr(self.state, "orchestrator", None)
-            if orch is not None and hasattr(orch, "note_teacher_spoke"):
-                orch.note_teacher_spoke(cleaned)
+        if note and orch is not None and hasattr(orch, "note_teacher_spoke"):
+            orch.note_teacher_spoke(cleaned)
         self._interrupt.set()
         self._changed.set()
 
@@ -108,6 +141,7 @@ class QqPipeline:
         if not mid:
             return
         drop_note = False
+        dropped_turn = 0
         async with self._lock:
             covered = self._turn.inputs[: self._turn.draft_covers]
             hit_covered = any(piece.message_id == mid for piece in covered)
@@ -122,6 +156,7 @@ class QqPipeline:
                 if hit_covered:
                     self._keep_draft_as_carry_locked()
                 if not self._turn.inputs and not self._turn.sent:
+                    dropped_turn = self._turn.dialogue_turn
                     self._turn = QqTurn()
                     drop_note = self._noted
                     self._noted = False
@@ -134,6 +169,7 @@ class QqPipeline:
         if drop_note:
             self._drop_journal()
         orch = getattr(self.state, "orchestrator", None)
+        _abandon_memory_turn(orch, dropped_turn, "qq_recall")
         conversations = getattr(orch, "conversations", None) if orch is not None else None
         if conversations is not None and hasattr(conversations, "remove_qq_message"):
             if conversations.remove_qq_message(mid):
@@ -153,13 +189,16 @@ class QqPipeline:
     async def close(self) -> None:
         task = self._task
         self._task = None
-        if task is None or task.done():
-            return
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        async with self._lock:
+            turn = self._turn.dialogue_turn
+        orch = getattr(self.state, "orchestrator", None)
+        _abandon_memory_turn(orch, turn, "qq_closed")
 
     def _ensure_loop_locked(self) -> None:
         if self._task is None or self._task.done():
@@ -262,6 +301,7 @@ class QqPipeline:
             carry = self._carry_for_prompt_locked()
             covered = len(pieces)
             revision = self._revision
+            dialogue_turn = self._turn.dialogue_turn
         texts = [piece.text.strip() for piece in pieces if piece.text.strip()]
         turn_text = "\n".join(texts)
         raw_images = [image for piece in pieces for image in piece.images]
@@ -289,18 +329,22 @@ class QqPipeline:
             ensure_ascii=False,
         )
         begin_trace(request_json=request_json)
+        prepare_kwargs: dict[str, Any] = {
+            "session_id": QQ_SESSION_ID,
+            "content": turn_text,
+            "options": {},
+            "qq_images": images,
+            "inbound_method": METHOD_MESSAGE,
+            "client_online": self._client_online(),
+            "turn_context": context,
+            "note_journal": False,
+        }
+        if dialogue_turn:
+            prepare_kwargs["dialogue_turn"] = dialogue_turn
         try:
-            plan = await orch.prepare_chat(
-                session_id=QQ_SESSION_ID,
-                content=turn_text,
-                options={},
-                qq_images=images,
-                inbound_method=METHOD_MESSAGE,
-                client_online=self._client_online(),
-                turn_context=context,
-                note_journal=False,
-            )
+            plan = await orch.prepare_chat(**prepare_kwargs)
         except asyncio.CancelledError:
+            _abandon_memory_turn(orch, dialogue_turn, "qq_generate_cancelled")
             reset_trace()
             raise
         except Exception:
@@ -311,6 +355,7 @@ class QqPipeline:
                 action="failed",
                 inbound_method=METHOD_MESSAGE,
                 client_online=self._client_online(),
+                dialogue_turn=dialogue_turn,
             )
         async with self._lock:
             same_inputs = len(self._turn.inputs) == covered and self._revision == revision
@@ -381,9 +426,11 @@ class QqPipeline:
             pieces = list(self._turn.inputs)
             sent_items = list(self._turn.sent)
             noted = self._noted
+            dialogue_turn = self._turn.dialogue_turn
             self._turn = QqTurn()
             self._noted = False
         if plan is None:
+            _abandon_memory_turn(orch, dialogue_turn, "qq_empty_finish")
             self._release_busy()
             if noted and not pieces:
                 self._drop_journal()
@@ -395,16 +442,22 @@ class QqPipeline:
             self._note_life_spoke()
         qq_parts = self._qq_parts(pieces)
         self._log_round(plan, spoken if delivered else "")
+        turn = plan.dialogue_turn or dialogue_turn
         if orch is not None and hasattr(orch, "commit_chat"):
+            commit_kwargs: dict[str, Any] = {
+                "spoken": spoken if delivered else "",
+                "delivered": delivered,
+                "qq_parts": qq_parts,
+            }
+            if turn:
+                commit_kwargs["dialogue_turn"] = turn
             try:
-                await orch.commit_chat(
-                    plan,
-                    spoken=spoken if delivered else "",
-                    delivered=delivered,
-                    qq_parts=qq_parts,
-                )
+                await orch.commit_chat(plan, **commit_kwargs)
             except Exception:
+                _abandon_memory_turn(orch, turn, "qq_commit_failed")
                 logger.exception("qq commit failed")
+        else:
+            _abandon_memory_turn(orch, turn, "qq_missing_commit")
         if spoken.strip() and plan.action != "speak" and orch is not None:
             conversations = getattr(orch, "conversations", None)
             if conversations is not None:

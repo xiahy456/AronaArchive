@@ -138,6 +138,7 @@ class ChatPlan:
     client_online: bool = True
     started_at: float = 0.0
     skip_reason: str = ""
+    dialogue_turn: int = 0
 
     @property
     def text(self) -> str:
@@ -196,6 +197,30 @@ class Orchestrator:
             "local_route_count": 0,
             "dual_route_count": 0,
         }
+
+    def begin_dialogue_turn(self, session_id: str = "") -> int:
+        memory_v2 = self.memory_v2
+        begin = getattr(memory_v2, "begin_dialogue_turn", None)
+        if begin is None:
+            return 0
+        try:
+            return int(begin(session_id) or 0)
+        except Exception:
+            logger.exception("memory_v2 begin dialogue turn failed session=%s", session_id)
+            return 0
+
+    def abandon_dialogue_turn(self, turn_id: int, reason: str = "dialogue_aborted") -> None:
+        turn = int(turn_id or 0)
+        if not turn:
+            return
+        memory_v2 = self.memory_v2
+        abandon = getattr(memory_v2, "abandon_dialogue_turn", None)
+        if abandon is None:
+            return
+        try:
+            abandon(turn, reason)
+        except Exception:
+            logger.exception("memory_v2 abandon dialogue turn failed turn=%s", turn)
 
     def _pack_memory_inject(
         self,
@@ -445,6 +470,53 @@ class Orchestrator:
         interrupt_ctx: InnerState | None = None,
         turn_context: TurnContext | None = None,
         note_journal: bool = True,
+        dialogue_turn: int = 0,
+    ) -> ChatPlan:
+        """Start one dialogue turn if needed and prepare its reply."""
+        user_text = (content or "").strip()
+        photos = [item for item in (qq_images or []) if item]
+        turn = int(dialogue_turn or 0)
+        owned = False
+        if (user_text or photos) and not turn:
+            turn = self.begin_dialogue_turn(session_id)
+            owned = True
+        try:
+            return await self._prepare_chat_with_turn(
+                session_id=session_id,
+                content=content,
+                options=options,
+                image=image,
+                qq_images=qq_images,
+                inbound_method=inbound_method,
+                client_online=client_online,
+                interrupt_ctx=interrupt_ctx,
+                turn_context=turn_context,
+                note_journal=note_journal,
+                dialogue_turn=turn,
+            )
+        except asyncio.CancelledError:
+            if owned:
+                self.abandon_dialogue_turn(turn, "prepare_cancelled")
+            raise
+        except Exception:
+            if owned:
+                self.abandon_dialogue_turn(turn, "prepare_failed")
+            raise
+
+    async def _prepare_chat_with_turn(
+        self,
+        *,
+        session_id: str,
+        content: str,
+        options: dict[str, Any],
+        image: ImagePayload | None = None,
+        qq_images: list[str | ImagePayload] | None = None,
+        inbound_method: str = "direct",
+        client_online: bool = True,
+        interrupt_ctx: InnerState | None = None,
+        turn_context: TurnContext | None = None,
+        note_journal: bool = True,
+        dialogue_turn: int = 0,
     ) -> ChatPlan:
         """Retrieve, plan, and draft one reply. Does not send, store, or apply relationship Δ."""
         user_text = (content or "").strip()
@@ -480,6 +552,7 @@ class Orchestrator:
                 decision=decision,
                 context_used=decision.action,
                 latency=time.perf_counter() - start,
+                dialogue_turn=dialogue_turn,
             )
 
         logger.info(
@@ -689,6 +762,7 @@ class Orchestrator:
                         context_used="silence",
                         latency=time.perf_counter() - start,
                         skip_reason=reason,
+                        dialogue_turn=dialogue_turn,
                     )
 
         items, context_used = await self._compose_reply(
@@ -723,6 +797,7 @@ class Orchestrator:
                 decision=decision,
                 context_used=context_used,
                 latency=latency,
+                dialogue_turn=dialogue_turn,
             )
         method = self._resolve_outbound(
             intent,
@@ -744,6 +819,7 @@ class Orchestrator:
             decision=decision,
             context_used=context_used,
             latency=latency,
+            dialogue_turn=dialogue_turn,
         )
 
     def _chat_plan(
@@ -763,6 +839,7 @@ class Orchestrator:
         intent: IntentCard | None = None,
         decision: Decision | None = None,
         skip_reason: str = "",
+        dialogue_turn: int = 0,
     ) -> ChatPlan:
         return ChatPlan(
             session_id=session_id,
@@ -779,6 +856,7 @@ class Orchestrator:
             client_online=client_online,
             started_at=started_at,
             skip_reason=skip_reason,
+            dialogue_turn=dialogue_turn,
         )
 
     async def handle_chat(
@@ -800,8 +878,10 @@ class Orchestrator:
         on_life_action: LifeActionFn | None = None,
         inbound_method: str = "direct",
         client_online: bool = True,
+        dialogue_turn: int = 0,
     ) -> bool:
         sealed = False
+        plan: ChatPlan | None = None
 
         def _aborted() -> bool:
             return abort_check is not None and abort_check()
@@ -853,8 +933,12 @@ class Orchestrator:
                 client_online=client_online,
                 interrupt_ctx=interrupt_ctx,
                 note_journal=True,
+                dialogue_turn=dialogue_turn,
             )
             if plan.action == "empty":
+                self.abandon_dialogue_turn(
+                    plan.dialogue_turn or dialogue_turn, "chat_empty"
+                )
                 await send(
                     msg_chat_response(
                         "",
@@ -865,6 +949,9 @@ class Orchestrator:
                 )
                 return True
             if plan.action == "failed":
+                self.abandon_dialogue_turn(
+                    plan.dialogue_turn or dialogue_turn, "chat_failed"
+                )
                 _seal()
                 reset_trace()
                 await send(
@@ -895,11 +982,15 @@ class Orchestrator:
                     client_online=plan.client_online,
                     qq_parts=qq_parts,
                     intent=plan.intent,
+                    dialogue_turn=plan.dialogue_turn or dialogue_turn,
                 )
                 _committed()
                 return True
             # Abort before seal, with no await between the check and the seal.
             if _discard_aborted():
+                self.abandon_dialogue_turn(
+                    plan.dialogue_turn or dialogue_turn, "chat_aborted"
+                )
                 logger.info("chat aborted before send session=%s", session_id)
                 return False
             _seal()
@@ -923,6 +1014,8 @@ class Orchestrator:
             )
             return True
         except asyncio.CancelledError:
+            turn = plan.dialogue_turn if plan is not None else dialogue_turn
+            self.abandon_dialogue_turn(turn, "chat_cancelled")
             if not sealed:
                 self._drop_teacher_journal()
                 reset_trace()
@@ -982,8 +1075,12 @@ class Orchestrator:
         qq_parts: list[dict[str, str]] | None = None,
         on_stored: Callable[[], None] | None = None,
         apply_relationship: bool = True,
+        dialogue_turn: int = 0,
     ) -> Decision | None:
         """Store one finished round. Speak stores Arona only when something was delivered."""
+        turn = int(dialogue_turn or plan.dialogue_turn or 0)
+        if not turn:
+            turn = self.begin_dialogue_turn(plan.session_id)
 
         def _stored() -> None:
             if on_stored is not None:
@@ -1009,14 +1106,14 @@ class Orchestrator:
                 plan.skip_reason or plan.action,
                 plan.user_text,
             )
-            await self._maybe_extract(plan.session_id, plan.user_text)
+            await self._maybe_extract(plan.session_id, plan.user_text, dialogue_turn=turn)
             _stored()
             return decision
 
         if plan.action == "failed":
             self._append_user(plan, qq_parts)
             _stored()
-            await self._maybe_extract(plan.session_id, plan.user_text)
+            await self._maybe_extract(plan.session_id, plan.user_text, dialogue_turn=turn)
             logger.info(
                 "chat failed stored user only session=%s request=%r",
                 plan.session_id,
@@ -1033,7 +1130,7 @@ class Orchestrator:
                 plan.method,
                 plan.user_text,
             )
-            await self._maybe_extract(plan.session_id, plan.user_text)
+            await self._maybe_extract(plan.session_id, plan.user_text, dialogue_turn=turn)
             return None
 
         decision = plan.decision
@@ -1044,7 +1141,7 @@ class Orchestrator:
         self._append_user(plan, qq_parts)
         self._append_assistant(plan, spoken or plan.text)
         _stored()
-        await self._maybe_extract(plan.session_id, plan.user_text)
+        await self._maybe_extract(plan.session_id, plan.user_text, dialogue_turn=turn)
         self._note_arona_relationship(decision, "speak")
         self.stats["chat_count"] += 1
         logger.info(
@@ -1719,6 +1816,7 @@ class Orchestrator:
         client_online: bool = True,
         qq_parts: list[dict[str, str]] | None = None,
         intent: IntentCard | None = None,
+        dialogue_turn: int = 0,
     ) -> None:
         action = "silence" if reason in {"empty_draft", "emotion_only"} else (
             decision.action if decision is not None else "silence"
@@ -1737,6 +1835,7 @@ class Orchestrator:
             inbound_method=inbound_method,
             client_online=client_online,
             skip_reason=reason or "",
+            dialogue_turn=dialogue_turn,
         )
         await self._emit_unspoken(send, plan)
         if on_sent is not None:
@@ -1749,7 +1848,13 @@ class Orchestrator:
             apply_relationship=on_sent is None,
         )
 
-    async def _enqueue_v2_window(self, session_id: str, user_text: str) -> None:
+    async def _enqueue_v2_window(
+        self,
+        session_id: str,
+        user_text: str,
+        *,
+        dialogue_turn: int = 0,
+    ) -> None:
         del user_text
         memory_v2 = self.memory_v2
         if memory_v2 is None:
@@ -1770,10 +1875,15 @@ class Orchestrator:
                 }
             )
         if not window:
+            self.abandon_dialogue_turn(dialogue_turn, "empty_window")
             logger.info("memory_v2 extract skipped session=%s reason=empty_window", session_id)
             return
         high = self.conversations.pending_extract_high_water()
-        memory_v2.enqueue_window(window)
+        try:
+            memory_v2.enqueue_window(window, turn_id=dialogue_turn)
+        except Exception:
+            self.abandon_dialogue_turn(dialogue_turn, "enqueue_failed")
+            raise
         self.conversations.advance_extract_cursor(through_seq=high)
         logger.info(
             "memory_v2 extract enqueue session=%s lines=%d",
@@ -1781,9 +1891,17 @@ class Orchestrator:
             len(window),
         )
 
-    async def _maybe_extract(self, session_id: str, user_text: str) -> None:
+    async def _maybe_extract(
+        self,
+        session_id: str,
+        user_text: str,
+        *,
+        dialogue_turn: int = 0,
+    ) -> None:
         if self.memory_v2 is not None:
-            await self._enqueue_v2_window(session_id, user_text)
+            await self._enqueue_v2_window(
+                session_id, user_text, dialogue_turn=dialogue_turn
+            )
             return
         if self.extractor is None:
             return

@@ -118,6 +118,7 @@ class MemoryV2:
             extract_max_new=commit_cfg.extract_max_new,
             current_max_chars=commit_cfg.current_max_chars,
             enabled=extract_cfg.enabled,
+            commitment_enabled=commit_cfg.enabled,
             events_temperature=events_cfg.temperature,
             events_thinking=events_cfg.thinking,
             commitment_temperature=commit_cfg.temperature,
@@ -159,6 +160,7 @@ class MemoryV2:
             scan_default_sec=commit_cfg.scan_default_sec,
             scan_max_sec=commit_cfg.scan_max_sec,
             scan_min_sec=commit_cfg.scan_min_sec,
+            scan_after_dialogue_sec=commit_cfg.scan_after_dialogue_sec,
             lookback_hours=commit_cfg.scan_lookback_hours,
             inject_max=commit_cfg.inject_max,
             current_max_chars=commit_cfg.current_max_chars,
@@ -167,6 +169,7 @@ class MemoryV2:
             temperature=commit_cfg.temperature,
             thinking=commit_cfg.thinking,
         )
+        self.extractor.on_commitments_done = self.scanner.settle_dialogue
         if not self.db.fts_ready:
             raise RuntimeError(
                 f"memory_v2 failed to create events_fts at {self.db.fts_path}"
@@ -186,9 +189,29 @@ class MemoryV2:
         block = format_event_block(events)
         return [event.summary for event in events], block
 
-    def enqueue_window(self, window: list[dict[str, Any]]) -> None:
-        self.extractor.enqueue(window)
+    def begin_dialogue_turn(self, session_id: str = "") -> int:
+        return self.scanner.begin_dialogue(session_id)
+
+    def abandon_dialogue_turn(
+        self,
+        turn_id: int,
+        reason: str = "dialogue_aborted",
+    ) -> None:
+        self.scanner.abandon_dialogue(turn_id, reason)
+
+    def enqueue_window(
+        self,
+        window: list[dict[str, Any]],
+        *,
+        turn_id: int | None = None,
+    ) -> int:
+        turn = int(turn_id or 0)
+        if not turn:
+            turn = self.begin_dialogue_turn()
+        self.scanner.dialogue_extracting(turn)
+        self.extractor.enqueue(window, turn_id=turn)
         self.state_updater.enqueue()
+        return turn
 
     def pending_commitment_lines(self) -> list[str]:
         return list(self._pending_lines)

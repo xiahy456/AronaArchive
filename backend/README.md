@@ -662,7 +662,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 ### `memory_v2`
 
-与 `memory` 无关。`enabled` 默认 `true`。下面 45 项都在主路径或明确的降级路径上。
+与 `memory` 无关。`enabled` 默认 `true`。下面 46 项都在主路径或明确的降级路径上。
 
 
 | 配置项 | 默认 | 说明 |
@@ -704,6 +704,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `commitment.scan_default_sec` | `14400` | 首次以及失败后的间隔 |
 | `commitment.scan_max_sec` | `14400` | 模型给出的间隔上限 |
 | `commitment.scan_min_sec` | `300` | 模型给出的间隔下限 |
+| `commitment.scan_after_dialogue_sec` | `240` | 承诺抽取成功返回后的等待秒数；期间有新会话则在新一轮抽取返回后重新计时，到期直接调度一次 |
 | `commitment.scan_lookback_hours` | `24` | 调度时回看的对话小时数 |
 | `commitment.scan_model` | 空 | 空则用 `extractor.model` |
 | `commitment.scan_timeout_sec` | `20` | 调度调用超时；超时则不改、不注入 |
@@ -712,6 +713,8 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | `commitment.current_max_chars` | `200` | `current` 字数上限，超出按句末截断 |
 | `commitment.stale_after_sec` | `2592000` | 30 天没有有帮助的注入就终止；从未注入的不参与 |
 | `trace_enabled` | `true` | 写 `logs/memory_v2-trace.jsonl` |
+
+会话抽取时，承诺调度暂停等待。承诺分支成功返回后开始 `scan_after_dialogue_sec` 倒计时；新会话输入会取消旧计时，并在新一轮承诺抽取完成后重新计时。倒计时到期直接请求一次调度模型，不受 `scan_min_sec` 限制，随后按模型返回的 `next_after_sec` 恢复自主调度。`logs/memory_v2-trace.jsonl` 中计时事件使用 `kind=dialogue_wait`，扫描行附带 `trigger`（`scheduled` 或 `post_dialogue`）。
 
 
 ### `planner`

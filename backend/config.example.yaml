@@ -152,6 +152,7 @@ memory_v2:
     scan_default_sec: 14400
     scan_max_sec: 14400
     scan_min_sec: 300
+    scan_after_dialogue_sec: 240
     scan_lookback_hours: 24
     scan_model: ""
     scan_timeout_sec: 20

@@ -241,6 +241,7 @@ class MemoryV2CommitmentConfig(BaseModel):
     scan_default_sec: int = 14400
     scan_max_sec: int = 14400
     scan_min_sec: int = 300
+    scan_after_dialogue_sec: int = Field(default=240, gt=0)
     scan_lookback_hours: int = 24
     scan_model: str = ""
     scan_timeout_sec: float = 20

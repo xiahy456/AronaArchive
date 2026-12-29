@@ -97,12 +97,12 @@ rhythm：一口气塞太多意思，或分段切断完整语义，让人听着�
 TAGS = ("echo", "tail", "lecture", "wording", "acting", "rhythm")
 
 
-def oral_jobs(run: dict) -> dict:
+def oral_jobs(run: dict, variants: str = "AB") -> dict:
     jobs = {}
     for case in run["manifest"]["cases"]:
         if not case["scene"].startswith("N"):
             continue
-        for v in "AB":
+        for v in variants:
             key = f"{case['id']}-{v}"
             card = parse_and_gate_intent(run["records"][key]["content"])
             text = "\n".join(text_values(card.items)) if card else ""
@@ -128,7 +128,17 @@ async def judge(out: Path, concurrency: int, *, oral: bool = False) -> None:
         tasks = {f"{cid}-{order}": judge_input(p, order) for cid, p in pairs.items()
                  for order in (p["order"], p["order"][::-1])}
         snapshot = dict(rubric=RUBRIC, params=params, pairs=pairs)
-    dst = out / ("oral" if oral else "judge")
+    await run_judge_tasks(out, "oral" if oral else "judge", tasks, snapshot, concurrency, oral=oral)
+
+
+async def run_judge_tasks(out: Path, name: str, tasks: dict, snapshot: dict,
+                          concurrency: int, *, oral: bool) -> None:
+    """仅发送评审用的台词和量表，支持不同批次的配对及单条诊断。"""
+    api = base.load_config().planner
+    params = snapshot["params"]
+    if api.model != params["model"] or not base.PlannerClient(api).enabled:
+        raise SystemExit("评审模型与归档不符")
+    dst = out / name
     dst.mkdir(exist_ok=True)
     if (dst / "snapshot.json").exists() and read(dst / "snapshot.json") != snapshot:
         raise SystemExit("评审输入变化，请另建目录")
@@ -175,6 +185,9 @@ async def judge(out: Path, concurrency: int, *, oral: bool = False) -> None:
     url = api.base_url.rstrip("/") + "/chat/completions"
     async with httpx.AsyncClient(headers=headers, timeout=120) as client:
         await asyncio.gather(*(one(key) for key in jobs))
+    missing = [key for key in jobs if not (dst / f"{key}.json").exists()]
+    if missing:
+        raise SystemExit(f"{name} 仍缺 {len(missing)} 项，已保存其余结果。检查 {dst / 'errors.jsonl'} 后可续跑。")
     results = {key: read(dst / f"{key}.json") for key in sorted(jobs)}
     archive = out / f"{dst.name}.json"
     base.save(archive, dict(**snapshot, results=results))
