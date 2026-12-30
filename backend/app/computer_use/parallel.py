@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextvars import ContextVar
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -42,6 +43,18 @@ class RouteGate:
     def set(self, operate: bool) -> None:
         self.operate = bool(operate)
         self.event.set()
+
+
+_current_gate: ContextVar[RouteGate | None] = ContextVar("chat_route", default=None)
+
+
+async def wait_for_chat_route() -> None:
+    """在提交任何通道的回复前等待并行路由裁决。"""
+    gate = _current_gate.get()
+    if gate is not None:
+        await gate.event.wait()
+        if gate.operate:
+            raise asyncio.CancelledError()
 
 
 async def gated_send(
@@ -91,7 +104,11 @@ async def race_route_and_chat(
         await gated_send(gate, send, payload)
 
     route_task = asyncio.create_task(route(), name="cu-route")
-    chat_task = asyncio.create_task(run_chat(wrapped_send), name="cu-chat")
+    token = _current_gate.set(gate)
+    try:
+        chat_task = asyncio.create_task(run_chat(wrapped_send), name="cu-chat")
+    finally:
+        _current_gate.reset(token)
     operate = False
     try:
         try:

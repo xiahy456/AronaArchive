@@ -46,12 +46,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.config import BACKEND_DIR, load_config  # noqa: E402
+from app.dialogue_migration import backup_sqlite
+from app.dialogue_store import inspect_db, read_only
 from app.memory_v2.db import Database  # noqa: E402
 from app.memory_v2.util import clamp_importance, new_id  # noqa: E402
 from app.query_time import parse_content_datetimes  # noqa: E402
 
 FILE_NAMES = (
     "memory.db",
+    "dialogue.db",
     "dialogue.json",
     "thought.json",
     "arona.json",
@@ -136,7 +139,7 @@ def _iter_files(root: Path) -> list[Path]:
     return found
 
 
-def backup_memory(memory_dir: Path, data_dir: Path) -> Path:
+def backup_memory(memory_dir: Path, data_dir: Path, *, dialogue_paths=None) -> Path:
     dest_root = data_dir / "memory_v1_backup"
     if dest_root.exists():
         stamp = datetime.now().strftime("%Y%m%dT%H%M%S")
@@ -144,11 +147,21 @@ def backup_memory(memory_dir: Path, data_dir: Path) -> Path:
         print(f"备份目录已存在，改用 {dest_root}")
     dest_root.mkdir(parents=True)
     copied: list[tuple[Path, Path]] = []
+    dialogue = {}
+    overrides = dict(zip(("dialogue.json", "dialogue.db"), dialogue_paths or ()))
     for name in FILE_NAMES:
-        source = memory_dir / name
+        source = overrides.get(name, memory_dir / name)
         if not source.is_file():
             continue
         target = dest_root / name
+        if name.endswith(".db"):
+            backup_sqlite(source, target, live=True)
+            if name == "dialogue.db":
+                with read_only(target) as db:
+                    dialogue = dict(inspect_db(db), source=str(source),
+                                    count=db.execute("SELECT count(*) FROM dialogue_entries").fetchone()[0],
+                                    change_id=db.execute("SELECT max(change_id) FROM dialogue_changes").fetchone()[0])
+            continue
         shutil.copy2(source, target)
         copied.append((source, target))
     chroma = memory_dir / "chroma"
@@ -173,6 +186,7 @@ def backup_memory(memory_dir: Path, data_dir: Path) -> Path:
             }
         )
     manifest = {
+        "dialogue": dialogue,
         "backed_up_at": datetime.now().isoformat(timespec="seconds"),
         "files": files,
         "counts": _count_tables(db_copy) if db_copy.is_file() else {},
@@ -190,17 +204,26 @@ def restore_memory(backup_dir: Path, memory_dir: Path) -> None:
     if not manifest_path.is_file():
         _fail(f"找不到 manifest.json: {backup_dir}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    verified = []
     for item in manifest.get("files") or []:
         relative = str(item.get("path") or "")
         if relative == "manifest.json":
             continue
         source = backup_dir / relative
+        target = memory_dir / relative
+        if not source.resolve().is_relative_to(backup_dir.resolve()) or not target.resolve().is_relative_to(memory_dir.resolve()):
+            _fail("备份清单路径越界")
         if not source.is_file():
             _fail(f"备份缺少文件: {source}")
         digest = _sha256(source)
         if digest != str(item.get("sha256") or ""):
             _fail(f"SHA256 不一致: {relative}")
-        target = memory_dir / relative
+        if target.name.lower() in ("dialogue.json", "dialogue.db", "dialogue.db-wal", "dialogue.db-shm"):
+            continue
+        if target.name == "memory.db" and any(Path(str(target) + ext).exists() for ext in ("-wal", "-shm", "-journal")):
+            _fail("请先停服，完成 memory.db 检查点再恢复")
+        verified.append((source, target))
+    for source, target in verified:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     print(f"已从 {backup_dir} 还原到 {memory_dir}")
@@ -338,6 +361,7 @@ def migrate_database(
         "review_rows": 0,
         "llm_calls": 0,
         "untouched": [
+            "dialogue.db",
             "dialogue.json",
             "thought.json",
             "arona.json",
@@ -415,7 +439,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.restore:
         restore_memory(Path(args.restore), memory_dir)
         return
-    dest = backup_memory(memory_dir, data_dir)
+    dest = backup_memory(memory_dir, data_dir, dialogue_paths=None if args.data_dir else config.dialogue_paths())
     if args.backup_only:
         return
     try:

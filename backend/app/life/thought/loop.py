@@ -164,7 +164,15 @@ async def _think(
     trigger = decision.queued or PendingTrigger(
         kind=decision.kind, focus_id=decision.focus_id
     )
-    ctx = source_context if source_context is not None else gather_context(state, now, trigger)
+    conversation = getattr(getattr(state, "orchestrator", None), "conversations", None)
+
+    def version():
+        return getattr(conversation, "epoch", 0), getattr(conversation, "changes", 0)
+
+    initial = version()
+    ctx = source_context if source_context is not None else await asyncio.to_thread(gather_context, state, now, trigger)
+    if version() != initial:
+        return ""
     sources = select_sources(trigger, now, inner, ledger, ctx)
     if sources.cancelled or not (sources.text or "").strip():
         logger.info("thought sources cancelled kind=%s", decision.kind)
@@ -183,6 +191,8 @@ async def _think(
         caller = client.complete
     system = _thought_system(state)
     raw = await _invoke(caller, sources.text, system=system)
+    if version() != initial:
+        return ""
     parsed = parse_inner(raw)
     if parsed is None:
         logger.info("thought parse failed")
@@ -193,6 +203,8 @@ async def _think(
             _second_user(sources.text, parsed, ctx, now),
             system=second_hop_system(**_thought_kwargs(state)),
         )
+        if version() != initial:
+            return ""
         second = parse_inner(second_raw)
         if second is None:
             logger.info("thought second hop failed; keeping the first")
@@ -425,7 +437,7 @@ def _qq_connected(state: "AppState") -> bool:
 def _teacher_just_spoke(state: "AppState", now: datetime) -> bool:
     journal = getattr(state, "journal", None)
     latest: datetime | None = None
-    for entry in getattr(journal, "entries", []) or []:
+    for entry in journal.visible_entries() if hasattr(journal, "visible_entries") else getattr(journal, "entries", []):
         if str(getattr(entry, "kind", "") or "") != "teacher_interrupt":
             continue
         if str(getattr(entry, "summary", "") or "") != TEACHER_OPENED_SUMMARY:

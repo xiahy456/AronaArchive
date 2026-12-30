@@ -31,7 +31,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 sys.path.insert(0, str(BACKEND_DIR / "scripts"))
 
 import eval_lover_message as ev  # noqa: E402
-from app.config import AppConfig, PlannerConfig, load_config  # noqa: E402
+from app.config import PlannerConfig, load_config  # noqa: E402
 from app.draft import emotion_item, text_item  # noqa: E402
 from app.emoji_catalog import emoji_catalog  # noqa: E402
 from app.planner.schema import IntentCard  # noqa: E402
@@ -97,6 +97,7 @@ def test_sandbox_config_redirects_stores() -> None:
         assert config.life.enabled is False
         assert config.knowledge.enabled is True
         assert config.memory_v2.enabled is True
+        assert Path(config.conversation.persist_path) == root / "data" / "memory" / "dialogue.db"
         for raw in (
             config.knowledge.corpus_dir,
             config.knowledge.chroma_path,

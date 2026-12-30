@@ -121,7 +121,7 @@ public:
     void sendGlanceFrame(const QString& requestId, const QString& imageBase64);
     void sendGlanceRefused(const QString& requestId);
 
-    // 清空会话
+    // 重置桌面和 QQ 共享的当前上下文，保留原始对话、记忆和关系。
     void clearSession();
 
     // 获取统计信息

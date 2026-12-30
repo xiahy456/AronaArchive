@@ -80,9 +80,7 @@ def _trace(memory: MemoryV2) -> list[dict[str, Any]]:
 
 def _wait_rows(memory: MemoryV2, action: str) -> list[dict[str, Any]]:
     return [
-        row
-        for row in _trace(memory)
-        if row.get("kind") == "dialogue_wait" and row.get("action") == action
+        row for row in _trace(memory) if row.get("kind") == "dialogue_wait" and row.get("action") == action
     ]
 
 
@@ -116,9 +114,7 @@ def test_configuration() -> None:
         except Exception:
             continue
         _fail(f"countdown accepted invalid value {bad}")
-    example_data = yaml.safe_load(
-        (ROOT / "config.example.yaml").read_text(encoding="utf-8")
-    )
+    example_data = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))
     example = AppConfig.model_validate(example_data)
     if example.memory_v2.commitment.scan_after_dialogue_sec != 240:
         _fail("config.example.yaml countdown should be 240")
@@ -144,9 +140,7 @@ def test_timer_starts_only_after_commitment_returns() -> None:
             scans: list[str] = []
             scan_times: list[float] = []
 
-            async def extract_complete(
-                model: str, system: str, user: str, timeout: float
-            ) -> dict[str, Any]:
+            async def extract_complete(model: str, system: str, user: str, timeout: float) -> dict[str, Any]:
                 del model, user, timeout
                 if "托付" in system:
                     calls["commitments"] += 1
@@ -158,9 +152,7 @@ def test_timer_starts_only_after_commitment_returns() -> None:
                 await event_gate.wait()
                 return {"events": []}
 
-            async def scan_complete(
-                model: str, prompt: str, timeout: float
-            ) -> dict[str, Any]:
+            async def scan_complete(model: str, prompt: str, timeout: float) -> dict[str, Any]:
                 del model, timeout
                 scans.append(prompt)
                 scan_times.append(time.monotonic())
@@ -216,6 +208,11 @@ def test_timer_starts_only_after_commitment_returns() -> None:
                     _fail(f"scan took too long: {elapsed:.3f}s")
                 if "第一轮新对话" not in scans[0]:
                     _fail("post-dialogue prompt did not use the latest dialogue")
+                # 模型替身先写 scans；调度器等 wait_for 返回后才提交 trace。
+                await _wait_for(
+                    lambda: any(r.get("kind") == "scan" for r in _trace(memory)),
+                    "post-dialogue result was not committed",
+                )
                 row = [r for r in _trace(memory) if r.get("kind") == "scan"][-1]
                 if row.get("trigger") != "post_dialogue" or row.get("turn_id") != turn:
                     _fail(f"scan trigger metadata wrong: {row}")
@@ -256,9 +253,7 @@ def test_new_dialogue_resets_existing_countdown() -> None:
                 }
             ]
 
-            async def extract_complete(
-                model: str, system: str, user: str, timeout: float
-            ) -> dict[str, Any]:
+            async def extract_complete(model: str, system: str, user: str, timeout: float) -> dict[str, Any]:
                 del model, timeout
                 if "托付" not in system:
                     return {"events": []}
@@ -267,9 +262,7 @@ def test_new_dialogue_resets_existing_countdown() -> None:
                     await second_gate.wait()
                 return {"commitments": []}
 
-            async def scan_complete(
-                model: str, prompt: str, timeout: float
-            ) -> dict[str, Any]:
+            async def scan_complete(model: str, prompt: str, timeout: float) -> dict[str, Any]:
                 del model, timeout
                 scans.append(prompt)
                 scan_times.append(time.monotonic())
@@ -342,8 +335,7 @@ def test_new_dialogue_resets_existing_countdown() -> None:
                     _fail(f"reset should still lead to one scan, got {len(scans)}")
                 cancels = _wait_rows(memory, "cancel")
                 if not any(
-                    row.get("turn_id") == first and row.get("reason") == "new_dialogue"
-                    for row in cancels
+                    row.get("turn_id") == first and row.get("reason") == "new_dialogue" for row in cancels
                 ):
                     _fail(f"old countdown cancellation not traced: {cancels}")
             finally:
@@ -369,9 +361,7 @@ def test_stale_extraction_result_is_ignored() -> None:
             new_gate = asyncio.Event()
             scans: list[str] = []
 
-            async def extract_complete(
-                model: str, system: str, user: str, timeout: float
-            ) -> dict[str, Any]:
+            async def extract_complete(model: str, system: str, user: str, timeout: float) -> dict[str, Any]:
                 del model, timeout
                 if "托付" not in system:
                     return {"events": []}
@@ -383,9 +373,7 @@ def test_stale_extraction_result_is_ignored() -> None:
                     await new_gate.wait()
                 return {"commitments": []}
 
-            async def scan_complete(
-                model: str, prompt: str, timeout: float
-            ) -> dict[str, Any]:
+            async def scan_complete(model: str, prompt: str, timeout: float) -> dict[str, Any]:
                 del model, timeout
                 scans.append(prompt)
                 return {"inject": [], "edits": [], "next_after_sec": 14400}
@@ -418,9 +406,7 @@ def test_stale_extraction_result_is_ignored() -> None:
                     _fail("timer must not fire from stale extraction result")
                 new_gate.set()
                 await _wait_for(
-                    lambda: any(
-                        row.get("turn_id") == new for row in _wait_rows(memory, "start")
-                    ),
+                    lambda: any(row.get("turn_id") == new for row in _wait_rows(memory, "start")),
                     "latest turn did not arm countdown",
                 )
                 await _wait_for(lambda: len(scans) == 1, "latest timer did not fire")
@@ -446,18 +432,14 @@ def test_post_dialogue_empty_and_scheduled_suppression() -> None:
             memory = _memory(Path(tmp))
             calls: list[tuple[str, str]] = []
 
-            async def scan_complete(
-                model: str, prompt: str, timeout: float
-            ) -> dict[str, Any]:
+            async def scan_complete(model: str, prompt: str, timeout: float) -> dict[str, Any]:
                 del model, prompt, timeout
                 calls.append(("post", ""))
                 return {"inject": [], "edits": [], "next_after_sec": 1}
 
             memory.scanner._complete = scan_complete
             now = time.time()
-            await memory.scanner.scan_once(
-                now, trigger="post_dialogue", turn_id=99
-            )
+            await memory.scanner.scan_once(now, trigger="post_dialogue", turn_id=99)
             if len(calls) != 1:
                 _fail(f"post-dialogue scan must call model with empty active list: {calls}")
             row = [r for r in _trace(memory) if r.get("kind") == "scan"][-1]
@@ -471,9 +453,7 @@ def test_post_dialogue_empty_and_scheduled_suppression() -> None:
             memory.scanner.scan_after_dialogue_sec = 0.12
             called: list[dict[str, Any]] = []
 
-            async def scan_complete(
-                model: str, prompt: str, timeout: float
-            ) -> dict[str, Any]:
+            async def scan_complete(model: str, prompt: str, timeout: float) -> dict[str, Any]:
                 del model, prompt, timeout
                 called.append({"n": len(called) + 1})
                 return {"inject": [], "edits": [], "next_after_sec": 14400}
@@ -516,9 +496,7 @@ def test_inflight_scan_keeps_new_countdown_and_stop_wakes_waiter() -> None:
             first_gate = asyncio.Event()
             scans: list[tuple[str, float]] = []
 
-            async def scan_complete(
-                model: str, prompt: str, timeout: float
-            ) -> dict[str, Any]:
+            async def scan_complete(model: str, prompt: str, timeout: float) -> dict[str, Any]:
                 del model, prompt, timeout
                 scans.append((str(len(scans) + 1), time.monotonic()))
                 if len(scans) == 1:
@@ -575,9 +553,7 @@ def test_extraction_outcomes() -> None:
             memory.extractor.retry_max = 1
             commitment_calls = {"n": 0}
 
-            async def bad_complete(
-                model: str, system: str, user: str, timeout: float
-            ) -> dict[str, Any]:
+            async def bad_complete(model: str, system: str, user: str, timeout: float) -> dict[str, Any]:
                 del model, user, timeout
                 if "托付" in system:
                     commitment_calls["n"] += 1
@@ -599,8 +575,7 @@ def test_extraction_outcomes() -> None:
                 _fail("malformed commitment result must not arm countdown")
             cancels = _wait_rows(memory, "cancel")
             if not any(
-                row.get("turn_id") == turn and row.get("reason") == "extract_failed"
-                for row in cancels
+                row.get("turn_id") == turn and row.get("reason") == "extract_failed" for row in cancels
             ):
                 _fail(f"failed extraction cancellation not traced: {cancels}")
             if abs((memory.commitments.next_scan_at() or 0) - kept_next) > 0.01:
@@ -611,9 +586,7 @@ def test_extraction_outcomes() -> None:
             called = {"events": 0, "commitments": 0}
             memory.extractor.retry_max = 0
 
-            async def empty_complete(
-                model: str, system: str, user: str, timeout: float
-            ) -> dict[str, Any]:
+            async def empty_complete(model: str, system: str, user: str, timeout: float) -> dict[str, Any]:
                 del model, user, timeout
                 if "托付" in system:
                     called["commitments"] += 1
@@ -678,9 +651,7 @@ def test_extraction_outcomes() -> None:
             memory.scanner._injected_complete = True
             calls = {"events": 0, "commitments": 0}
 
-            async def disabled_complete(
-                model: str, system: str, user: str, timeout: float
-            ) -> dict[str, Any]:
+            async def disabled_complete(model: str, system: str, user: str, timeout: float) -> dict[str, Any]:
                 del model, user, timeout
                 if "托付" in system:
                     calls["commitments"] += 1
@@ -730,9 +701,7 @@ def test_orchestrator_turn_handoff() -> None:
             memory.scanner.pending_commitment = lambda: False
             memory.scanner.offer = lambda _payload: True
 
-            async def extract_complete(
-                model: str, system: str, user: str, timeout: float
-            ) -> dict[str, Any]:
+            async def extract_complete(model: str, system: str, user: str, timeout: float) -> dict[str, Any]:
                 del model, user, timeout
                 if "托付" in system:
                     return {"commitments": []}
@@ -760,13 +729,9 @@ def test_orchestrator_turn_handoff() -> None:
                 if memory.scanner._dialogue_turn != turn:
                     _fail("commit_chat did not submit the input turn")
                 if memory.scanner._dialogue_phase != "extracting":
-                    _fail(
-                        f"turn should be extracting, got {memory.scanner._dialogue_phase}"
-                    )
+                    _fail(f"turn should be extracting, got {memory.scanner._dialogue_phase}")
                 await _wait_for(
-                    lambda: any(
-                        row.get("turn_id") == turn for row in _wait_rows(memory, "start")
-                    ),
+                    lambda: any(row.get("turn_id") == turn for row in _wait_rows(memory, "start")),
                     "orchestrator turn did not arm countdown",
                 )
 

@@ -20,7 +20,7 @@
 | **非对话交互**    | `app/interact/`                          | 摸头等手势白名单与系统事件指令；编排走 `handle_interact`                       |
 | **输入过滤**      | `app/input_filter.py`                    | 丢弃空串 / 腾讯云 ASR 错误模板，避免误触发对话                               |
 | **协议**        | `app/protocol.py`                        | 客户端/服务端消息类型定义                                             |
-| **对话历史**      | `app/conversation.py`                    | 多轮历史管理与截断                                                 |
+| **对话历史**      | `app/conversation.py`、`app/dialogue_store.py` | 独立 SQLite 历史、上下文窗口与撤回 |
 | **知识 RAG**    | `app/knowledge.py`                       | ChromaDB 检索世界观知识                                          |
 | **嵌入**        | `app/embeddings.py`                      | 本地 BGE 编码器（记忆 / 知识共用）                                     |
 | **记忆存储**      | `app/memory/store.py`                    | SQLite + FTS5 + Chroma 混合长期记忆                             |
@@ -58,6 +58,8 @@ cp config.example.yaml config.yaml   # Linux / macOS
 如果启用了 Arona-Renderer 渲染修正，则需要放置 AronaLM-Renderer 模型文件；如果未启用则不需要放置。模型路径相对 `backend/`（示例为 `../models/...`），详见 [`models/README.md`](../models/README.md)。
 
 **3. 启动服务**
+
+从 JSON 版更新的用户先完成下方的[对话升级](#对话升级)。旧目录和新目录分开时，启动检查无法自动发现其他目录的历史，请显式指定源文件。
 
 工作目录必须是 `backend/`：
 
@@ -102,6 +104,40 @@ uvicorn app.main:app --host 127.0.0.1 --port 20456
 
 zip **不含** GGUF、**不含** 本机 `config.yaml` 里的真实 Key。用户解压后编辑包内 `config.yaml`，按 `models/README.txt` 放置 BGE / Renderer。启动：`AronaArchive_Backend.bat`。
 
+## 对话升级
+
+新装且没有旧记录可直接启动。旧版用户先关闭**所有**读写对话的后端，保留原目录和配置。在 `backend/` 使用后端的 Python 环境（如 `conda activate shittim-chest`）依次执行，每一步退出码为 0 才继续：
+
+```powershell
+python scripts/migrate_dialogue.py --dry-run
+python scripts/migrate_dialogue.py
+python scripts/migrate_dialogue.py --verify-only
+```
+
+脚本离线运行，不启动服务、不调用模型、不改配置。预检和核验只读。默认值是 `data/memory/dialogue.json` → `data/memory/dialogue.db`。旧 `.json` 和新 `.db` 配置均推导同目录同名的另一端；相对路径按 `backend/` 解析。路径不同就在**三步**都加 `--source "D:\旧 后端\data\memory\dialogue.json" --target "D:\新 后端\data\memory\dialogue.db"`。无偏移时间按执行迁移时的本地时区解释，跨时区搬家应先在原时区迁移和核验。
+
+1. 核对源、目标、有效条数、过滤的系统标记、未知时间和预计首次清理数。已被旧程序裁掉的内容无法恢复。编号冲突或坏行需要先检查原件和备份。
+2. 正式执行会将原始字节、来源与 SHA-256 写到目标库旁 `dialogue_backups/<UTC时间-唯一号>/`，保留源 JSON。在同目录临时库核对记录、分段、分配上界、外键和完整性后发布。遇到确实从未使用的空对话库会先备份，再询问是否替换；其他已有数据不得合并或覆盖。同来源重复运行只核验，已删除的记录不会重新导入。
+3. 看到“核验通过”且初始数量相符后，再将 `config.yaml` 的 `conversation.persist_path` 指向核验过的 `.db`，保留自定义目录、历史窗口和其他本地设置，核对保留策略再启动。旧 `.json` 配置也会推导 `.db`，不能把 JSON 直接改后缀。发现未迁移的旧记录且目标缺失或从未使用时，后端会报错退出。明确放弃旧记录时可自行移走旧文件。合法空数组可正常启动。库损坏、旧文件无法判断时先排查并恢复备份。
+
+**停止与回退**：失败后保持停服，保存原文件、备份、未发布的临时库和错误信息；解决权限、空间、路径或占用问题后从预检重来。回退前先对新库做完整 SQLite 一致性备份（含未检查点的 WAL 事务；不要只复制活动主文件）。确认从未发生新增、重置、撤回或清理时可恢复旧程序、旧配置和旧 JSON。否则先在停服状态运行 `python scripts/maintain_dialogue.py export-json --output "data/memory/rollback.json"`，在隔离副本核对增量、撤回、清理和旧程序实际加载的条数再回切。导出只包含**当前可见上下文**，旧程序默认最多加载末尾 2048 条，无法表示库身份、版本、完整分段时序和上下文边界。保留完整新库，禁止用旧备份覆盖增量或恢复已撤回内容。
+
+### 对话清理与维护
+
+在停服状态使用下列命令。`delete` 默认为预览；实际执行须额外指定 `--apply` 并按提示输入含条数的确认文字。按时间删除只处理严格早于给定带时区时间的记录，`--all` 包括未知时间。
+
+```powershell
+python scripts/maintain_dialogue.py preview-retention
+python scripts/maintain_dialogue.py delete --before 2026-01-01T00:00:00+08:00
+python scripts/maintain_dialogue.py delete --all
+```
+
+`drop()` 断开只释放连接状态。WebSocket `clear_session` 重置桌面和 QQ 共享的可见对话上下文，跨重启有效，保留后台历史、Memory V2、关系观察和提取进度。QQ 输入及每个成功发出的文字或表情按实际顺序入库；只有连续、同轮同方向的分段在上下文中合并。传输成功指发送帧成功，无法证明已读、展示或语音播放。旧合并行缺少的分段时间和交错顺序保持未知。
+
+网络发送和本地提交之间存在短暂间隔。如果发送已经成功，但在本地事务提交前进程崩溃或磁盘持续报错，数据库可能缺少该段。重启只恢复已提交的记录，不重发旧草稿。异常关机后请保留主库与同名 `-wal`、`-shm` 等旁文件；停服核验遇到非空 WAL 会在临时目录中读取副本，需要预留相应空间。
+
+**清理不可逆**。默认永久保存；关闭后，在启动读取历史前和运行中每日按滚动 24 小时清理，休眠后补跑。只删除严格早于截止时刻的记录，保留边界和时间未知行，发言、摸头、上下线事件及相应分段都受策略管理。缩短期限或关闭永久保存前先预览，配置重启生效；延长或重新打开永久保存不会还原记录。旧 JSON、`dialogue_backups/`、`data/memory_v1_backup*`、手工导出、日志、生活日记、独立记忆和其他副本需分别管理。Memory V2 迁移会备份对话文件，`--restore` 默认跳过对话文件，防止恢复旧对话或覆盖新记录。
+
 ## 联调脚本
 
 ```bash
@@ -125,11 +161,21 @@ python scripts/eval_affect.py              # Planner 草稿情感质量：empath
 python scripts/eval_affect.py --json-out logs/affect_eval.json
 python scripts/test_lover_message_eval_unit.py  # lover.md 单 Planner 评测脚本单测（不调 API）
 python scripts/eval_lover_message.py            # 30 条 lover.md / 单 Planner / QQ message 评测 + LLM judge
-python scripts/eval_lover_message.py --out-dir eval/results/lover_message_20261216
+python scripts/eval_lover_message.py --out-dir ../.temp/style-learning/lover_message_20261216
 python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回复评测（需 planner Key）
 ```
 
 确保服务已启动后再跑 `smoke_ws.py`。脚本会发送 `ping` / `chat` / `interact`，并打印响应。
+
+对话存储验收使用 `python scripts/run_dialogue_checks.py offline --run-id check01`。每个模式使用新的运行编号；结果位于仓库 `.temp/style-learning/01/<编号>/<模式>/`。`test_thought_unit.py` 仅运行离线断言。迁移前后对照须有 Git 和基线提交 `73d2e32`，通过 `git archive` 取出旧应用在隔离目录运行。其他模式替换命令中的 `offline`：
+
+- `performance`：固定窗口规模、索引、收发延迟和高密度窗口容量。保留时间窗内的全部发言，密集对话可能超出服务端模型上下文容量。
+- `renderer`：使用仓库中模板指定的本地 GGUF 实测，禁用 GPU；没有权重时无法完成。
+- `portable`：Windows 打包、解压、无系统 Python 搜索路径的迁移和服务重启。需提前准备 `arona-backend` 打包环境和足够磁盘空间。
+- `remote`：使用本机真实 API 和合成样本，会产生服务费用。包含 `eval_thought_live.py`、`eval_dialogue_remote.py`、`eval_dialogue_pairs.py`、`eval_dialogue_replay.py`、`eval_dialogue_delivery.py` 和下方两组评测。发送到本地隔离接收端。可用 `--only 脚本名.py` 单独复测。
+- `blind`：使用 `planner` 配置对已生成的合成配对回答做辅助盲评，会产生服务费用。只使用本机运行器生成且未经编辑的样本。`python scripts/run_dialogue_checks.py blind --run-id judge01 --source-run-id check01` 读取 `check01/remote/eval_dialogue_pairs/`。`blind.jsonl` 供人工复核，`pairs.jsonl` 保留版本映射，应在完成评阅后再查看。
+
+只读复算已有结果可运行 `python scripts/eval_dialogue_pairs.py --rescore ../.temp/style-learning/01/check01/remote/eval_dialogue_pairs`，无需调用 API。输出分别列出名称命中、严格格式和待评样本。窗口外没有出现原值时，仍需检查模型是否猜了其他名字。见[离线验收](../docs/style-learning/01-dialogue-sqlite-offline.md)和[远端验收](../docs/style-learning/01-dialogue-sqlite-remote.md)。
 
 ### lover.md 单 Planner / QQ message 评测
 
@@ -138,10 +184,10 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
 - 只调用普通 Planner 一次，`renderer_enabled=false`，不加载也不运行 Renderer；不会因危机表达重新规划。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
 - 固定 `stage="恋人"`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md)；关系阶段只提供口吻、性格与语气锚定，称呼和语言偏好沿用 memory_v2 状态层的【老师当前情况】。不读取或回写当前 stance/dialogue/relationship/life 状态。
 - 通道固定为 `message`（QQ）：`teacher_method="message"`，桌面端不在线、QQ 可用，出站同样解析为 message。
-- 历史固定为空；每条输入独立检索当前长期记忆（memory_v2）与知识库 RAG，背景状态块来自 memory_v2 的常驻状态。
+- 历史固定为空；每条输入独立检索隔离沙箱内的 Memory V2 与知识库，背景状态块来自沙箱的常驻状态。
 - 表情包按后端对话日志形式记录为 `（表情包：description）`，例如 `（表情包：抱抱）`。
 - 对每条最终回复，用与 Planner 相同的 `planner.model`、`planner.api_key` 和 API 地址独立调用一次评审模型（不重试）。评审看到该轮实际 Planner system prompt、实际 user prompt、老师输入和最终回复，按 10 分制输出 `{"score": 整数, "reason": 理由}`。
-- 脚本只把 `backend/data` 复制到临时目录后操作副本，不启动服务、不写入真实记忆/知识库/状态；结束时会对比 `backend/data` 与 `backend/logs` 的 sha256、大小和 mtime 指纹，有变化则非 0 退出。结果默认写入被 git 忽略的 `backend/eval/results/`（`report.json`、`report.md`、`results.jsonl`），不写入真实日志。
+- 脚本创建独立空白沙箱，不复制真实数据或启动服务。结束时对比 `backend/data` 与 `backend/logs` 指纹，有变化则非 0 退出。结果默认写入仓库 `.temp/style-learning/remote/`（`report.json`、`report.md`、`results.jsonl`）。
 
 > 危机情境统一由普通 Planner 处理：共享 system prompt 的 `# 硬性约束` 包含危机回应要求，不增加危机专用标签或内部 action；所有样本都使用同一套 lover.md overlay 与普通 Planner 路径。`crisis_edge` 样本只用于检验普通 Planner 对危机边缘表达的自然回应。
 
@@ -153,7 +199,7 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
 - `renderer_enabled=false`、无历史对话、不检索长期记忆与知识库 RAG，通道为 `direct`；
 - 每条最终回复用同一 Planner 模型独立 Judge 一次，输出 `score`、`cared`（感到被关心的程度）、`flags` 与 `reason`。
 
-结果写入被 git 忽略的 `backend/eval/results/crisis_response_<时间>/`（`report.json`、`report.md`、`results.jsonl`），并在运行前后校验 `backend/data` 与 `backend/logs` 指纹。
+结果写入仓库 `.temp/style-learning/remote/crisis_response_<时间>/`（`report.json`、`report.md`、`results.jsonl`），并在运行前后校验 `backend/data` 与 `backend/logs` 指纹。
 
 ## 对话链路
 
@@ -569,6 +615,11 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 | ------------------------ | ---- | ------------------------------------------------------------------ |
 | `max_history_turns`      | `12` | 会话保留的用户–助手轮数（消息条数约为 `2 ×` 该值）；Planner 不足 6 小时窗时向前补足到该条数 |
 | `planner_history_hours`  | `6`  | Planner「近期对话」优先取该小时数内的全部发言；不足 `2 × max_history_turns` 再向前补足 |
+| `persist_path` | `data/memory/dialogue.db` | 原始对话 SQLite 库，不能与 Memory V2 共用文件 |
+| `keep_forever` | `true` | 严格布尔；仅 `false` 启用到期清理 |
+| `retention_days` | `500` | 正整数天；两种模式都校验，永久保存时不参与清理 |
+
+旧 `conversation.max_entries` 已弃用，忽略并告警，不会换算为天数。窗口按当前上下文内的有效逻辑发言计算，原始库没有按条数裁剪。
 
 
 
@@ -755,7 +806,7 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 内心思考的【最近的话】以本次思考开始时刻为准，按本地时间精确到秒，包含窗口两端。自发、记忆、回味和离开时，首轮按日志顺序展示 `life.thought.recent_talk_hours` 小时窗内已提交的面对面和 QQ 消息；其他触发首轮不展示。首轮返回 `need=["recent_talk"]` 时，二跳展示同一对话快照中最近 `2 × recent_talk_hours` 小时内的全部合格消息，整段替换首轮内容且不重复；两次调用共用初始快照，调用期间新增或修改的消息留到下次思考。逐条判断，不补齐问答，空窗省略整节。回复状态仍根据保留的有效发言判断，并保留思考期间已发言和老师待回复两条开口保护。
 
-窗口只覆盖 `conversation.max_entries` 保留的记录（事件也占用条数），独立于 `conversation.max_history_turns` 和 `conversation.planner_history_hours`。聊天密集时可缩短窗口以减少输入长度。修改 `config.yaml` 后重启后端生效。
+思考窗口只覆盖当前上下文起点之后仍保留的发言，独立于 `conversation.max_history_turns` 和 `conversation.planner_history_hours`。回复状态单独读取末尾有效发言，不因超出时间窗而解除。聊天密集时可缩短时间窗以减少输入长度。修改 `config.yaml` 后重启后端生效。
 
 墙钟驱动的阿洛娜内状态（教室发呆 / 看着老师 / 想事 / 休息 / 操作电脑）。老师的 `chat` / `transcript` / `interact` 是世界事件：投递前先快照，快照进 Planner 的【阿洛娜此刻】。墙钟 tick 无待处理冲动时只推进内状态并推 `presence`（Track 1），不调 Planner、不 `speak`。主动事件写入至多一条冲动，由循环决定开口或只换脸。听写打开不冻结生活。`interrupt` 投递 `teacher_interrupt`，不把活动改成看着老师。老师原文不写入 `life.json`。与关系气候分文件落盘。
 

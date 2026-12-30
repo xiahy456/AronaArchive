@@ -492,7 +492,11 @@ async def _speak_impulse(
             summary = f"开口（{snapshot.kind}）"
             if line:
                 summary = f"{summary}：{line}"
-            journal.append("spoke", summary, now)
+            refs = getattr(orchestrator, 'last_initiate_refs', ())
+            if refs:
+                journal.append('spoke', summary, now, refs=refs)
+            else:
+                journal.append('spoke', summary, now)
         return True
     if result == "declined":
         clear_impulse(engine)
@@ -584,10 +588,14 @@ def schedule_impulse_delivery(
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return
-    loop.create_task(
+    task = loop.create_task(
         _deliver_safe(state, resolved, now),
         name="life-impulse",
     )
+    tasks = getattr(state, "impulse_tasks", None)
+    if tasks is not None:
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
 
 # Re-export simmer constant for tests.

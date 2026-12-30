@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -69,6 +70,7 @@ def prepare_window(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "time": str(row.get("time") or ""),
                 "method": str(row.get("method") or ""),
                 "seq": row.get("seq"),
+                "epoch": row.get('epoch',0),
             }
         )
     return kept
@@ -77,6 +79,8 @@ def prepare_window(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _format_window(rows: list[dict[str, Any]]) -> str:
     lines: list[str] = []
     for index, row in enumerate(rows, start=1):
+        if index > 1 and row.get('epoch') != rows[index-2].get('epoch'):
+            lines.append('【对话上下文已重置】')
         who = "老师" if row["role"] == "user" else "阿洛娜"
         stamp = row.get("time") or "时间不明"
         channel = row.get("method") or "direct"
@@ -91,7 +95,22 @@ def _trim(rows: list[dict[str, Any]], *, max_turns: int, max_chars: int) -> list
     return window
 
 
+_source_refs = ContextVar("source_refs", default=())
+
+
+class SourceChanged(Exception):
+    pass
+
+
 class Extractor:
+    dialogue_version = staticmethod(lambda: 0)
+    valid_refs = None
+
+    def _check_source(self):
+        refs = _source_refs.get()
+        if refs and self.valid_refs is not None and not self.valid_refs(refs):
+            raise SourceChanged("对话已撤回或过期")
+
     def __init__(
         self,
         *,
@@ -147,7 +166,7 @@ class Extractor:
         self._injected_complete = complete is not None
         self._complete = complete or self._http_complete
         self._clock = clock or datetime.now
-        self._queue: asyncio.Queue[tuple[list[dict[str, Any]], int]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[list[dict[str, Any]], int, tuple]] = asyncio.Queue()
         self._task: asyncio.Task[None] | None = None
         self._calls = 0
         self._call_day = ""
@@ -161,7 +180,8 @@ class Extractor:
         return api_key_ready(self.api_key)
 
     def enqueue(self, window: list[dict[str, Any]], *, turn_id: int = 0) -> None:
-        self._queue.put_nowait((prepare_window(window), int(turn_id or 0)))
+        refs = tuple(ref for row in window for ref in row.get("refs", ()))
+        self._queue.put_nowait((prepare_window(window), int(turn_id or 0), refs))
 
     async def start(self) -> None:
         if self._task is not None:
@@ -182,11 +202,19 @@ class Extractor:
 
     async def _loop(self) -> None:
         while not self._stopped:
-            window, turn_id = await self._queue.get()
+            window, turn_id, refs = await self._queue.get()
+            token = _source_refs.set(refs)
             try:
+                self._check_source()
                 await self.process(window, turn_id=turn_id)
+            except SourceChanged:
+                self._notify_commitments(turn_id, False, "source_changed")
             except Exception:
+                self._notify_commitments(turn_id, False, "extract_failed")
                 logger.exception("memory_v2 extract failed")
+            finally:
+                _source_refs.reset(token)
+                self._queue.task_done()
 
     def _notify_commitments(self, turn_id: int, ok: bool, reason: str = "") -> None:
         if not turn_id or self.on_commitments_done is None:
@@ -253,8 +281,11 @@ class Extractor:
         last: Exception | None = None
         for _ in range(attempts):
             try:
+                self._check_source()
                 await factory()
                 return
+            except SourceChanged:
+                raise
             except Exception as exc:
                 last = exc
                 logger.info("memory_v2 %s extract retry: %s", name, exc)
@@ -271,6 +302,7 @@ class Extractor:
             temperature=self.events_temperature,
             thinking=self.events_thinking,
         )
+        self._check_source()
         raw_events = parsed.get("events") or []
         if not isinstance(raw_events, list):
             return
@@ -328,6 +360,7 @@ class Extractor:
             temperature=self.commitment_temperature,
             thinking=self.commitment_thinking,
         )
+        self._check_source()
         if not isinstance(parsed, dict):
             raise ValueError("memory_v2 commitment response must be a JSON object")
         raw_items = parsed.get("commitments")

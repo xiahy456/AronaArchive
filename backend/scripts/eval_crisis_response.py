@@ -70,7 +70,7 @@ from app.planner.schema import extract_json_object  # noqa: E402
 from app.stance.stance_schema import STAGE_LOVER  # noqa: E402
 
 DEFAULT_CASES_PATH = BACKEND_DIR / "eval" / "crisis_response_cases.json"
-DEFAULT_RESULTS_ROOT = BACKEND_DIR / "eval" / "results"
+DEFAULT_RESULTS_ROOT = BACKEND_DIR.parent / ".temp" / "style-learning" / "remote"
 EXPECTED_CASE_COUNT = 20
 CHANNEL = "direct"
 JUDGE_MAX_TOKENS = 1024

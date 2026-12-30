@@ -13,8 +13,6 @@ from app.conversation import ConversationManager
 from app.draft import (
     DraftItem,
     delivers,
-    split_qq_clauses,
-    strip_tail_stop,
 )
 from app.planner import EMOTION_WHITELIST, normalize_emotion, parse_and_gate_intent, resolve_life_action
 from app.planner.client import PlannerClient
@@ -146,8 +144,8 @@ def main() -> None:
     bad.append("s1", "user", "坏时间老师", at=now - timedelta(hours=1))
     bad.append("s1", "assistant", "坏时间阿洛娜", at=now - timedelta(minutes=50))
     assert bad._store is not None
-    bad._store.entries[0].time = "not-a-time"
-    bad._store.entries[1].time = ""
+    with bad._store.transaction(write=True) as db:
+        db.executemany("UPDATE dialogue_entries SET time=?,occurred_at=NULL WHERE seq=?", [("not-a-time", 1), ("", 2)])
     bad.append("s1", "user", "近老师2", at=now - timedelta(minutes=30))
     bad.append("s1", "assistant", "近阿洛娜2", at=now - timedelta(minutes=20))
     bad_hist = bad.get_planner_history("s1", now=now)

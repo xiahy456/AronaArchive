@@ -25,7 +25,6 @@ from typing import TYPE_CHECKING
 
 from ...config import DEFAULT_RECENT_TALK_HOURS
 from ..journal import journal_of
-from .schema import is_thought_history_marker
 from .sources import SourceContext, TalkMessage
 from .store import PendingTrigger
 
@@ -46,7 +45,7 @@ def gather_context(
     glance_at = None
     teacher_at = None
     if journal is not None:
-        for entry in getattr(journal, "entries", []) or []:
+        for entry in journal.visible_entries() if hasattr(journal, "visible_entries") else getattr(journal, "entries", []):
             text = str(getattr(entry, "summary", "") or "").strip()
             kind = str(getattr(entry, "kind", "") or "")
             if text:
@@ -157,55 +156,25 @@ def _memory_text(state: "AppState", trigger: PendingTrigger) -> str:
     return ""
 
 
-def _local_second(at: datetime) -> datetime:
-    if at.tzinfo is not None:
-        at = at.astimezone().replace(tzinfo=None)
-    return at.replace(microsecond=0)
-
-
 def _dialogue(
     state: "AppState", now: datetime, hours: float
 ) -> tuple[tuple[TalkMessage, ...], tuple[TalkMessage, ...], str]:
     conversation = getattr(getattr(state, "orchestrator", None), "conversations", None)
     if conversation is None:
         return (), (), ""
-    try:
-        entries = conversation.entries()
-    except Exception:
-        logger.exception("thought dialogue read failed")
-        return (), (), ""
+    recent, extended, tail = conversation.thought_window(now, hours)
+    status = ""
+    if tail and tail[-1].role == "user":
+        status = "unanswered"
+    elif len(tail) > 1 and tail[-2].role == "user":
+        status = "answered"
 
-    anchor = _local_second(now)
-    window_seconds = float(hours) * 3600
-    extended_seconds = window_seconds * 2
-    messages: list[TalkMessage] = []
-    extended: list[TalkMessage] = []
-    dialogue_state = ""
-    for entry in entries:
-        role = entry.role
-        content = (entry.content or "").strip()
-        if role not in {"user", "assistant"} or not content or is_thought_history_marker(content):
-            continue
+    def messages(rows):
+        return tuple(TalkMessage(e.role, e.content,
+                                 datetime.fromtimestamp(e.occurred_at).replace(microsecond=0),
+                                 e.method) for e in rows)
 
-        # 回复状态取决于日志末尾的有效发言，过期或缺失时间都不解除待回复状态。
-        if role == "user":
-            dialogue_state = "unanswered"
-        else:
-            dialogue_state = "answered" if dialogue_state == "unanswered" else ""
-
-        try:
-            at = _local_second(datetime.fromisoformat((entry.time or "").strip()))
-        except (ValueError, OverflowError, OSError):
-            continue
-        age = (anchor - at).total_seconds()
-        if age < 0:
-            continue
-        if age <= extended_seconds:
-            message = TalkMessage(role, content, at, entry.method)
-            extended.append(message)
-            if age <= window_seconds:
-                messages.append(message)
-    return tuple(messages), tuple(extended), dialogue_state
+    return messages(recent), messages(extended), status
 
 
 def _goals(state: "AppState") -> tuple[tuple[str, str], ...]:

@@ -38,21 +38,13 @@ def _fail(msg: str) -> None:
     raise AssertionError(msg)
 
 
-class _FakeConversations:
-    def __init__(self) -> None:
-        self.messages: list[dict[str, str]] = []
+from app.conversation import ConversationManager
 
-    def get_history(self, session_id: str) -> list[dict[str, str]]:
-        _ = session_id
-        return list(self.messages)
 
-    def get_planner_history(self, session_id: str = "", *, now=None) -> list[dict[str, str]]:
-        _ = session_id, now
-        return list(self.messages)
-
-    def append(self, session_id: str, role: str, content: str, **kwargs) -> None:
-        _ = session_id, kwargs
-        self.messages.append({"role": role, "content": content})
+class _FakeConversations(ConversationManager):
+    @property
+    def messages(self):
+        return [dict(role=e.role, content=e.content) for e in self.entries()]
 
 
 class _FakePlanner:

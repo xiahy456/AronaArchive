@@ -75,9 +75,11 @@ async def review_day(
         logger.info("stance skip already recorded date=%s", date_key)
         return stance_state
 
-    day_text, has_dialogue = format_day_transcript(
-        getattr(state, "conversations", None), target
-    )
+    history = getattr(state, "conversations", None)
+    version = getattr(history, "changes", 0)
+    day_text, has_dialogue = await asyncio.to_thread(format_day_transcript, history, target)
+    if version != getattr(history, "changes", 0):
+        return stance_state
     if not has_dialogue:
         result = apply_day(
             stance_state,
@@ -98,6 +100,8 @@ async def review_day(
         history_days=cfg.history_days,
     )
     raw = await client.review(user_msg)
+    if version != getattr(history, "changes", 0):
+        return stance_state
     obs, parse_reason = parse_observation(raw)
     if obs is None:
         result = apply_day(
@@ -158,7 +162,8 @@ def format_day_transcript(
     """Build stage-decision transcript lines for one local day."""
     if conversations is None:
         return "", False
-    entries = getattr(conversations, "entries", lambda: [])()
+    start = datetime.combine(day, datetime.min.time())
+    entries = conversations.between(start.timestamp(), (start + timedelta(days=1)).timestamp())
     lines: list[str] = []
     for entry in entries:
         if not isinstance(entry, DialogueEntry):
@@ -167,7 +172,7 @@ def format_day_transcript(
             continue
         if entry.role not in {"user", "assistant"} and entry.kind != "touch":
             continue
-        stamp = _parse_time(entry.time)
+        stamp = datetime.fromtimestamp(entry.occurred_at)
         if stamp is None or stamp.date() != day:
             continue
         label = method_label(entry.method)
@@ -180,16 +185,6 @@ def format_day_transcript(
         elif entry.role == "assistant":
             lines.append(f"{prefix}阿洛娜：{entry.content}")
     return "\n".join(lines), bool(lines)
-
-
-def _parse_time(raw: str) -> datetime | None:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        return None
 
 
 def _commit(state: "AppState", store: StanceStore, stance: StanceState) -> None:

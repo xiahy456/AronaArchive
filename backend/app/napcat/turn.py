@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..draft import DraftItem
+from ..conversation import DialogueRound
 from ..orchestrator import ChatPlan
 
 
@@ -31,6 +32,7 @@ class QqPiece:
     text: str
     images: tuple[Any, ...] = ()
     message_id: str = ""
+    seq: int | None = None
 
 
 @dataclass
@@ -41,6 +43,9 @@ class QqTurn:
     draft: ChatPlan | None = None
     draft_covers: int = 0
     dialogue_turn: int = 0
+    record: DialogueRound | None = None
+    invalidated: int = 0
+    draft_version: int = 0
 
     def pending(self) -> bool:
         return any((piece.text or "").strip() or piece.images for piece in self.inputs)

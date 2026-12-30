@@ -52,7 +52,7 @@ async def napcat_endpoint(websocket: WebSocket, state: Any) -> None:
                 and data.get("echo")
                 and data.get("post_type") != "message"
             ):
-                link.complete_echo(data)
+                await link.receive_echo(data)
                 continue
             recall_id = friend_recall_from_event(data, link.user_qq_id)
             if recall_id is not None:
@@ -68,9 +68,10 @@ async def napcat_endpoint(websocket: WebSocket, state: Any) -> None:
                 len(inbound.images),
                 inbound.message_id or "-",
             )
-            await inbox.push(
-                inbound.text, inbound.images, message_id=inbound.message_id
-            )
+            async with state.context_gate:
+                await inbox.push(
+                    inbound.text, inbound.images, message_id=inbound.message_id
+                )
     except WebSocketDisconnect:
         logger.info("napcat disconnected")
     except Exception:

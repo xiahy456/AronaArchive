@@ -52,7 +52,8 @@ def should_record_history_marker(marker: str) -> bool:
 
 from .channel import format_channels, resolve_outbound_method
 from .config import AppConfig
-from .conversation import ConversationManager
+from .conversation import ConversationManager, DialogueRound
+from .computer_use.parallel import wait_for_chat_route
 from .draft import (
     DraftItem,
     delivers,
@@ -62,7 +63,7 @@ from .draft import (
     text_item,
 )
 from .image_input import ImagePayload
-from .interact import HISTORY_PAT_HEAD_MARKER, resolve_interact_action
+from .interact import resolve_interact_action
 from .knowledge import KnowledgeRetriever
 from .life.state import InnerState
 from .life.thought.schema import is_thought_history_marker
@@ -331,16 +332,6 @@ class Orchestrator:
             logger.exception("arona memory lines failed")
             return []
 
-    def _record_initiate_user(self, session_id: str, marker: str) -> None:
-        if should_record_history_marker(marker):
-            text = (marker or "").strip()
-            if text == HISTORY_PAT_HEAD_MARKER:
-                self.conversations.append(
-                    session_id, "user", text, kind="touch", action="pat_head"
-                )
-            elif text:
-                self.conversations.append(session_id, "user", text)
-
     def _note_teacher_journal(self, user_text: str) -> None:
         journal = self.life_journal
         if journal is None:
@@ -420,8 +411,12 @@ class Orchestrator:
         on_life_action: LifeActionFn | None,
         client_online: bool,
         emit_emotion: bool,
-    ) -> bool:
-        """Push one spoken draft. False leaves the assistant line unstored."""
+        record: DialogueRound,
+        session_id: str,
+    ) -> str:
+        """返回真实送达的文字，逐段记录 QQ 的成功前缀。"""
+        if record.epoch != self.conversations.epoch:
+            return ""
         payload = msg_chat_response(
             items,
             context_used=context_used,
@@ -430,32 +425,42 @@ class Orchestrator:
         )
         if method == "message":
             link = getattr(self, "napcat", None)
-            ok = False
+            sent = []
             if link is None or not getattr(link, "connected", False):
                 logger.info("outbound undelivered method=message reason=napcat_down")
             elif not items:
                 logger.info("outbound undelivered method=message reason=empty_items")
             else:
-                outcome = await link.send_items(items)
-                ok = outcome.completed
-                if not ok:
+                from .napcat.link import SegmentRecorder
+                recorder = SegmentRecorder(self.conversations, record, session_id, self.conversations.changes)
+                outcome = await link.send_items(items, recorder=recorder)
+                sent = list(outcome.sent)
+                if not outcome.completed:
                     logger.info(
                         "outbound undelivered method=message reason=send_failed"
                     )
             # QQ bypasses ws_handler.send; emit the same interactive block here.
+            payload = msg_chat_response(sent, context_used=context_used, latency=round(latency, 4), emotion=emotion)
             logger.info("%s", format_interactive_log(payload))
             reset_trace()
-            if ok:
+            if sent:
                 self._note_life_spoke("message")
-            return bool(ok)
+            return stored_content(sent, method="message")
         if not client_online:
             logger.info("outbound undelivered method=direct reason=client_offline")
-            return False
+            return ""
         await send(payload)
+        spoken = stored_content(items, method="direct")
+        if spoken:
+            try:
+                await self.conversations.record(record, session_id, "assistant", spoken, method="direct")
+            except Exception:
+                # 已经送达，主动开口必须按成功收尾，否则调度器会重复发送。
+                logger.exception('桌面已发送但持久化失败。轮次=%s', record.id)
         if emit_emotion:
             self._emit_life_action(on_life_action, "speak", emotion)
         self._note_life_spoke("direct")
-        return True
+        return spoken
 
     async def prepare_chat(
         self,
@@ -471,6 +476,7 @@ class Orchestrator:
         turn_context: TurnContext | None = None,
         note_journal: bool = True,
         dialogue_turn: int = 0,
+        record: DialogueRound | None = None,
     ) -> ChatPlan:
         """Start one dialogue turn if needed and prepare its reply."""
         user_text = (content or "").strip()
@@ -493,6 +499,7 @@ class Orchestrator:
                 turn_context=turn_context,
                 note_journal=note_journal,
                 dialogue_turn=turn,
+                record=record,
             )
         except asyncio.CancelledError:
             if owned:
@@ -517,6 +524,7 @@ class Orchestrator:
         turn_context: TurnContext | None = None,
         note_journal: bool = True,
         dialogue_turn: int = 0,
+        record: DialogueRound | None = None,
     ) -> ChatPlan:
         """Retrieve, plan, and draft one reply. Does not send, store, or apply relationship Δ."""
         user_text = (content or "").strip()
@@ -682,8 +690,7 @@ class Orchestrator:
         else:
             logger.info("rag retrieve skipped session=%s", session_id)
 
-        history = self.conversations.get_history(session_id)
-        planner_history = self.conversations.get_planner_history(session_id)
+        history, planner_history = await asyncio.to_thread(self.conversations.histories, session_id, record)
         if history or planner_history:
             context_parts.append("history")
         logger.info(
@@ -879,6 +886,7 @@ class Orchestrator:
         inbound_method: str = "direct",
         client_online: bool = True,
         dialogue_turn: int = 0,
+        input_record: DialogueRound | None = None,
     ) -> bool:
         sealed = False
         plan: ChatPlan | None = None
@@ -922,7 +930,13 @@ class Orchestrator:
             )
             return True
 
+        record = input_record or self.conversations.new_round()
+        version = self.conversations.changes
         try:
+            # 语音尚可被中断并回填。并行路由已登记的输入由两个分支共享。
+            if abort_check is None and input_record is None:
+                await self.conversations.record(record, session_id, "user", user_text or "（图片）",
+                                                method=inbound_method, qq_parts=qq_parts)
             plan = await self.prepare_chat(
                 session_id=session_id,
                 content=user_text,
@@ -934,7 +948,21 @@ class Orchestrator:
                 interrupt_ctx=interrupt_ctx,
                 note_journal=True,
                 dialogue_turn=dialogue_turn,
+                record=record,
             )
+            await wait_for_chat_route()
+            if _discard_aborted() or record.epoch != self.conversations.epoch:
+                self.abandon_dialogue_turn(plan.dialogue_turn or dialogue_turn, "stale_context")
+                return False
+            if not record.seqs and plan.action != "empty":
+                # 入队后取消仍会等到提交完成，此时禁止把同一段语音重新回填。
+                _committed()
+                on_committed = None
+                await self.conversations.record(record, session_id, "user", user_text or "（图片）",
+                                                method=inbound_method, qq_parts=qq_parts)
+            if record.epoch != self.conversations.epoch or version != self.conversations.changes:
+                self.abandon_dialogue_turn(plan.dialogue_turn or dialogue_turn, 'stale_context')
+                return False
             if plan.action == "empty":
                 self.abandon_dialogue_turn(
                     plan.dialogue_turn or dialogue_turn, "chat_empty"
@@ -949,9 +977,8 @@ class Orchestrator:
                 )
                 return True
             if plan.action == "failed":
-                self.abandon_dialogue_turn(
-                    plan.dialogue_turn or dialogue_turn, "chat_failed"
-                )
+                self.conversations.finish_round(record)
+                await self.commit_chat(plan, spoken="", delivered=False, recorded=True)
                 _seal()
                 reset_trace()
                 await send(
@@ -970,20 +997,9 @@ class Orchestrator:
                         life_action = "continue_activity"
                     self._emit_life_action(on_life_action, life_action, plan.emotion)
                 _seal()
-                await self._skip_generation(
-                    session_id=plan.session_id,
-                    user_text=plan.user_text,
-                    decision=plan.decision,
-                    send=send,
-                    reason=plan.skip_reason or None,
-                    latency=plan.latency,
-                    emotion=plan.emotion,
-                    inbound_method=plan.inbound_method,
-                    client_online=plan.client_online,
-                    qq_parts=qq_parts,
-                    intent=plan.intent,
-                    dialogue_turn=plan.dialogue_turn or dialogue_turn,
-                )
+                await self._emit_unspoken(send, plan)
+                self.conversations.finish_round(record)
+                await self.commit_chat(plan, spoken="", delivered=False, recorded=True)
                 _committed()
                 return True
             # Abort before seal, with no await between the check and the seal.
@@ -994,7 +1010,7 @@ class Orchestrator:
                 logger.info("chat aborted before send session=%s", session_id)
                 return False
             _seal()
-            delivered = await self._deliver_spoken(
+            spoken = await self._deliver_spoken(
                 items=plan.items,
                 emotion=plan.emotion,
                 method=plan.method,
@@ -1004,11 +1020,15 @@ class Orchestrator:
                 on_life_action=on_life_action,
                 client_online=client_online,
                 emit_emotion=True,
+                record=record,
+                session_id=session_id,
             )
+            self.conversations.finish_round(record)
             await self.commit_chat(
                 plan,
-                spoken=plan.text if delivered else "",
-                delivered=delivered,
+                spoken=spoken,
+                delivered=bool(spoken),
+                recorded=True,
                 qq_parts=qq_parts,
                 on_stored=_committed,
             )
@@ -1020,6 +1040,13 @@ class Orchestrator:
                 self._drop_teacher_journal()
                 reset_trace()
             raise
+        except Exception:
+            self.abandon_dialogue_turn(plan.dialogue_turn if plan else dialogue_turn, 'chat_failed')
+            reset_trace()
+            raise
+        finally:
+            if input_record is None:
+                self.conversations.finish_round(record)
 
     async def _emit_unspoken(self, send: SendFn, plan: ChatPlan) -> None:
         """Empty chat_response for silence or refuse. QQ logs it here; the client send does not."""
@@ -1076,6 +1103,7 @@ class Orchestrator:
         on_stored: Callable[[], None] | None = None,
         apply_relationship: bool = True,
         dialogue_turn: int = 0,
+        recorded: bool = False,
     ) -> Decision | None:
         """Store one finished round. Speak stores Arona only when something was delivered."""
         turn = int(dialogue_turn or plan.dialogue_turn or 0)
@@ -1086,6 +1114,11 @@ class Orchestrator:
             if on_stored is not None:
                 on_stored()
 
+        if not recorded:
+            self._append_user(plan, qq_parts)
+            if delivered:
+                self._append_assistant(plan, spoken)
+
         if plan.action in {"silence", "refuse"}:
             decision = plan.decision
             if apply_relationship:
@@ -1094,7 +1127,6 @@ class Orchestrator:
                     decision = applied
             key = "silence_count" if plan.action == "silence" else "refuse_count"
             self.stats[key] = int(self.stats.get(key, 0)) + 1
-            self._append_user(plan, qq_parts)
             if decision is not None:
                 self._note_arona_relationship(decision, plan.action)
             logger.info(
@@ -1111,7 +1143,6 @@ class Orchestrator:
             return decision
 
         if plan.action == "failed":
-            self._append_user(plan, qq_parts)
             _stored()
             await self._maybe_extract(plan.session_id, plan.user_text, dialogue_turn=turn)
             logger.info(
@@ -1122,7 +1153,6 @@ class Orchestrator:
             return None
 
         if not delivered:
-            self._append_user(plan, qq_parts)
             _stored()
             logger.info(
                 "chat undelivered session=%s method=%s request=%r",
@@ -1138,8 +1168,6 @@ class Orchestrator:
             applied = self._apply_user_relationship(plan.user_text)
             if applied is not None:
                 decision = applied
-        self._append_user(plan, qq_parts)
-        self._append_assistant(plan, spoken or plan.text)
         _stored()
         await self._maybe_extract(plan.session_id, plan.user_text, dialogue_turn=turn)
         self._note_arona_relationship(decision, "speak")
@@ -1153,7 +1181,7 @@ class Orchestrator:
             plan.method,
             time.perf_counter() - plan.started_at if plan.started_at else plan.latency,
             plan.user_text,
-            spoken or plan.text,
+            spoken,
         )
         return decision
 
@@ -1250,6 +1278,7 @@ class Orchestrator:
         on_life_action: LifeActionFn | None = None,
         client_online: bool = True,
         motive_block: str = "",
+        input_record: DialogueRound | None = None,
     ) -> InitiateResult:
         """Generate a system-event line (welcome / idle / care / goal / interact).
 
@@ -1259,6 +1288,13 @@ class Orchestrator:
         deferred: the chosen channel could not take the line. The impulse stays.
         """
         self.last_initiate_text = ""
+        self.last_initiate_refs = ()
+        epoch, version = self.conversations.epoch, self.conversations.changes
+        record = input_record or DialogueRound(epoch)
+        if record.epoch != epoch:
+            return 'declined'
+        if input_record is None and should_record_history_marker(history_marker):
+            await self.conversations.record(record, session_id, 'user', history_marker)
         motive = (motive_block or "").strip()
         user_text = instruction
         start = time.perf_counter()
@@ -1332,8 +1368,7 @@ class Orchestrator:
                 kind,
             )
 
-        history = self.conversations.get_history(session_id)
-        planner_history = self.conversations.get_planner_history(session_id)
+        history, planner_history = await asyncio.to_thread(self.conversations.histories, session_id, record)
         if history or planner_history:
             context_parts.append("history")
         logger.info(
@@ -1395,6 +1430,8 @@ class Orchestrator:
                 and intent is not None
                 and not intent.speaks
             ):
+                if (epoch, version) != (self.conversations.epoch, self.conversations.changes):
+                    return "declined"
                 self.stats["planner_hits"] += 1
                 emotion = intent.emotion
                 action = resolve_life_action(intent)
@@ -1413,7 +1450,6 @@ class Orchestrator:
                         emotion=emotion,
                     )
                 )
-                self._record_initiate_user(session_id, history_marker)
                 self.stats["silence_count"] = int(self.stats.get("silence_count", 0)) + 1
                 self.stats["interact_count"] = int(self.stats.get("interact_count", 0)) + 1
                 logger.info(
@@ -1479,7 +1515,10 @@ class Orchestrator:
             proactive=True,
             client_online=client_online,
         )
-        delivered = await self._deliver_spoken(
+        if (epoch, version) != (self.conversations.epoch, self.conversations.changes):
+            return "declined"
+        sent_start = len(record.seqs)
+        stored = await self._deliver_spoken(
             items=items,
             emotion=emotion,
             method=method,
@@ -1489,8 +1528,10 @@ class Orchestrator:
             on_life_action=on_life_action,
             client_online=client_online,
             emit_emotion=kind == "interact",
+            record=record,
+            session_id=session_id,
         )
-        if not delivered:
+        if not stored:
             logger.info(
                 "initiate deferred session=%s kind=%s method=%s",
                 session_id,
@@ -1500,10 +1541,10 @@ class Orchestrator:
             reset_trace()
             return "deferred"
 
-        self._record_initiate_user(session_id, history_marker)
-        stored = stored_content(items, method=method)
-        self.conversations.append(session_id, "assistant", stored, method=method)
+        if epoch != self.conversations.epoch:
+            return "declined"
         self.last_initiate_text = stored
+        self.last_initiate_refs = tuple((seq, 1) for seq in record.seqs[sent_start:])
 
         if self.relationship is not None and self.config.proactive.relationship.enabled:
             used_climate = (
@@ -1856,26 +1897,11 @@ class Orchestrator:
         memory_v2 = self.memory_v2
         if memory_v2 is None:
             return
-        by_seq = {entry.seq: entry for entry in self.conversations.entries()}
-        window: list[dict[str, Any]] = []
-        for row in self.conversations.pending_extract_entries():
-            content = str(row.get("content") or "")
-            seq = int(row.get("seq") or 0)
-            entry = by_seq.get(seq)
-            window.append(
-                {
-                    "role": row.get("role"),
-                    "content": content,
-                    "method": str(row.get("method") or ""),
-                    "time": entry.time if entry is not None else str(row.get("time") or ""),
-                    "seq": seq,
-                }
-            )
+        window, high = self.conversations.extract_snapshot()
         if not window:
             self.abandon_dialogue_turn(dialogue_turn, "empty_window")
             logger.info("memory_v2 extract skipped session=%s reason=empty_window", session_id)
             return
-        high = self.conversations.pending_extract_high_water()
         try:
             memory_v2.enqueue_window(window, turn_id=dialogue_turn)
         except Exception:
@@ -1905,7 +1931,6 @@ class Orchestrator:
         # The window is whatever the dialogue log has not consumed yet, so silent
         # turns and proactive lines are included without re-deriving a pair.
         history = self.conversations.get_history(session_id)
-        ext = self.config.memory.extractor
         turn_count = self.conversations.turn_count(session_id)
         window_turns = self.conversations.extract_window_turn_count()
         disclose = classify_user_act(user_text) == "self_disclose"

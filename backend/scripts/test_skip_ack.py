@@ -31,19 +31,13 @@ def _fail(msg: str) -> None:
 def _orchestrator() -> Orchestrator:
     model = MagicMock()
     model.generate.side_effect = AssertionError("generate must not be called")
-    conversations = MagicMock()
-    # Silent turns reach the extract gate, so the dialogue counters must be ints.
-    conversations.turn_count.return_value = 0
-    conversations.extract_window_turn_count.return_value = 0
-    conversations.extract_window_transcript.return_value = ""
-    conversations.extract_window_user_texts.return_value = []
-    conversations.get_history.return_value = []
+    conversations = ConversationManager()
     return Orchestrator(
         AppConfig(model=ModelConfig(enabled=False)),
         model=model,
         conversations=conversations,
         memory_store=MagicMock(),
-        extractor=MagicMock(),
+        extractor=None,
         knowledge=MagicMock(),
     )
 
@@ -113,9 +107,7 @@ def test_reply_ok_false_sends_empty_silence() -> None:
         _fail(f"silence_count should be 1, got {orch.stats.get('silence_count')!r}")
     if orch.stats.get("chat_count") != 0:
         _fail("chat_count should stay 0 on skip")
-    orch.conversations.append.assert_called_once_with(
-        "s1", "user", "嗯", method="direct"
-    )
+    assert [(e.session_id, e.role, e.content, e.method) for e in orch.conversations.entries()] == [("s1", "user", "嗯", "direct")]
     orch.model.generate.assert_not_called()
     print("  ok")
 
@@ -144,9 +136,7 @@ def test_refuse_sends_empty_refuse() -> None:
         _fail(f"refuse_count should be 1, got {orch.stats.get('refuse_count')!r}")
     if orch.stats.get("silence_count") != 0:
         _fail("silence_count should stay 0 on refuse")
-    orch.conversations.append.assert_called_once_with(
-        "s1", "user", "走开", method="direct"
-    )
+    assert [(e.session_id, e.role, e.content, e.method) for e in orch.conversations.entries()] == [("s1", "user", "走开", "direct")]
     print("  ok")
 
 
@@ -197,8 +187,6 @@ def test_relationship_silence_emits_continue_activity() -> None:
 def test_reply_ok_false_emits_life_action() -> None:
     print("== emotion-only draft: empty ack and emotion_only ==")
     orch = _orchestrator()
-    orch.conversations.get_history.return_value = []
-    orch.conversations.get_planner_history.return_value = []
     orch.conversations.planner_history_hours = 6.0
     card = IntentCard(
         items=[DraftItem("emotion", "smile")],

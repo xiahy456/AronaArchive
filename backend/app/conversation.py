@@ -15,33 +15,31 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Global dialogue log. Prompt windows still slice the last few turns."""
+"""共享对话历史、可见上下文与独立的记忆提取进度。"""
 
 from __future__ import annotations
 
-import json
+import asyncio
 import logging
+import sqlite3
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-from typing import Any
 
 from .channel import method_label
+from .dialogue_store import DialogueEntry, DialogueStore, logical, qq_content, read_entries
 from .life.thought.schema import is_thought_history_marker
 
-logger = logging.getLogger(__name__)
-
-MAX_DIALOGUE_ENTRIES = 2048
 EXTRACT_WINDOW_MAX_ROWS = 40
 EXTRACT_CARRY_MAX_ROWS = 20
 _DT_FMT = "%Y-%m-%dT%H:%M:%S"
 _ROLES = frozenset({"user", "assistant", "event"})
 _KINDS = frozenset({"speech", "touch", "arrive", "leave"})
-_PROACTIVE_MARKERS = frozenset(
-    {"【上线】", "【搭话】", "【提醒】", "【回访】", "【心情回访】", "【节日】"}
-)
+_PROACTIVE_MARKERS = frozenset({"【上线】", "【搭话】", "【提醒】", "【回访】", "【心情回访】", "【节日】"})
 _PAT_HEAD = "【摸头】"
-_IMAGE_PLACEHOLDER = "（图片）"
 ARRIVE_TEXT = "老师接上"
 LEAVE_TEXT = "老师离开"
 
@@ -53,60 +51,6 @@ def _format_transcript(messages: list[dict[str, str]]) -> str:
         label = method_label(msg.get("method"))
         lines.append(f"[{label}] {role}: {msg['content']}")
     return "\n".join(lines)
-
-
-def _stamp(at: datetime | None) -> str:
-    return (at or datetime.now()).strftime(_DT_FMT)
-
-
-def _parse_entry_time(raw: str | None) -> datetime | None:
-    text = (raw or "").strip()
-    if not text:
-        return None
-    try:
-        return datetime.fromisoformat(text)
-    except ValueError:
-        try:
-            return datetime.strptime(text, _DT_FMT)
-        except ValueError:
-            return None
-
-
-@dataclass
-class DialogueEntry:
-    role: str
-    kind: str
-    content: str
-    action: str = ""
-    time: str = ""
-    session_id: str = ""
-    method: str = ""
-    qq_parts: list[dict[str, str]] = field(default_factory=list)
-    seq: int = 0
-
-    def to_dict(self) -> dict[str, Any]:
-        payload: dict[str, Any] = {
-            "role": self.role,
-            "kind": self.kind,
-            "content": self.content,
-            "action": self.action,
-            "time": self.time,
-            "session_id": self.session_id,
-            "seq": self.seq,
-        }
-        if self.method:
-            payload["method"] = self.method
-        if self.qq_parts:
-            payload["qq_parts"] = list(self.qq_parts)
-        return payload
-
-    def history_line(self) -> dict[str, str]:
-        return {
-            "role": self.role,
-            "content": self.content,
-            "time": self.time,
-            "method": self.method,
-        }
 
 
 def _qq_parts_from_raw(raw: object) -> list[dict[str, str]]:
@@ -124,164 +68,14 @@ def _qq_parts_from_raw(raw: object) -> list[dict[str, str]]:
     return parts
 
 
-def _content_from_qq_parts(parts: list[dict[str, str]]) -> str:
-    texts = [str(part.get("text") or "").strip() for part in parts]
-    joined = "\n".join(text for text in texts if text)
-    if joined:
-        return joined
-    return _IMAGE_PLACEHOLDER if parts else ""
+@dataclass
+class DialogueRound:
+    """一次交流可对应多次模型调用；每个已提交的片段只属于一个轮次。"""
 
-
-def _entry_from_dict(raw: object) -> DialogueEntry | None:
-    if not isinstance(raw, dict):
-        return None
-    role = str(raw.get("role") or "").strip()
-    kind = str(raw.get("kind") or "").strip()
-    content = str(raw.get("content") or "").strip()
-    qq_parts = _qq_parts_from_raw(raw.get("qq_parts"))
-    if role not in _ROLES or kind not in _KINDS:
-        return None
-    if not content and not qq_parts:
-        return None
-    if content and (is_thought_history_marker(content) or content in _PROACTIVE_MARKERS):
-        return None
-    try:
-        seq = int(raw.get("seq") or 0)
-    except (TypeError, ValueError):
-        seq = 0
-    return DialogueEntry(
-        role=role,
-        kind=kind,
-        content=content or _content_from_qq_parts(qq_parts),
-        action=str(raw.get("action") or "").strip(),
-        time=str(raw.get("time") or "").strip(),
-        session_id=str(raw.get("session_id") or "").strip(),
-        method=str(raw.get("method") or "").strip(),
-        qq_parts=qq_parts,
-        seq=max(0, seq),
-    )
-
-
-class DialogueStore:
-    def __init__(self, path: Path | None, *, max_entries: int = MAX_DIALOGUE_ENTRIES) -> None:
-        self.path = path
-        self.max_entries = max(1, int(max_entries or MAX_DIALOGUE_ENTRIES))
-        self.entries: list[DialogueEntry] = []
-        self._next_seq = 1
-        self.load()
-
-    def load(self) -> list[DialogueEntry]:
-        self.entries = []
-        if self.path is None:
-            return self.entries
-        try:
-            raw_text = self.path.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            logger.warning(
-                "!!! 【对话历史】未找到历史记录库：%s。首次使用可忽略；"
-                "若已有对话，请核对 conversation.persist_path 和备份位置。",
-                self.path,
-            )
-            return self.entries
-        except OSError:
-            logger.exception("!!! 【对话历史】读取历史记录库失败：%s", self.path)
-            return self.entries
-        except UnicodeDecodeError:
-            logger.error("!!! 【对话历史】历史记录库无法按 UTF-8 解码，请核对文件格式：%s", self.path)
-            raise
-        try:
-            raw = json.loads(raw_text) if raw_text.strip() else {"entries": []}
-        except json.JSONDecodeError:
-            logger.exception("!!! 【对话历史】历史记录库 JSON 解析失败：%s", self.path)
-            return self.entries
-        rows = raw.get("entries") if isinstance(raw, dict) else None
-        if not isinstance(rows, list):
-            logger.error("!!! 【对话历史】历史记录库格式错误，缺少有效的 entries 数组：%s", self.path)
-            return self.entries
-        if not rows:
-            logger.warning(
-                "!!! 【对话历史】历史记录库为空：%s。首次使用或主动清空后可忽略；"
-                "否则请核对 conversation.persist_path 和备份位置。",
-                self.path,
-            )
-            return self.entries
-        loaded = [item for item in (_entry_from_dict(row) for row in rows) if item is not None]
-        if not loaded:
-            logger.warning("!!! 【对话历史】历史记录库中没有可用的记录：%s", self.path)
-        self.entries = loaded[-self.max_entries :]
-        self._assign_missing_seq()
-        return self.entries
-
-    def _assign_missing_seq(self) -> None:
-        """Keep seq monotonic. Older files have no seq; number them by order."""
-        highest = 0
-        for entry in self.entries:
-            if entry.seq > highest:
-                highest = entry.seq
-        if highest <= 0:
-            for index, entry in enumerate(self.entries, start=1):
-                entry.seq = index
-            highest = len(self.entries)
-        else:
-            for entry in self.entries:
-                if entry.seq <= 0:
-                    highest += 1
-                    entry.seq = highest
-        self._next_seq = highest + 1
-
-    @property
-    def next_seq(self) -> int:
-        return self._next_seq
-
-    def max_seq(self) -> int:
-        return max((entry.seq for entry in self.entries), default=0)
-
-    def save(self) -> None:
-        if self.path is None:
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"entries": [item.to_dict() for item in self.entries]}
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(self.path)
-
-    def append(self, entry: DialogueEntry) -> None:
-        if entry.seq <= 0:
-            entry.seq = self._next_seq
-        self._next_seq = max(self._next_seq, entry.seq + 1)
-        self.entries.append(entry)
-        if len(self.entries) > self.max_entries:
-            self.entries = self.entries[-self.max_entries :]
-        self.save()
-
-    def remove_qq_message(self, message_id: str) -> bool:
-        """Drop one QQ piece from the newest matching user row. True if changed."""
-        target = str(message_id or "").strip()
-        if not target:
-            return False
-        for index in range(len(self.entries) - 1, -1, -1):
-            entry = self.entries[index]
-            if entry.role != "user" or not entry.qq_parts:
-                continue
-            kept = [
-                part
-                for part in entry.qq_parts
-                if str(part.get("message_id") or "").strip() != target
-            ]
-            if len(kept) == len(entry.qq_parts):
-                continue
-            if not kept:
-                del self.entries[index]
-            else:
-                entry.qq_parts = kept
-                entry.content = _content_from_qq_parts(kept)
-            self.save()
-            return True
-        return False
-
-    def clear(self) -> None:
-        self.entries = []
-        self.save()
+    epoch: int
+    id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    seqs: list[int] = field(default_factory=list)
+    next_part: int = 0
 
 
 @dataclass
@@ -289,65 +83,138 @@ class ConversationManager:
     max_history_turns: int = 6
     planner_history_hours: float = 6.0
     persist_path: Path | None = None
-    max_entries: int = MAX_DIALOGUE_ENTRIES
-    _store: DialogueStore | None = field(default=None, init=False, repr=False)
-    _turn_counts: dict[str, int] = field(default_factory=dict)
-    _extract_cursor: int = field(default=0, init=False, repr=False)
-    _extract_carry: list[dict[str, str]] = field(default_factory=list, init=False, repr=False)
+    _turn_counts: dict[str, int] = field(default_factory=dict, init=False)
+    _open: dict[str, DialogueRound] = field(default_factory=dict, init=False)
+    _released: set[int] = field(default_factory=set, init=False)
+    _extract_carry: list[int] = field(default_factory=list, init=False)
 
-    def __post_init__(self) -> None:
-        self._store = DialogueStore(self.persist_path, max_entries=self.max_entries)
-        self.planner_history_hours = max(0.0, float(self.planner_history_hours or 0.0))
-        self._extract_cursor = self._store.max_seq()
-        self._turn_counts.clear()
+    def __post_init__(self):
+        self._store = DialogueStore(self.persist_path)
+        self.db_id = self._store.db_id
+        self.epoch = self._store.meta()["epoch"]
+        self._extract_cursor = self._store.high_water()
+        self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dialogue")
+        self.planner_history_hours = max(0.0, float(self.planner_history_hours))
+        self.changes = self._store.db.execute(
+            "SELECT coalesce(max(change_id),0) FROM dialogue_changes"
+        ).fetchone()[0]
 
-    def entries(self) -> list[DialogueEntry]:
-        assert self._store is not None
-        return list(self._store.entries)
+    def close(self):
+        self._writer.shutdown(wait=True)
+        self._store.close()
 
-    def get_history(self, session_id: str = "") -> list[dict[str, str]]:
-        del session_id
-        assert self._store is not None
-        spoken = [
-            item.history_line()
-            for item in self._store.entries
-            if item.role in {"user", "assistant"}
+    async def write(self, fn, *args, **kwargs):
+        # 入队前不让出事件循环，确保同秒交错时按实收/发送成功顺序提交。
+        task = asyncio.get_running_loop().run_in_executor(self._writer, partial(fn, *args, **kwargs))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # AnyIO 在断开时可能重复取消等待，底层已排队的事务必须继续执行。
+            await asyncio.shield(task)
+            raise
+
+    def new_round(self) -> DialogueRound:
+        with self._store.lock:
+            turn = DialogueRound(self.epoch)
+            self._open[turn.id] = turn
+            return turn
+
+    def finish_round(self, turn: DialogueRound):
+        with self._store.lock:
+            if self._open.pop(turn.id, None):
+                self._released.update(seq for seq in turn.seqs if seq <= self._extract_cursor)
+
+    def entries(self):
+        """仅供维护和离线对照使用。"""
+        with self._store.transaction() as db:
+            return read_entries(db, parts=True)
+
+    @property
+    def high_water(self):
+        return self._store.high_water()
+
+    def page(self, cursor, high_water, limit=200):
+        return self._store.page(cursor, high_water, limit)
+
+    def by_ids(self, ids):
+        return self._store.by_ids(ids)
+
+    def lookup(self, db_id, seq, revision=None):
+        return self._store.lookup(db_id, seq, revision)
+
+    def around(self, seq, radius=3):
+        return self._store.around(seq, radius)
+
+    def changes_since(self, cursor, limit=500):
+        return self._store.changes(cursor, limit)
+
+    def between(self, start, end=None, *, current=False, unknown=False, spoken=True):
+        return self._store.range(
+            start, end, epoch=self.epoch if current else None, unknown=unknown, spoken=spoken
+        )
+
+    def memory_since(self, since):
+        return [
+            dict(
+                entry.history_line(),
+                at=entry.occurred_at or 0.0,
+                seq=entry.seq,
+                refs=entry.refs,
+                db_id=self.db_id,
+                epoch=entry.epoch,
+            )
+            for entry in logical(self.between(since, unknown=True))
         ]
-        window = max(1, self.max_history_turns) * 2
-        return spoken[-window:]
 
-    def get_planner_history(
-        self,
-        session_id: str = "",
-        *,
-        now: datetime | None = None,
-    ) -> list[dict[str, str]]:
-        """Recent window for Planner: all turns in the last N hours, pad back to 2N."""
-        del session_id
-        assert self._store is not None
-        spoken = [
-            item.history_line()
-            for item in self._store.entries
-            if item.role in {"user", "assistant"}
-        ]
-        if not spoken:
-            return []
-        target = max(1, self.max_history_turns) * 2
-        anchor = now or datetime.now()
-        hours = self.planner_history_hours
-        cutoff = anchor - timedelta(hours=hours) if hours > 0 else anchor
-        recent: list[dict[str, str]] = []
-        older: list[dict[str, str]] = []
-        for msg in spoken:
-            stamped = _parse_entry_time(msg.get("time"))
-            if stamped is not None and stamped >= cutoff:
-                recent.append(msg)
-            else:
-                older.append(msg)
-        if len(recent) >= target:
-            return recent
-        need = target - len(recent)
-        return older[-need:] + recent
+    def valid_refs(self, refs):
+        return self._store.valid_refs(refs)
+
+    def last_spoken(self, count=1):
+        return self._store.recent(count, epoch=self.epoch)
+
+    def get_history(self, session_id="", *, exclude=(), epoch=None):
+        rows = self._store.recent(
+            max(1, self.max_history_turns) * 2, epoch=self.epoch if epoch is None else epoch, exclude=exclude
+        )
+        return [e.history_line() for e in rows]
+
+    def get_planner_history(self, session_id="", *, now=None, exclude=()):
+        start = (now or datetime.now()).timestamp() - self.planner_history_hours * 3600
+        with self._store.transaction() as db:
+            epoch = db.execute("SELECT epoch FROM dialogue_meta").fetchone()[0]
+            rows = logical(e for e in self._store.range(start, epoch=epoch) if e.turn_id not in exclude)
+            target = max(1, self.max_history_turns) * 2
+            if len(rows) < target:
+                # 时间回拨时窗口命中不一定是尾部的连续几行。
+                keys = {e.group_seq or e.seq for e in rows}
+                for e in reversed(self._store.recent(target, epoch=epoch, exclude=exclude)):
+                    if (e.group_seq or e.seq) in keys:
+                        continue
+                    rows.append(e)
+                    if len(rows) == target:
+                        break
+                rows.sort(key=lambda e: e.seq)
+        return [e.history_line() for e in rows]
+
+    def histories(self, session_id, turn=None):
+        exclude = (turn.id,) if turn else ()
+        with self._store.transaction() as db:
+            epoch = db.execute("SELECT epoch FROM dialogue_meta").fetchone()[0]
+            return (
+                self.get_history(session_id, exclude=exclude, epoch=epoch),
+                self.get_planner_history(session_id, exclude=exclude),
+            )
+
+    def thought_window(self, now, hours):
+        anchor = now.replace(microsecond=0).timestamp()
+        with self._store.transaction() as db:
+            epoch = db.execute("SELECT epoch FROM dialogue_meta").fetchone()[0]
+            rows = self._store.range(anchor - 7200 * hours, anchor + 1, epoch=epoch)
+            return (
+                logical(e for e in rows if e.occurred_at >= anchor - 3600 * hours),
+                logical(rows),
+                self._store.recent(2, epoch=epoch),
+            )
 
     def append(
         self,
@@ -360,11 +227,12 @@ class ConversationManager:
         action: str = "",
         method: str = "direct",
         qq_parts: list[dict[str, str]] | None = None,
-    ) -> None:
+        turn: DialogueRound | None = None,
+    ) -> int | None:
         parts = _qq_parts_from_raw(qq_parts or [])
         text = (content or "").strip()
         if not text and parts:
-            text = _content_from_qq_parts(parts)
+            text = qq_content(parts)
         if not text or is_thought_history_marker(text) or text in _PROACTIVE_MARKERS:
             return
         stored_role = role if role in _ROLES else "user"
@@ -379,58 +247,88 @@ class ConversationManager:
         elif not stored_kind:
             stored_kind = "speech"
         stored_method = method if method in {"direct", "message"} else "direct"
-        assert self._store is not None
-        self._store.append(
-            DialogueEntry(
+        stamp = at or datetime.now()
+        if stored_method == "message" and turn and not parts:
+            parts = [dict(message_id="", text=text)]
+        with self._store.lock:
+            entry = DialogueEntry(
                 role=stored_role,
                 kind=stored_kind,
                 content=text,
                 action=stored_action,
-                time=_stamp(at),
+                time=stamp.isoformat(timespec="seconds") if stamp.tzinfo else stamp.strftime(_DT_FMT),
+                occurred_at=stamp.timestamp(),
+                epoch=turn.epoch if turn else self.epoch,
+                turn_id=turn.id if turn else None,
+                part_no=turn.next_part if turn else None,
+                direction=("in" if stored_role == "user" else "out") if stored_method == "message" else None,
                 session_id=session_id or "",
                 method=stored_method,
                 qq_parts=parts if stored_method == "message" else [],
             )
-        )
-        if stored_role == "user":
-            self._turn_counts[session_id] = self._turn_counts.get(session_id, 0) + 1
+            try:
+                seq = self._store.append(entry)
+            except sqlite3.OperationalError:
+                if not turn:
+                    raise
+                # 事务返回失败时即使用相同轮次、段号重试，不能重新发送。
+                logging.getLogger(__name__).warning("对话提交异常，复核并重试段号 %d", entry.part_no)
+                seq = self._store.append(entry)
+            if turn:
+                turn.seqs.append(seq)
+                turn.next_part += 1
+            if stored_role == "user" and entry.epoch == self.epoch:
+                self._turn_counts[session_id] = self._turn_counts.get(session_id, 0) + 1
+            return seq
+
+    async def record(self, turn, session_id, role, text, **kwargs):
+        return await self.write(self.append, session_id, role, text, at=datetime.now(), turn=turn, **kwargs)
+
+    def recall(self, message_id):
+        with self._store.lock:
+            seq = self._store.recall(message_id.strip())
+            if seq:
+                self.changes += 1
+            return seq
 
     def remove_qq_message(self, message_id: str) -> bool:
-        assert self._store is not None
-        return self._store.remove_qq_message(message_id)
+        return self.recall(message_id) is not None
+
+    async def attach_message_id(self, seq, mid):
+        await self.write(self._store.attach_message_id, seq, mid)
+
+    def extract_snapshot(self, through=None):
+        with self._store.lock:
+            rows = self._store.recent(
+                EXTRACT_WINDOW_MAX_ROWS, after=self._extract_cursor, through=through, exclude=self._open
+            )
+            held = self._released.union(self._extract_carry)
+            earlier = self._store.by_ids((s for s in held if through is None or s <= through), parts=False)
+            rows = sorted(logical(earlier) + rows, key=lambda e: e.seq)[-EXTRACT_WINDOW_MAX_ROWS:]
+            high = max([self._extract_cursor] + [r.seq for r in rows])
+            return [dict(e.history_line(), seq=e.seq, refs=e.refs, epoch=e.epoch) for e in rows], high
+
+    def pending_extract_entries(self):
+        return self.extract_snapshot()[0]
+
+    def pending_extract_high_water(self):
+        return self.extract_snapshot()[1]
+
+    def advance_extract_cursor(self, *, keep_pending=False, through_seq=None):
+        with self._store.lock:
+            mark = self.high_water if through_seq is None else int(through_seq)
+            kept = self.extract_snapshot(mark)[0][-EXTRACT_CARRY_MAX_ROWS:] if keep_pending else []
+            self._extract_carry = [seq for row in kept for seq, _ in row["refs"]]
+            self._released = {seq for seq in self._released if seq > mark}
+            self._extract_cursor = max(self._extract_cursor, mark)
+
+    def clear(self, session_id=""):
+        with self._store.lock:
+            self.epoch = self._store.reset()
+            self._turn_counts.clear()
 
     def turn_count(self, session_id: str) -> int:
         return self._turn_counts.get(session_id, 0)
-
-    def _max_seq(self) -> int:
-        assert self._store is not None
-        return self._store.max_seq()
-
-    def _window_rows(self) -> list[dict[str, str]]:
-        """Every logged line the extractor has not consumed yet, in order."""
-        assert self._store is not None
-        rows = [
-            {
-                "role": item.role,
-                "content": item.content,
-                "method": item.method,
-                "seq": item.seq,
-            }
-            for item in self._store.entries
-            if item.role in {"user", "assistant"} and item.seq > self._extract_cursor
-        ]
-        return rows
-
-    def pending_extract_entries(self) -> list[dict[str, str]]:
-        rows = list(self._extract_carry) + self._window_rows()
-        if len(rows) > EXTRACT_WINDOW_MAX_ROWS:
-            rows = rows[-EXTRACT_WINDOW_MAX_ROWS:]
-        return rows
-
-    def pending_extract_high_water(self) -> int:
-        """Highest seq covered by the current window, ignoring the carry."""
-        rows = self._window_rows()
-        return max((int(row.get("seq") or 0) for row in rows), default=self._extract_cursor)
 
     def extract_window_turn_count(self) -> int:
         rows = self.pending_extract_entries()
@@ -445,32 +343,6 @@ class ConversationManager:
             for msg in self.pending_extract_entries()
             if msg.get("role") == "user" and str(msg.get("content") or "").strip()
         ]
-
-    def advance_extract_cursor(
-        self,
-        *,
-        keep_pending: bool = False,
-        through_seq: int | None = None,
-    ) -> None:
-        """Consume the window. keep_pending stashes it for the next extract.
-
-        through_seq pins the high-water mark that was actually enqueued, so lines
-        appended while the gate call was in flight stay for the next round.
-        """
-        if keep_pending:
-            kept = self.pending_extract_entries()
-            self._extract_carry = kept[-EXTRACT_CARRY_MAX_ROWS:]
-        else:
-            self._extract_carry.clear()
-        mark = self._max_seq() if through_seq is None else int(through_seq)
-        self._extract_cursor = max(self._extract_cursor, mark)
-
-    def clear(self, session_id: str) -> None:
-        assert self._store is not None
-        self._store.clear()
-        self._turn_counts.pop(session_id, None)
-        self._extract_carry.clear()
-        self._extract_cursor = 0
 
     def drop(self, session_id: str) -> None:
         self._turn_counts.pop(session_id, None)

@@ -36,6 +36,7 @@ from ..proactive.goal import wants_goal_mute
 from ..protocol import msg_chat_response
 from .protocol import QqFileImage, QqUrlImage
 from .turn import QqPiece, QqTurn
+from .link import SegmentRecorder, SendOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -109,15 +110,22 @@ class QqPipeline:
             return
         orch = getattr(self.state, "orchestrator", None)
         dialogue_turn = _begin_memory_turn(orch, QQ_SESSION_ID) if orch is not None else 0
-        piece = QqPiece(cleaned, refs, str(message_id or "").strip())
-        try:
-            await self._interrupt_hands()
-        except BaseException:
-            _abandon_memory_turn(orch, dialogue_turn, "qq_push_cancelled")
-            raise
+        mid = str(message_id or "").strip()
+        self._interrupt.set()
         note = False
         previous_turn = 0
         async with self._lock:
+            if self._turn.record is None:
+                self._turn.record = orch.conversations.new_round()
+            try:
+                seq = await orch.conversations.record(
+                    self._turn.record, QQ_SESSION_ID, "user", cleaned or "（图片）", method=METHOD_MESSAGE,
+                    qq_parts=[dict(message_id=mid, text=cleaned or "（图片）")])
+            except BaseException:
+                _abandon_memory_turn(orch, dialogue_turn, "qq_push_failed")
+                self._discard_turn_locked('qq_push_failed')
+                raise
+            piece = QqPiece(cleaned, refs, mid, seq)
             note = not self._noted and not self._turn.inputs and not self._turn.sent
             if dialogue_turn:
                 previous_turn = self._turn.dialogue_turn
@@ -130,6 +138,7 @@ class QqPipeline:
             self._ensure_loop_locked()
         if previous_turn and previous_turn != dialogue_turn:
             _abandon_memory_turn(orch, previous_turn, "new_qq_input")
+        await self._interrupt_hands()
         self._touch_scheduler(cleaned, activity_only=True)
         if note and orch is not None and hasattr(orch, "note_teacher_spoke"):
             orch.note_teacher_spoke(cleaned)
@@ -142,25 +151,37 @@ class QqPipeline:
             return
         drop_note = False
         dropped_turn = 0
+        orch = self.state.orchestrator
         async with self._lock:
-            covered = self._turn.inputs[: self._turn.draft_covers]
-            hit_covered = any(piece.message_id == mid for piece in covered)
+            if any(piece.message_id == mid for piece in self._turn.inputs):
+                self._interrupt.set()
+            seq = await orch.conversations.write(orch.conversations.recall, mid)
+            if seq is None:
+                return
             before = len(self._turn.inputs)
             self._turn.inputs = [
-                piece for piece in self._turn.inputs if piece.message_id != mid
+                piece for piece in self._turn.inputs if piece.seq != seq
             ]
             if len(self._turn.inputs) == before:
                 removed = False
             else:
                 removed = True
-                if hit_covered:
-                    self._keep_draft_as_carry_locked()
+                self._turn.invalidated += 1
+                self._turn.draft = None
+                self._turn.draft_covers = 0
+                self._turn.carry.clear()
                 if not self._turn.inputs and not self._turn.sent:
                     dropped_turn = self._turn.dialogue_turn
+                    if self._turn.record:
+                        orch.conversations.finish_round(self._turn.record)
                     self._turn = QqTurn()
                     drop_note = self._noted
                     self._noted = False
                     self._release_busy_locked()
+                elif not self._turn.inputs:
+                    self._turn.draft = ChatPlan(session_id=QQ_SESSION_ID,user_text='',action='speak',
+                                               method=METHOD_MESSAGE, inbound_method=METHOD_MESSAGE,
+                                               dialogue_turn=self._turn.dialogue_turn)
             if removed:
                 self._revision += 1
                 self._changed.set()
@@ -170,10 +191,6 @@ class QqPipeline:
             self._drop_journal()
         orch = getattr(self.state, "orchestrator", None)
         _abandon_memory_turn(orch, dropped_turn, "qq_recall")
-        conversations = getattr(orch, "conversations", None) if orch is not None else None
-        if conversations is not None and hasattr(conversations, "remove_qq_message"):
-            if conversations.remove_qq_message(mid):
-                logger.info("qq recall dialogue message_id=%s", mid)
 
     def on_client_idle(self) -> None:
         """Desktop generation ended, or another channel took the mouth. Wake the loop."""
@@ -187,6 +204,7 @@ class QqPipeline:
         self.on_client_idle()
 
     async def close(self) -> None:
+        self._interrupt.set()
         task = self._task
         self._task = None
         if task is not None and not task.done():
@@ -196,9 +214,18 @@ class QqPipeline:
             except asyncio.CancelledError:
                 pass
         async with self._lock:
-            turn = self._turn.dialogue_turn
-        orch = getattr(self.state, "orchestrator", None)
-        _abandon_memory_turn(orch, turn, "qq_closed")
+            self._discard_turn_locked('qq_closed')
+
+    def _discard_turn_locked(self, reason):
+        orch = self.state.orchestrator
+        if self._turn.record:
+            orch.conversations.finish_round(self._turn.record)
+        _abandon_memory_turn(orch, self._turn.dialogue_turn, reason)
+        self._turn = QqTurn()
+        self._revision += 1
+        self._noted = False
+        self._release_busy_locked()
+        self._changed.set()
 
     def _ensure_loop_locked(self) -> None:
         if self._task is None or self._task.done():
@@ -269,6 +296,12 @@ class QqPipeline:
                 await self._changed.wait()
         except asyncio.CancelledError:
             raise
+        except Exception:
+            # 传输可能已成功，禁止以旧草稿重发。释放占用，下一条输入另起轮次。
+            logger.exception('QQ 轮次异常终止，请核对已发送段与对话库')
+            async with self._lock:
+                self._discard_turn_locked('qq_round_failed')
+            reset_trace()
 
     async def _wait_quiet(self, deadline: float, revision: int) -> bool:
         """True when the quiet deadline passed without a newer inbound message."""
@@ -297,6 +330,9 @@ class QqPipeline:
         self._acquire_busy()
         async with self._lock:
             pieces = list(self._turn.inputs)
+            current_turn = self._turn
+            invalidated = self._turn.invalidated
+            version = orch.conversations.changes
             sent = list(self._turn.sent)
             carry = self._carry_for_prompt_locked()
             covered = len(pieces)
@@ -310,7 +346,14 @@ class QqPipeline:
         except Exception:
             logger.exception("qq image resolve failed")
             images = []
+        if current_turn is not self._turn or invalidated != current_turn.invalidated:
+            return
         if not turn_text and not images:
+            # 只收到图片但取图失败，仍按真实输入结束轮次。
+            if self._revision != revision:
+                return
+            current_turn.draft = ChatPlan(session_id=QQ_SESSION_ID, user_text="（图片）", action="failed",
+                                          inbound_method=METHOD_MESSAGE, dialogue_turn=dialogue_turn)
             await self._finish()
             return
         self._touch_scheduler(turn_text, activity_only=False)
@@ -337,6 +380,7 @@ class QqPipeline:
             "inbound_method": METHOD_MESSAGE,
             "client_online": self._client_online(),
             "turn_context": context,
+            "record": current_turn.record,
             "note_journal": False,
         }
         if dialogue_turn:
@@ -358,15 +402,21 @@ class QqPipeline:
                 dialogue_turn=dialogue_turn,
             )
         async with self._lock:
+            if (current_turn is not self._turn or invalidated != self._turn.invalidated
+                    or version != orch.conversations.changes):
+                reset_trace()
+                return
             same_inputs = len(self._turn.inputs) == covered and self._revision == revision
             if not same_inputs:
                 if plan.action == "speak" and plan.items:
                     self._turn.carry = list(plan.items)
+                    self._turn.draft_version = version
                 self._turn.draft = None
                 self._turn.draft_covers = 0
                 logger.info("qq draft discarded reason=input_changed generation=%s", revision)
                 return
             self._turn.draft = plan
+            self._turn.draft_version = version
             self._turn.draft_covers = covered
             self._turn.carry = []
             logger.info(
@@ -380,6 +430,8 @@ class QqPipeline:
         async with self._lock:
             plan = self._turn.draft
             revision = self._revision
+            turn = self._turn
+            invalidated = turn.invalidated
         if plan is None or plan.action != "speak":
             return
         items = list(plan.items)
@@ -390,21 +442,47 @@ class QqPipeline:
         if self._revision != revision or self._blocked():
             self._interrupt.set()
             return
-        link = getattr(self.state, "napcat", None)
-        if link is None or not getattr(link, "connected", False):
-            logger.info("qq deliver skipped reason=napcat_down")
-            await self._finish()
+        history = self.state.orchestrator.conversations
+        recorder = SegmentRecorder(history, turn.record, QQ_SESSION_ID, turn.draft_version)
+        if turn.record.epoch != history.epoch:
+            async with self._lock:
+                if self._turn is turn:
+                    self._discard_turn_locked('stale_context')
             return
-        outcome = await link.send_items(items, interrupt=self._interrupt)
+        if not recorder.active():
+            turn.draft = None
+            turn.carry.clear()
+            return
+        if plan.method == "direct":
+            targets = self.state.hub.idle_sessions()
+            spoken = ""
+            if targets:
+                sid, send = targets[0]
+                try:
+                    spoken = await self.state.orchestrator._deliver_spoken(
+                        items=items, emotion=plan.emotion, method="direct", send=send, context_used=plan.context_used,
+                        latency=plan.latency, on_life_action=None, client_online=True, emit_emotion=False,
+                        record=turn.record, session_id=sid)
+                except (ConnectionError, RuntimeError):
+                    logger.exception('QQ 转桌面未送达')
+            outcome = SendOutcome(tuple(items) if spoken else (), (), bool(spoken))
+        else:
+            link = getattr(self.state, "napcat", None)
+            if link is None or not getattr(link, "connected", False):
+                await self._finish()
+                return
+            outcome = await link.send_items(items, interrupt=self._interrupt, recorder=recorder)
         finish = False
         async with self._lock:
+            if turn is not self._turn:
+                return
             self._turn.sent.extend(outcome.sent)
             changed = self._revision != revision
             # A new message (or an explicit interrupt) rewrites the unsent tail.
             # A hard send failure commits whatever already went out, so a dead
             # socket cannot spin generate/deliver forever.
             if outcome.interrupted or changed:
-                self._turn.carry = list(outcome.remainder)
+                self._turn.carry = list(outcome.remainder) if invalidated == turn.invalidated and recorder.active() else []
                 self._turn.draft = None
                 self._turn.draft_covers = 0
                 logger.info(
@@ -427,8 +505,11 @@ class QqPipeline:
             sent_items = list(self._turn.sent)
             noted = self._noted
             dialogue_turn = self._turn.dialogue_turn
+            record = self._turn.record
             self._turn = QqTurn()
             self._noted = False
+        if record:
+            orch.conversations.finish_round(record)
         if plan is None:
             _abandon_memory_turn(orch, dialogue_turn, "qq_empty_finish")
             self._release_busy()
@@ -436,9 +517,9 @@ class QqPipeline:
                 self._drop_journal()
             reset_trace()
             return
-        spoken = stored_content(sent_items, method=METHOD_MESSAGE)
-        delivered = bool(spoken.strip()) and plan.action == "speak"
-        if delivered:
+        spoken = stored_content(sent_items, method=plan.method or METHOD_MESSAGE)
+        delivered = bool(spoken.strip())
+        if delivered and plan.method != "direct":
             self._note_life_spoke()
         qq_parts = self._qq_parts(pieces)
         self._log_round(plan, spoken if delivered else "")
@@ -448,6 +529,7 @@ class QqPipeline:
                 "spoken": spoken if delivered else "",
                 "delivered": delivered,
                 "qq_parts": qq_parts,
+                "recorded": True,
             }
             if turn:
                 commit_kwargs["dialogue_turn"] = turn
@@ -458,10 +540,6 @@ class QqPipeline:
                 logger.exception("qq commit failed")
         else:
             _abandon_memory_turn(orch, turn, "qq_missing_commit")
-        if spoken.strip() and plan.action != "speak" and orch is not None:
-            conversations = getattr(orch, "conversations", None)
-            if conversations is not None:
-                conversations.append(QQ_SESSION_ID, "assistant", spoken.strip(), method=METHOD_MESSAGE)
         user_text = "\n".join(piece.text.strip() for piece in pieces if piece.text.strip())
         try:
             from ..life.thought.triggers import note_finished_turn
@@ -503,6 +581,9 @@ class QqPipeline:
         reset_trace()
 
     def _carry_for_prompt_locked(self) -> str:
+        if self._turn.draft_version != self.state.orchestrator.conversations.changes:
+            self._turn.carry.clear()
+            return ''
         if self._turn.carry:
             return stored_content(self._turn.carry, method=METHOD_MESSAGE)
         plan = self._turn.draft
@@ -511,13 +592,6 @@ class QqPipeline:
         if plan.action == "speak" and plan.items:
             return stored_content(plan.items, method=METHOD_MESSAGE)
         return ""
-
-    def _keep_draft_as_carry_locked(self) -> None:
-        plan = self._turn.draft
-        if plan is not None and plan.action == "speak" and plan.items:
-            self._turn.carry = list(plan.items)
-        self._turn.draft = None
-        self._turn.draft_covers = 0
 
     def _blocked(self) -> bool:
         kind = str(getattr(self.state, "generation_kind", "") or "")

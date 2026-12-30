@@ -24,13 +24,13 @@ import logging
 import os
 import sys
 import time
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from datetime import datetime
 
 from fastapi import FastAPI, WebSocket
 
 from .config import BACKEND_DIR, AppConfig, get_config
-from .conversation import ConversationManager
+from .dialogue_lifecycle import open_history, retention_loop
 from .embeddings import LocalBgeEncoder, bge_missing_reason
 from .knowledge import KnowledgeRetriever
 from .life import LifeEngine, run_life_loop
@@ -79,31 +79,7 @@ logger = logging.getLogger(__name__)
 def _dialogue_since(conversations):
     """Rows at or after `since` (unix seconds) for the commitment scan."""
 
-    def _rows(since: float) -> list[dict[str, str | float]]:
-        found: list[dict[str, str | float]] = []
-        for entry in conversations.entries():
-            if entry.role not in {"user", "assistant"}:
-                continue
-            spoken = 0.0
-            if entry.time:
-                try:
-                    spoken = datetime.fromisoformat(entry.time).timestamp()
-                except ValueError:
-                    spoken = 0.0
-            if spoken and spoken < since:
-                continue
-            found.append(
-                {
-                    "role": entry.role,
-                    "content": entry.content,
-                    "time": entry.time,
-                    "method": entry.method,
-                    "at": spoken,
-                }
-            )
-        return found
-
-    return _rows
+    return conversations.memory_since
 
 
 def _enqueue_stale_summary(state) -> None:
@@ -148,13 +124,21 @@ def create_app() -> FastAPI:
     if token_error or napcat_error:
         logger.error("%s", token_error or napcat_error)
         raise SystemExit(1)
+    history_context = ExitStack()
+    try:
+        conversations = history_context.enter_context(open_history(config))
+    except Exception as exc:
+        logger.error("!!! 【对话历史】%s", exc)
+        raise SystemExit(1) from None
+    try:
+        return _build_app(config, conversations, history_context)
+    except BaseException:
+        history_context.close()
+        raise
+
+
+def _build_app(config, conversations, history_context):
     model = get_model_loader()
-    conversations = ConversationManager(
-        max_history_turns=config.conversation.max_history_turns,
-        planner_history_hours=config.conversation.planner_history_hours,
-        persist_path=config.dialogue_abs_path,
-        max_entries=config.conversation.max_entries,
-    )
     # Shared BGE encoder for memory + knowledge retrieval. Load lazily so a
     # missing models/bge-small-zh-v1.5 does not block Planner-only startup.
     shared_encoder: LocalBgeEncoder | None = None
@@ -180,6 +164,7 @@ def create_app() -> FastAPI:
             token_budget_memory=config.token_budget.memory,
             encoder=shared_encoder if config.memory_v2.events.vector_enabled else None,
         )
+        history_context.callback(memory_v2.db.close)
         logger.info("memory_v2 enabled; v1 memory stores were not created")
     else:
         from .memory.commitment import CommitmentStore
@@ -273,6 +258,7 @@ def create_app() -> FastAPI:
         life = LifeEngine.from_config(config.life_abs_path, config.life)
         life.release_startup_look()
         journal = LifeJournal(config.journal_abs_path)
+        journal.dialogue = conversations
         arona_memory = AronaMemory(
             config.arona_memory_abs_path,
             notes_max=config.life.thought.notes_max,
@@ -312,7 +298,8 @@ def create_app() -> FastAPI:
     state.memory_v2 = memory_v2
     if memory_v2 is not None:
         memory_v2.bind_life(life)
-        memory_v2.bind_dialogue(_dialogue_since(conversations))
+        memory_v2.bind_dialogue(_dialogue_since(conversations), version=lambda: conversations.changes,
+                                valid_refs=conversations.valid_refs)
     state.glance_request_id = ""
     state.napcat = NapcatLink(config.napcat.user_qq_id)
     orchestrator.napcat = state.napcat
@@ -331,7 +318,7 @@ def create_app() -> FastAPI:
         orchestrator.extractor.on_memory_upsert = _on_memory
 
     @asynccontextmanager
-    async def lifespan(app: FastAPI):
+    async def services(app: FastAPI):
         log_path = configure_logging()
         logger.info("Starting AronaArchive backend")
         logger.info("Logging to %s", log_path)
@@ -379,38 +366,55 @@ def create_app() -> FastAPI:
             stance_task = asyncio.create_task(run_stance_loop(state))
             logger.info("stance loop started")
         app.state.arona = state  # type: ignore[attr-defined]
-        yield
-        if scan_task is not None:
-            memory_v2.scanner.stop()
-            scan_task.cancel()
+        try:
+            yield
+        finally:
+            if scan_task is not None:
+                memory_v2.scanner.stop()
+                scan_task.cancel()
+                try:
+                    await scan_task
+                except asyncio.CancelledError:
+                    pass
+            if life_task is not None:
+                life_task.cancel()
+                try:
+                    await life_task
+                except asyncio.CancelledError:
+                    pass
+            if thought_task is not None:
+                thought_task.cancel()
+                try:
+                    await thought_task
+                except asyncio.CancelledError:
+                    pass
+            if stance_task is not None:
+                stance_task.cancel()
+                try:
+                    await stance_task
+                except asyncio.CancelledError:
+                    pass
+            if extractor is not None:
+                await extractor.stop()
+            if memory_v2 is not None:
+                await memory_v2.state_updater.stop()
+                await memory_v2.extractor.stop()
+            logger.info("AronaArchive backend stopped")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        with history_context:
+            task = asyncio.create_task(retention_loop(conversations, config.conversation))
             try:
-                await scan_task
-            except asyncio.CancelledError:
-                pass
-        if life_task is not None:
-            life_task.cancel()
-            try:
-                await life_task
-            except asyncio.CancelledError:
-                pass
-        if thought_task is not None:
-            thought_task.cancel()
-            try:
-                await thought_task
-            except asyncio.CancelledError:
-                pass
-        if stance_task is not None:
-            stance_task.cancel()
-            try:
-                await stance_task
-            except asyncio.CancelledError:
-                pass
-        if extractor is not None:
-            await extractor.stop()
-        if memory_v2 is not None:
-            await memory_v2.state_updater.stop()
-            await memory_v2.extractor.stop()
-        logger.info("AronaArchive backend stopped")
+                async with services(app):
+                    try:
+                        yield
+                    finally:
+                        await state.qq_inbox.close()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                await state.cancel_impulses()
 
     app = FastAPI(title="AronaArchive Backend", lifespan=lifespan)
 

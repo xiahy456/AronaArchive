@@ -209,8 +209,12 @@ class MemoryV2:
         if not turn:
             turn = self.begin_dialogue_turn()
         self.scanner.dialogue_extracting(turn)
-        self.extractor.enqueue(window, turn_id=turn)
-        self.state_updater.enqueue()
+        try:
+            self.extractor.enqueue(window, turn_id=turn)
+            self.state_updater.enqueue()
+        except Exception:
+            self.scanner.settle_dialogue(turn, False, "enqueue_failed")
+            raise
         return turn
 
     def pending_commitment_lines(self) -> list[str]:
@@ -219,8 +223,12 @@ class MemoryV2:
     def bind_life(self, life: Any) -> None:
         self._life = life
 
-    def bind_dialogue(self, dialogue: Callable[[float], list[dict[str, Any]]]) -> None:
+    def bind_dialogue(self, dialogue: Callable[[float], list[dict[str, Any]]], *, version=lambda: 0,
+                      valid_refs=None) -> None:
         self._dialogue = dialogue
+        for consumer in (self.extractor, self.state_updater, self.scanner):
+            consumer.valid_refs = valid_refs
+            consumer.dialogue_version = version
 
     def _recent_dialogue(self, since: float) -> list[dict[str, Any]]:
         rows = self._dialogue(since)

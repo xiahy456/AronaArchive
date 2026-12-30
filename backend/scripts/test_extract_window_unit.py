@@ -92,16 +92,18 @@ def test_carry_keeps_all_pending_content() -> None:
 def test_restart_cursor() -> None:
     print("== restart does not re-extract history ==")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        path = Path(tmp) / "dialogue.json"
+        path = Path(tmp) / "dialogue.db"
         first = ConversationManager(persist_path=path)
         first.append("s", "user", "老师喜欢蓝色")
         first.append("s", "assistant", "记住了。")
         first.advance_extract_cursor()
+        first.close()
         reopened = ConversationManager(persist_path=path)
         if reopened.pending_extract_entries():
             _fail(f"restart must not re-open consumed lines: {reopened.pending_extract_entries()}")
         reopened.append("s", "user", "现在喜欢黄色了")
         rows = reopened.pending_extract_entries()
+        reopened.close()
         if [row["content"] for row in rows] != ["现在喜欢黄色了"]:
             _fail(f"only the new line should wait: {rows}")
         if rows[0].get("seq", 0) <= 0:

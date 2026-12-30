@@ -28,8 +28,6 @@ from app.conversation import ConversationManager, DialogueEntry, _format_transcr
 from app.draft import (  # noqa: E402
     DraftItem,
     delivers,
-    parse_draft,
-    stored_content,
     text_item,
     text_items,
 )
@@ -198,7 +196,7 @@ def test_prompt_method() -> None:
         _fail(f"transcript default {legacy!r}")
     store = ConversationManager(persist_path=None)
     assert store._store is not None
-    store._store.entries.append(
+    store._store.append(
         DialogueEntry(role="user", kind="speech", content="早", time="2026-09-28T08:00:00")
     )
     line = store.get_history("")[0]
@@ -366,7 +364,7 @@ class _FastLink:
         self.connected = True
         self.items: list[DraftItem] = []
 
-    async def send_items(self, items, *, interrupt=None):
+    async def send_items(self, items, *, interrupt=None, recorder=None):
         del interrupt
         sent = [
             DraftItem("text", item.value.strip())
@@ -374,11 +372,15 @@ class _FastLink:
             if item.kind == "text" and item.value.strip()
         ]
         self.items.extend(sent)
+        for item in sent:
+            if recorder:
+                await recorder.record(item)
         return SendOutcome(tuple(sent), (), True, False)
 
 
 class _PlanOrch:
     def __init__(self) -> None:
+        self.conversations = ConversationManager()
         self.prepares: list[dict] = []
         self.commits: list[dict] = []
         self.hold: asyncio.Event | None = None
@@ -610,7 +612,7 @@ async def test_recall_regenerates_remaining() -> None:
         await pipe.close()
     if latest["content"] != "也留下":
         _fail(f"remaining content {latest['content']!r}")
-    if latest["turn_context"].carry != "在的":
+    if latest["turn_context"].carry:
         _fail(f"recalled draft carry {latest['turn_context']!r}")
     print("recall regen ok")
 
@@ -794,17 +796,14 @@ async def test_emotion_only_message_delivers() -> None:
     planner = MagicMock()
     planner.enabled = True
     planner.plan = AsyncMock(return_value=card)
-    conversations = MagicMock()
-    conversations.get_history.return_value = []
-    conversations.get_planner_history.return_value = []
-    conversations.planner_history_hours = 6.0
-    conversations.turn_count.return_value = 0
-    conversations.extract_window_turn_count.return_value = 0
+    conversations = ConversationManager()
     link = MagicMock()
     link.connected = True
-    link.send_items = AsyncMock(
-        return_value=SendOutcome((DraftItem("emotion", sticker_id),), (), True, False)
-    )
+    async def send_items(items, *, recorder):
+        for item in items:
+            await recorder.record(item)
+        return SendOutcome(tuple(items), (), True, False)
+    link.send_items = AsyncMock(side_effect=send_items)
     orch = Orchestrator(
         AppConfig(model=ModelConfig(enabled=False)),
         model=MagicMock(),
@@ -834,16 +833,8 @@ async def test_emotion_only_message_delivers() -> None:
     delivered = link.send_items.await_args.args[0]
     if [item.wire() for item in delivered] != [{"emotion": sticker_id}]:
         _fail(f"expected the lone sticker, got {delivered!r}")
-    assistant_rows = [
-        call
-        for call in conversations.append.call_args_list
-        if call.args[1] == "assistant"
-    ]
-    if len(assistant_rows) != 1 or assistant_rows[0].args[2] != "（表情包：抱抱）":
-        _fail(
-            "assistant history should record the sticker line: "
-            f"{conversations.append.call_args_list}"
-        )
+    assert [e.content for e in conversations.entries() if e.role == "assistant"] == ["（表情包：抱抱）"]
+    conversations.close()
     print("emotion-only message deliver ok")
 
 

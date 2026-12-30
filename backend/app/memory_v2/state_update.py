@@ -113,6 +113,9 @@ class StateUpdater:
         self._calls = 0
         self._call_day = ""
 
+    dialogue_version = staticmethod(lambda: 0)
+    valid_refs = None
+
     def has_api(self) -> bool:
         if not self.enabled:
             return False
@@ -185,7 +188,7 @@ class StateUpdater:
         limit = self.catchup_after_hours * 3600
         if last is not None and now - last <= limit:
             return
-        if not self._recent(now):
+        if not await asyncio.to_thread(self._recent, now):
             self.trace.write(
                 {
                     "kind": "state_update",
@@ -208,7 +211,15 @@ class StateUpdater:
     async def _run_once(self, trigger: str) -> None:
         started = time.perf_counter()
         now = float(self._clock())
-        dialogue = self._recent(now)
+        version = self.dialogue_version()
+        dialogue = await asyncio.to_thread(self._recent, now)
+        refs = tuple(ref for row in dialogue for ref in row.get('refs', ()))
+
+        def expired():
+            return version != self.dialogue_version() and (self.valid_refs is None or not self.valid_refs(refs))
+
+        if expired():
+            return
         if not self.has_api():
             logger.warning("memory_v2 state update disabled: no API key")
             self.trace.write(
@@ -260,6 +271,9 @@ class StateUpdater:
                 at=now,
             )
             return
+        if expired():
+            logger.info("状态更新依据已变更，丢弃过期结果")
+            return
         result = self.states.apply_ops(ops, now)
         self.states.set_last_update_at(now)
         self.trace.write(
@@ -309,7 +323,9 @@ class StateUpdater:
         if not dialogue:
             lines.append("（无）")
         else:
-            for row in dialogue:
+            for i, row in enumerate(dialogue):
+                if i and row.get('epoch') != dialogue[i-1].get('epoch'):
+                    lines.append('【对话上下文已重置】')
                 who = "老师" if str(row.get("role") or "") == "user" else "阿洛娜"
                 content = str(row.get("content") or "").strip()
                 stamp = str(row.get("time") or "")

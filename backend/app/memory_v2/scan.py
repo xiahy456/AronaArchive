@@ -134,6 +134,9 @@ class CommitmentScanner:
         self._dialogue_deadline: float | None = None
         self._dialogue_session = ""
 
+    dialogue_version = staticmethod(lambda: 0)
+    valid_refs = None
+
     def has_api(self) -> bool:
         if not self.enabled:
             return False
@@ -419,8 +422,17 @@ class CommitmentScanner:
                 turn_id=turn_id,
             )
             return
-        prompt = self._prompt(active, now)
+        version = self.dialogue_version()
+        refs = []
+
+        def expired():
+            return version != self.dialogue_version() and (self.valid_refs is None or not self.valid_refs(refs))
+
         try:
+            prompt = await asyncio.to_thread(self._prompt, active, now, refs=refs)
+            if expired():
+                self._fail(now, considered, trigger=trigger, turn_id=turn_id)
+                return
             parsed = await asyncio.wait_for(
                 self._complete(self.model, prompt, self.timeout_sec),
                 timeout=self.timeout_sec + 1,
@@ -429,7 +441,7 @@ class CommitmentScanner:
             logger.warning("memory_v2 commitment scan failed: %s", exc)
             self._fail(now, considered, trigger=trigger, turn_id=turn_id)
             return
-        if not isinstance(parsed, dict):
+        if expired() or not isinstance(parsed, dict):
             self._fail(now, considered, trigger=trigger, turn_id=turn_id)
             return
         self._apply(
@@ -675,7 +687,7 @@ class CommitmentScanner:
             turn_id=turn_id,
         )
 
-    def _prompt(self, active: list[Commitment], now: float) -> str:
+    def _prompt(self, active: list[Commitment], now: float, *, refs=None) -> str:
         moment = datetime.fromtimestamp(now)
         since = now - self.lookback_hours * 3600
         lines = [format_extract_now(moment), "", "【最近对话】"]
@@ -683,7 +695,11 @@ class CommitmentScanner:
         if not dialogue:
             lines.append("（无）")
         else:
-            for row in dialogue:
+            for i, row in enumerate(dialogue):
+                if refs is not None:
+                    refs.extend(row.get('refs', ()))
+                if i and row.get('epoch') != dialogue[i-1].get('epoch'):
+                    lines.append('【对话上下文已重置】')
                 role = str(row.get("role") or "")
                 who = "老师" if role == "user" else "阿洛娜"
                 content = str(row.get("content") or "").strip()

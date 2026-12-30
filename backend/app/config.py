@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from functools import lru_cache
@@ -118,8 +119,16 @@ class PromptConfig(BaseModel):
 class ConversationConfig(BaseModel):
     max_history_turns: int = 6
     planner_history_hours: float = 6.0
-    persist_path: str = "data/memory/dialogue.json"
-    max_entries: int = 2048
+    persist_path: str = "data/memory/dialogue.db"
+    keep_forever: bool = Field(default=True, strict=True)
+    retention_days: int = Field(default=500, strict=True, gt=0, le=999_999_999)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_limit(cls, data):
+        if isinstance(data, dict) and "max_entries" in data:
+            logging.getLogger(__name__).warning("conversation.max_entries 已弃用并忽略，不会换算成保留天数")
+        return data
 
 
 class KnowledgeConfig(BaseModel):
@@ -515,7 +524,20 @@ class AppConfig(BaseModel):
 
     @property
     def dialogue_abs_path(self) -> Path:
-        return self.resolve_path(self.conversation.persist_path)
+        return self.dialogue_paths()[1]
+
+    def dialogue_paths(self, source=None, target=None) -> tuple[Path, Path]:
+        path = self.resolve_path(self.conversation.persist_path)
+        if path.suffix.lower() not in (".json", ".db"):
+            raise ValueError("conversation.persist_path 应为 .db 或旧版 .json 路径")
+        src = (self.resolve_path(source) if source else path if path.suffix.lower() == ".json" else path.with_suffix(".json")).resolve()
+        dst = (self.resolve_path(target) if target else path if path.suffix.lower() == ".db" else path.with_suffix(".db")).resolve()
+        if src.suffix.lower() != ".json" or dst.suffix.lower() != ".db":
+            raise ValueError("旧记录应为 .json，目标应为独立的 .db")
+        for other in (src, self.memory_db_abs_path, self.resolve_path(self.memory_v2.storage.db_path)):
+            if dst == other.resolve() or (dst.exists() and other.exists() and dst.samefile(other)):
+                raise ValueError("对话库不能与旧文件或记忆库共用路径")
+        return src, dst
 
     @property
     def welcome_abs_path(self) -> Path:

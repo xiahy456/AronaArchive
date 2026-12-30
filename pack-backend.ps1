@@ -198,6 +198,11 @@ Copy-Tree -Source $Prefix -Destination (Join-Path $DistDir "python")
 
 Write-Step "Copying backend app"
 Copy-Tree -Source (Join-Path $BackendDir "app") -Destination (Join-Path $DistDir "app")
+$ToolDir = Join-Path $DistDir "scripts"
+New-Item -ItemType Directory -Force -Path $ToolDir | Out-Null
+foreach ($tool in @("migrate_dialogue.py", "maintain_dialogue.py")) {
+    Copy-Item -LiteralPath (Join-Path $BackendDir "scripts\$tool") -Destination $ToolDir
+}
 
 $CorpusSrc = Join-Path $BackendDir "data\knowledge\corpus"
 Assert-Path $CorpusSrc "knowledge corpus"

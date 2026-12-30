@@ -61,12 +61,16 @@ class JournalEntry:
     at: datetime
     kind: str
     summary: str
+    context: str = ""
+    refs: tuple[tuple[int, int], ...] = ()
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "at": self.at.strftime(_DT_FMT),
             "kind": self.kind,
             "summary": self.summary,
+            "context": self.context,
+            "refs": self.refs,
         }
 
 
@@ -87,6 +91,7 @@ class LifeJournal:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.entries: list[JournalEntry] = []
+        self.dialogue = None
         self.last_glance_at: datetime | None = None
         self._seen = False
         self._last_activity: str | None = None
@@ -114,7 +119,11 @@ class LifeJournal:
             summary = _clean_summary(str(item.get("summary") or ""))
             if at is None or kind not in JOURNAL_KINDS or not summary:
                 continue
-            entries.append(JournalEntry(at=at, kind=kind, summary=summary))
+            try:
+                refs = tuple((int(seq), int(rev)) for seq, rev in item.get('refs', ()))
+            except (TypeError, ValueError):
+                continue
+            entries.append(JournalEntry(at=at, kind=kind, summary=summary, context=str(item.get("context") or ""),refs=refs))
         self.entries = entries
         self._trim(datetime.now())
 
@@ -144,6 +153,7 @@ class LifeJournal:
         kind: str,
         summary: str,
         now: datetime | None = None,
+        *, refs=(),
     ) -> bool:
         if kind not in JOURNAL_KINDS:
             return False
@@ -151,7 +161,7 @@ class LifeJournal:
         if not text:
             return False
         at = (now or datetime.now()).replace(microsecond=0)
-        self.entries.append(JournalEntry(at=at, kind=kind, summary=text))
+        self.entries.append(JournalEntry(at=at, kind=kind, summary=text, context=self._context(), refs=refs))
         self._trim(at)
         try:
             self.save()
@@ -230,8 +240,27 @@ class LifeJournal:
         self._last_activity = activity
         self._last_rum = rum
 
+    def _context(self):
+        if self.dialogue is None:
+            return ""
+        return f"{self.dialogue.db_id}:{self.dialogue.epoch}"
+
+    def visible_entries(self):
+        context = self._context()
+        visible = []
+        for item in self.entries:
+            if self.dialogue is not None and item.kind in {'spoke', 'teacher_interrupt'}:
+                if item.context != context and (item.context or self.dialogue.epoch):
+                    continue
+                if item.refs and not self.dialogue.valid_refs(item.refs):
+                    continue
+                if item.kind == 'spoke' and not item.refs and self.dialogue.changes:
+                    continue
+            visible.append(item)
+        return visible
+
     def day_block(self, limit: int = DAY_BLOCK_LIMIT) -> str:
-        rows = self.entries[-max(0, limit) :]
+        rows = self.visible_entries()[-max(0, limit) :]
         if not rows:
             return ""
         lines = [f"- {item.summary}" for item in rows]

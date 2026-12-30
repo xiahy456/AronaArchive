@@ -18,7 +18,7 @@
 """Lover.md / single-Planner / QQ message evaluation.
 
 For each independent, history-free case:
-  1. retrieve memories and world knowledge from a temporary copy of backend/data;
+  1. retrieve from an isolated synthetic data directory;
   2. call the Planner once with renderer_enabled=False, stage="恋人", method="message";
   3. render the final draft exactly like the message dialogue log, including
      ``（表情包：description）`` lines;
@@ -26,7 +26,7 @@ For each independent, history-free case:
      response (score 1-10 + reason).
 
 The script snapshots backend/data and backend/logs before and after the run.
-All retrieval stores opened by the script point into a temp copy, so the real
+All retrieval stores opened by the script point into a sandbox, so the real
 Arona persistent files are never written. See backend/README.md for usage.
 """
 
@@ -79,7 +79,7 @@ from app.query_time import build_time_aware_query  # noqa: E402
 from app.stance.stance_schema import STAGE_LOVER  # noqa: E402
 
 DEFAULT_CASES_PATH = BACKEND_DIR / "eval" / "lover_message_cases.json"
-DEFAULT_RESULTS_ROOT = BACKEND_DIR / "eval" / "results"
+DEFAULT_RESULTS_ROOT = BACKEND_DIR.parent / ".temp" / "style-learning" / "remote"
 EXPECTED_CASE_COUNT = 30
 STATE_FILE = "lover.md"
 CHANNEL = "message"
@@ -280,7 +280,7 @@ def build_sandbox_config(source: AppConfig, temp_root: Path) -> AppConfig:
     config.memory.chroma_path = str(data_root / "memory" / "chroma")
 
     config.logging.dir = str((temp_root / "logs").resolve())
-    config.conversation.persist_path = str((temp_root / "dialogue.json").resolve())
+    config.conversation.persist_path = str((data_root / "memory" / "dialogue.db").resolve())
     return config
 
 
@@ -292,7 +292,7 @@ def create_runtime(source_config: AppConfig, temp_root: Path) -> EvalRuntime:
 
     memory_v2 = MemoryV2(
         config.memory_v2,
-        backend_dir=BACKEND_DIR,
+        backend_dir=temp_root,
         trace_path=temp_root / "memory_v2-trace.jsonl",
         token_budget_state=config.token_budget.state,
         token_budget_memory=config.token_budget.memory,
@@ -943,7 +943,7 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines.append(f"评分分布：{dist or '无'}")
     lines.append("")
     lines.append(
-        "> 隔离：检索使用 `backend/data` 的临时副本；`backend/data` 与 `backend/logs` "
+        "> 隔离：检索使用合成沙箱；`backend/data` 与 `backend/logs` "
         f"在运行前后做了 sha256 + 大小 + mtime 指纹校验，变化 {len(isolation['changes'])} 项。"
     )
     lines.append("")
@@ -1110,11 +1110,9 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     try:
-        temp_root = Path(tempfile.mkdtemp(prefix="arona_lover_eval_"))
-        source_data = BACKEND_DIR / "data"
-        if not source_data.is_dir():
-            raise FileNotFoundError(f"找不到后端数据目录: {source_data}")
-        shutil.copytree(source_data, temp_root / "data")
+        temp_root = Path(tempfile.mkdtemp(prefix="arona_lover_eval_", dir=out_dir))
+        (temp_root / "data" / "memory").mkdir(parents=True)
+        (temp_root / "data" / "knowledge" / "corpus").mkdir(parents=True)
         source_config = load_config()
         runtime = create_runtime(source_config, temp_root)
 
@@ -1124,7 +1122,7 @@ def main(argv: list[str] | None = None) -> int:
             f"concurrency={max(1, int(args.concurrency))}",
             flush=True,
         )
-        print(f"临时数据副本: {temp_root / 'data'}", flush=True)
+        print(f"合成数据沙箱: {temp_root / 'data'}", flush=True)
 
         jsonl_path = out_dir / "results.jsonl"
         with jsonl_path.open("w", encoding="utf-8") as jsonl:

@@ -30,6 +30,7 @@ from app.logging_utils import (  # noqa: E402
     update_trace,
 )
 from app.orchestrator import Orchestrator  # noqa: E402
+from app.conversation import ConversationManager, DialogueRound
 from app.napcat.link import SendOutcome  # noqa: E402
 from app.planner.schema import IntentCard  # noqa: E402
 from app.relationship.engine import RelationshipEngine, RelationshipSettings  # noqa: E402
@@ -296,7 +297,7 @@ def test_qq_deliver_spoken_emits_interactive_log() -> None:
     link = MagicMock()
     link.connected = True
     link.send_items = AsyncMock(
-        return_value=SendOutcome((), (), True, False)
+        return_value=SendOutcome((DraftItem("text", "在的，老师。"),), (), True, False)
     )
     orch.napcat = link
 
@@ -319,6 +320,8 @@ def test_qq_deliver_spoken_emits_interactive_log() -> None:
             on_life_action=None,
             client_online=False,
             emit_emotion=False,
+            session_id="qq",
+            record=DialogueRound(orch.conversations.epoch),
         )
         return ok, current_trace()
 
@@ -518,18 +521,12 @@ def test_qq_undelivered_skips_relationship_commit() -> None:
             orch = Orchestrator(
                 cfg,
                 model=model,
-                conversations=MagicMock(),
+                conversations=ConversationManager(),
                 memory_store=MagicMock(),
-                extractor=MagicMock(),
+                extractor=None,
                 knowledge=MagicMock(),
             )
             orch.relationship = engine
-            orch.conversations.get_history.return_value = []
-            orch.conversations.get_planner_history.return_value = []
-            orch.conversations.planner_history_hours = 6.0
-            orch.conversations.append = MagicMock()
-            orch.conversations.turn_count.return_value = 0
-            orch.conversations.extract_window_turn_count.return_value = 0
             orch.knowledge.enabled = False
             orch.planner = MagicMock()
             orch.planner.enabled = True

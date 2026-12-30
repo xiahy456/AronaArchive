@@ -203,8 +203,31 @@ class AppState:
         self.generation_kind = ""
         self.generation_owner = ""
         self.generation_interrupts: dict[str, Any] = {}
+        self.context_gate = asyncio.Lock()
+        self.impulse_tasks: set[asyncio.Task] = set()
+        self.context_resets: dict[str, Any] = {}
         self.napcat = None
         self.qq_inbox = None
+
+    async def reset_context(self):
+        async with self.context_gate:
+            await self.conversations.write(self.conversations.clear)
+            await self.cancel_impulses()
+            await asyncio.gather(*(reset() for reset in tuple(self.context_resets.values())))
+            if self.qq_inbox is not None:
+                await self.qq_inbox.close()
+            self.orchestrator.last_initiate_text = ""
+            if self.life is not None:
+                pending = self.life.state.pending_impulse
+                if pending and (pending.from_thought or pending.kind == "thought"):
+                    from .life.impulse import clear_impulse
+                    clear_impulse(self.life)
+
+    async def cancel_impulses(self):
+        tasks = tuple(self.impulse_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     def note_listen_pending(self, session_id: str, pending: bool) -> None:
         """Track a listen buffer that still holds an uncommitted utterance."""
@@ -244,6 +267,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
     listen_cfg = state.config.listen
     generation_id = 0
     inflight_user: str | None = None
+    cu_record = None
     commit_task: asyncio.Task[None] | None = None
     wait_extended = False
     listen_turn = 0
@@ -293,7 +317,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
     from .conversation import ARRIVE_TEXT
     from .life.thought.triggers import note_arrived
 
-    state.conversations.append(session_id, "event", ARRIVE_TEXT, kind="arrive")
+    await state.conversations.record(None, session_id, "event", ARRIVE_TEXT, kind="arrive")
     note_arrived(state, now=datetime.now())
     if state.life is not None:
         await publish_presence(state, force_session=session_id)
@@ -358,6 +382,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         release_busy: bool = True,
         interrupt_ctx: InnerState | None = None,
         dialogue_turn: int = 0,
+        input_record=None,
     ) -> None:
         nonlocal inflight_kind
         inflight_kind = "chat"
@@ -390,6 +415,8 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
             }
             if dialogue_turn:
                 chat_kwargs["dialogue_turn"] = dialogue_turn
+            if input_record is not None:
+                chat_kwargs['input_record'] = input_record
             await state.orchestrator.handle_chat(**chat_kwargs)
             if inflight_user:
                 turn_buffer.prepend(inflight_user)
@@ -489,6 +516,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                 ok=result.ok,
             ),
             history_marker=computer_use_history_content(user_text),
+            input_record=cu_record,
             send=send,
             retrieve_memory=False,
             climate=climate,
@@ -665,7 +693,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         interrupt_ctx: InnerState | None = None,
         dialogue_turn: int = 0,
     ) -> None:
-        nonlocal inflight_user
+        nonlocal inflight_user, cu_record
         cfg = state.config.computer_use
         if not cfg.enabled or is_denied_computer_use(content):
             await _run_chat(
@@ -681,10 +709,13 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
             return
 
         operated = False
+        record = state.conversations.new_round()
         state.hub.set_busy(session_id, True)
         try:
+            if abort_check is None:
+                await state.conversations.record(record, session_id, 'user', content)
             router = ComputerUseRouter(state.config.planner, cfg)
-            history = state.conversations.get_history(session_id)
+            history = await asyncio.to_thread(state.conversations.get_history, session_id, exclude=(record.id,))
 
             async def route() -> bool:
                 return await router.should_operate(content, history=history)
@@ -699,13 +730,19 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                     image,
                     send_fn=gated_send,
                     release_busy=False,
+                    input_record=record,
                     interrupt_ctx=interrupt_ctx,
                     dialogue_turn=dialogue_turn,
                 )
 
             async def run_cu() -> None:
-                nonlocal inflight_user
+                nonlocal inflight_user, cu_record
                 inflight_user = None
+                if not record.seqs:
+                    await state.conversations.record(record, session_id, 'user', content)
+                if record.epoch != state.conversations.epoch:
+                    return
+                cu_record = record
                 logger.info(
                     "computer_use agent start session=%s text=%r",
                     session_id,
@@ -720,6 +757,8 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                 send=send,
             )
         finally:
+            cu_record = None
+            state.conversations.finish_round(record)
             if not operated:
                 state.hub.set_busy(session_id, False)
             _abandon_memory_turn(state.orchestrator, dialogue_turn, "turn_not_chat")
@@ -746,6 +785,22 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         await _interrupt_generation(restore_inflight=False)
 
     state.generation_interrupts[session_id] = _interrupt_for_qq
+
+    async def _reset_context() -> None:
+        nonlocal listen_turn, turn_buffer, wait_extended
+        await _cancel_commit()
+        _clear_inflight()
+        await _interrupt_generation(restore_inflight=False)
+        _abandon_memory_turn(state.orchestrator, listen_turn, "context_reset")
+        listen_turn = 0
+        wait_extended = False
+        listening = turn_buffer.listening
+        turn_buffer = TurnBuffer()
+        turn_buffer.set_listening(listening)
+        _sync_listen_pending()
+        _drain_cu_observations()
+
+    state.context_resets[session_id] = _reset_context
 
     async def _commit_turn(*, force: bool = False) -> None:
         nonlocal commit_task, chat_task, inflight_user, wait_extended, generation_id
@@ -913,13 +968,16 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                 continue
 
             msg_type = data.get("type")
+            if state.context_gate.locked():
+                async with state.context_gate:
+                    pass
             try:
                 if msg_type == TYPE_PING:
                     logger.debug("WS ping session=%s", session_id)
                     await send(msg_pong())
                 elif msg_type == TYPE_CLEAR_SESSION:
                     logger.info("WS clear_session session=%s", session_id)
-                    state.conversations.clear(session_id)
+                    await state.reset_context()
                     await send(msg_result(True, "session cleared"))
                 elif msg_type == TYPE_GET_STATS:
                     logger.info("WS get_stats session=%s", session_id)
@@ -1224,12 +1282,15 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         _abandon_memory_turn(state.orchestrator, listen_turn, "disconnected")
         listen_turn = 0
         state.generation_interrupts.pop(session_id, None)
+        state.context_resets.pop(session_id, None)
         state.hub.unregister(session_id)
         state.note_listen_pending(session_id, False)
-        state.conversations.drop(session_id)
-        _note_life("teacher_left")
         from .conversation import LEAVE_TEXT
         from .life.thought.triggers import note_left
 
-        state.conversations.append(session_id, "event", LEAVE_TEXT, kind="leave")
+        try:
+            await state.conversations.record(None, session_id, "event", LEAVE_TEXT, kind="leave")
+        finally:
+            state.conversations.drop(session_id)
+            _note_life("teacher_left")
         note_left(state, now=datetime.now())

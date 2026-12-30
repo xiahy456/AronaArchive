@@ -29,7 +29,8 @@ from typing import Any
 
 from fastapi import WebSocket
 
-from ..draft import DraftItem
+from ..draft import DraftItem, stored_content
+from ..conversation import ConversationManager, DialogueRound
 from ..emoji_catalog import lookup_emoji
 from .protocol import build_send_mface, build_send_private
 
@@ -47,6 +48,21 @@ class SendOutcome:
     remainder: tuple[DraftItem, ...]
     completed: bool
     interrupted: bool = False
+
+
+@dataclass(frozen=True)
+class SegmentRecorder:
+    history: ConversationManager
+    turn: DialogueRound
+    session_id: str
+    changes: int
+
+    def active(self):
+        return self.turn.epoch == self.history.epoch and self.changes == self.history.changes
+
+    async def record(self, item):
+        return await self.history.record(self.turn, self.session_id, "assistant",
+                                         stored_content([item], method="message"), method="message")
 
 
 def clause_gap_sec(next_text: str) -> float:
@@ -102,6 +118,7 @@ class NapcatLink:
         self._ws: WebSocket | None = None
         self._send_lock = asyncio.Lock()
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._receipts = {}
 
     @property
     def connected(self) -> bool:
@@ -111,6 +128,7 @@ class NapcatLink:
         old = self._ws
         self._ws = websocket
         if old is not None and old is not websocket:
+            self._fail_pending()
             try:
                 await old.close()
             except Exception:
@@ -119,7 +137,7 @@ class NapcatLink:
     def unbind(self, websocket: WebSocket) -> None:
         if self._ws is websocket:
             self._ws = None
-        self._fail_pending()
+            self._fail_pending()
 
     def complete_echo(self, frame: dict[str, Any]) -> None:
         echo = str(frame.get("echo") or "")
@@ -128,7 +146,18 @@ class NapcatLink:
             return
         fut.set_result(frame)
 
+    async def receive_echo(self, frame):
+        self.complete_echo(frame)
+        receipt = self._receipts.pop(str(frame.get("echo")), None)
+        data = frame.get("data")
+        if receipt and isinstance(data, dict) and data.get("message_id") is not None:
+            history, saved = receipt
+            seq = await asyncio.shield(saved)
+            if seq:
+                await history.attach_message_id(seq, str(data["message_id"]))
+
     def _fail_pending(self) -> None:
+        self._receipts.clear()
         pending = list(self._pending.values())
         self._pending.clear()
         for fut in pending:
@@ -193,6 +222,7 @@ class NapcatLink:
         items: list[DraftItem],
         *,
         interrupt: asyncio.Event | None = None,
+        recorder: SegmentRecorder | None = None,
     ) -> SendOutcome:
         """Send draft items in order. A raised interrupt keeps the unsent tail."""
         queue = _deliverable_items(items)
@@ -236,9 +266,28 @@ class NapcatLink:
                         continue
                 else:
                     frame = build_send_private(self.user_qq_id, item.value)
-                if not await self._send_frame(ws, frame):
-                    return _stop(index, interrupted=False)
-                sent.append(item)
+                if recorder and not recorder.active():
+                    return _stop(index, interrupted=True)
+                saved = None
+                if recorder:
+                    saved = asyncio.get_running_loop().create_future()
+                    echo = frame["echo"]
+                    self._receipts[echo] = (recorder.history, saved)
+                    asyncio.get_running_loop().call_later(60, self._receipts.pop, echo, None)
+                seq = None
+                try:
+                    if not await self._send_frame(ws, frame):
+                        return _stop(index, interrupted=False)
+                    sent.append(item)
+                    if recorder:
+                        try:
+                            seq = await recorder.record(item)
+                        except Exception:
+                            logger.exception('QQ 已发送但持久化失败，停止后续分段。轮次=%s',recorder.turn.id)
+                            return _stop(index+1,interrupted=False)
+                finally:
+                    if saved is not None and not saved.done():
+                        saved.set_result(seq)
             return SendOutcome(tuple(sent), (), True, False)
 
     async def _send_frame(self, ws: WebSocket, frame: dict) -> bool:

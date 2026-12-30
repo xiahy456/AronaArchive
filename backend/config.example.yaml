@@ -38,8 +38,9 @@ prompt:
 conversation:
   max_history_turns: 12
   planner_history_hours: 6
-  persist_path: "data/memory/dialogue.json"
-  max_entries: 2048
+  persist_path: "data/memory/dialogue.db"
+  keep_forever: true  # 关闭后按滚动的 24 小时清理，删除不可逆
+  retention_days: 500
 
 knowledge:
   enabled: false
