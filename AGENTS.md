@@ -12,7 +12,9 @@
 
 - 后端的 `proactive` 模块以及其包含的 `welcome`、`relationship`、`idle`、`care`、`goal`、`continue`、`festival` 模块已经从系统中断开连接，开发时不要与它们耦合，更不要将它们作为参考。
 
-- 修改 config 时，要同时更新实例配置与本地真实配置，如 `config.example.yaml` 和 `config.json`。
+- 后端的 `memory` 模块已被 `memory_v2` 取代，开发时以 `memory_v2` 中的内容作为现状。
+
+- 修改 config 时，要同时更新实例配置与本地真实配置，如 `config.example.yaml`、`config.yaml`、`config.json` 和 `config.py` 等。
 
 ## 不要碰
 

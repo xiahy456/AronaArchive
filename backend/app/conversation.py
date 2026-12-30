@@ -172,25 +172,42 @@ class DialogueStore:
 
     def load(self) -> list[DialogueEntry]:
         self.entries = []
-        if self.path is None or not self.path.is_file():
+        if self.path is None:
             return self.entries
         try:
             raw_text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            logger.warning(
+                "!!! 【对话历史】未找到历史记录库：%s。首次使用可忽略；"
+                "若已有对话，请核对 conversation.persist_path 和备份位置。",
+                self.path,
+            )
+            return self.entries
         except OSError:
-            logger.exception("dialogue load failed path=%s", self.path)
+            logger.exception("!!! 【对话历史】读取历史记录库失败：%s", self.path)
             return self.entries
-        if not raw_text.strip():
-            return self.entries
+        except UnicodeDecodeError:
+            logger.error("!!! 【对话历史】历史记录库无法按 UTF-8 解码，请核对文件格式：%s", self.path)
+            raise
         try:
-            raw = json.loads(raw_text)
+            raw = json.loads(raw_text) if raw_text.strip() else {"entries": []}
         except json.JSONDecodeError:
-            logger.exception("dialogue load failed path=%s", self.path)
+            logger.exception("!!! 【对话历史】历史记录库 JSON 解析失败：%s", self.path)
             return self.entries
         rows = raw.get("entries") if isinstance(raw, dict) else None
         if not isinstance(rows, list):
-            logger.warning("dialogue load skipped non-list path=%s", self.path)
+            logger.error("!!! 【对话历史】历史记录库格式错误，缺少有效的 entries 数组：%s", self.path)
+            return self.entries
+        if not rows:
+            logger.warning(
+                "!!! 【对话历史】历史记录库为空：%s。首次使用或主动清空后可忽略；"
+                "否则请核对 conversation.persist_path 和备份位置。",
+                self.path,
+            )
             return self.entries
         loaded = [item for item in (_entry_from_dict(row) for row in rows) if item is not None]
+        if not loaded:
+            logger.warning("!!! 【对话历史】历史记录库中没有可用的记录：%s", self.path)
         self.entries = loaded[-self.max_entries :]
         self._assign_missing_seq()
         return self.entries

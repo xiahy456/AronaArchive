@@ -139,5 +139,7 @@ docs/unused/
 # docs
 /docs/**
 !/docs/architecture.md
+!/docs/style-learning/
+!/docs/style-learning/*.md
 !/docs/hot_word.txt
 !/docs/常见问题.txt
