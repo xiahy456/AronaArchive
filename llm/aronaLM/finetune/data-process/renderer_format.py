@@ -54,7 +54,9 @@ def load_renderer_user_tail() -> str:
 USER_TAIL = load_renderer_user_tail()
 
 
-def load_renderer_system_v24() -> str:
+def load_renderer_system_v24(*, has_style: bool = False) -> str:
+    if has_style:
+        return (PROMPTS_DIR / "renderer_system_style.txt").read_text(encoding="utf-8").strip()
     if RENDERER_SYSTEM_V24_FILE.is_file():
         text = RENDERER_SYSTEM_V24_FILE.read_text(encoding="utf-8").strip()
         if text:
@@ -80,11 +82,11 @@ def format_human_v24(draft: str) -> str:
     )
 
 
-def make_rewrite_sample(draft: str, gold: str, *, sample_id: str | None = None) -> dict[str, Any]:
+def make_rewrite_sample(draft: str, gold: str, *, sample_id: str | None = None, has_style: bool = False) -> dict[str, Any]:
     """ShareGPT sample for draft→rewrite (V2.4). No teacher utterance, no history."""
     sample: dict[str, Any] = {
         "conversations": [
-            {"from": "system", "value": load_renderer_system_v24()},
+            {"from": "system", "value": load_renderer_system_v24(has_style=has_style)},
             {"from": "human", "value": format_human_v24(draft)},
             {"from": "gpt", "value": gold.strip()},
         ]

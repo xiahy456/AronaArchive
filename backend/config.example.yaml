@@ -163,6 +163,15 @@ memory_v2:
     stale_after_sec: 2592000
   trace_enabled: true
 
+# 生效习惯会传给 Planner 与思考模型。本阶段只读人工资料，无自动学习。
+# 后续学习会向独立配置的 Style 服务发送必要对话片段。只学习新消息请在首次运行前关闭回填。
+style:
+  enabled: true
+  backfill_enabled: true
+  base_url: ""
+  api_key: ""
+  model: ""
+
 planner:
   enabled: true
   base_url: "https://api.deepseek.com"

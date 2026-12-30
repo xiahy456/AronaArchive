@@ -38,6 +38,10 @@ PowerShell，逐步执行，确认每步退出码为 0 再继续。旧文件在�
 --------
 1. 编辑 config.yaml，把 planner.api_key 与 memory_v2.extractor.api_key
    中的 YOUR_DEEPSEEK_API_KEY 换成你的 DeepSeek Key。
+   style.enabled 与 style.backfill_enabled 默认开启。当前只使用手写习惯，生效正文
+   会传给 Planner 和思考模型。style.base_url、style.api_key、style.model 独立填写，
+   默认留空，缺少配置仍可聊天。本版不自动学习，不调用 Style API。后续学习将向
+   该服务发送必要的对话片段，只学习新消息请在首次运行前关闭 backfill_enabled。
 2. 放置嵌入模型（若 zip 已包含 bge-small-zh-v1.5 可跳过）：
 
      models/bge-small-zh-v1.5/
@@ -66,10 +70,23 @@ PowerShell，逐步执行，确认每步退出码为 0 再继续。旧文件在�
    access_token 填同一个令牌。防火墙只开放 443。
    令牌生成：python -c "import secrets; print(secrets.token_urlsafe(32))"
 
+可选：首次正常启动并停服后，在解压根目录运行：
+  .\python\python.exe scripts\maintain_style.py init --apply
+  .\python\python.exe scripts\maintain_style.py status
+  .\python\python.exe scripts\maintain_style.py add --file habit.json --base-version 0 --apply
+  .\python\python.exe scripts\maintain_style.py list --all
+habit.json 为 UTF-8 对象，含 content（单行情境、做法和例外）与 reason（维护原因）。
+使用 status 显示的实际版本号。edit、disable、diff、restore、pause、resume 见 --help。
+关闭 style.enabled 后重启会保留资料。清空会话不重置习惯；单独重置须停服，运行
+maintain_style.py reset 预览，再加 --apply 并输入 RESET 库号 最高提交号。
+重置保留原始对话、Memory V2 和防重复学习起点，外部备份须自行处置。
+请停服后备份整个资料目录。切换老师使用不同目录，勿跨账号或对话库混用。
+
 不要把新版本直接覆盖正在用的目录，除非你不需要保留记忆。运行时数据在：
 
   data/memory/memory.db
   data/memory/dialogue.db（运行时另有 -wal 和 -shm 旁文件）
+  data/memory/style.db、data/memory/style-owner.json（可选；停服备份时一同保留）
   data/memory/chroma/
   data/memory/relationship.json
   data/memory/proactive.json

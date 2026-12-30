@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ...channel import method_label
+from ...style.inject import SECTION, quote_material
+from ...style.schema import EMPTY, StyleSnapshot
 from ...query_time import format_clock_stamp, format_full_datetime
 from ..journal import ACTIVITY_SUMMARY
 from ..state import THOUGHT_RUMINATION_PREFIX, InnerState
@@ -36,6 +38,7 @@ KNOWLEDGE_MARKS = ("基沃托斯", "学生")
 SECTION_ORDER = (
     "当前时间",
     "老师当前情况",
+    SECTION,
     "阿洛娜此刻",
     "上一次想法",
     "她的笔记",
@@ -105,6 +108,7 @@ class SourceContext:
     focus_text: str = ""
     knowledge: Callable[[str], Sequence[str]] | None = None
     state_lines: tuple[str, ...] = ()
+    style: StyleSnapshot = EMPTY
 
 
 @dataclass(frozen=True)
@@ -138,6 +142,8 @@ def fill_need(
     """Add sections named by a second hop. Unknown names are ignored."""
     facts = ctx or SourceContext()
     sections = _parse_sections(text)
+    if ctx is not None:
+        sections[SECTION] = facts.style.block.splitlines()[1:]
     for raw_name in names:
         name = str(raw_name or "").strip()
         if name == "recent_talk":
@@ -170,6 +176,7 @@ def _sections(
     sections: dict[str, list[str]] = {name: [] for name in SECTION_ORDER}
     sections["当前时间"] = [_keep(format_clock_stamp(now))]
     sections["老师当前情况"] = _state_rows(ctx)
+    sections[SECTION] = ctx.style.block.splitlines()[1:]
     sections["阿洛娜此刻"] = _here(kind, inner, trigger, ctx)
     sections["上一次想法"] = _previous(ledger)
     sections["她的笔记"] = _notes(kind, ctx)
@@ -447,7 +454,8 @@ def _render(sections: dict[str, list[str]]) -> str:
         rows = [row for row in sections.get(name, []) if row]
         if not rows:
             continue
-        blocks.append(f"【{name}】\n" + "\n".join(rows))
+        body = "\n".join(rows)
+        blocks.append(f"【{name}】\n" + (body if name == SECTION else quote_material(body)))
     return "\n".join(blocks)
 
 

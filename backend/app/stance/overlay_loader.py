@@ -49,6 +49,10 @@ def format_overlay_block(stage: str, *, include_anchors: bool = True) -> str:
     return "\n\n".join(parts).rstrip() + "\n"
 
 
+def anchor_text(stage: str) -> str:
+    return load_overlay_sections(stage)[_REQUIRED[2]]
+
+
 def clear_overlay_cache() -> None:
     load_overlay_sections.cache_clear()
 

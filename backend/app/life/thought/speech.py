@@ -35,6 +35,7 @@ def maybe_offer_thought(
     now: datetime,
     motive_pending: bool = False,
     hold_speech: bool = False,
+    style_guard: str = "",
 ) -> bool:
     """Enqueue speech when she decided to say it. A pending motive or a fresh line yields."""
     about = (parsed.about or "").strip()
@@ -49,5 +50,6 @@ def maybe_offer_thought(
         history_marker=f"{THOUGHT_HISTORY_PREFIX}{about}",
         allow_speak=True,
         from_thought=True,
+        style_guard=style_guard,
     )
     return offer_impulse(engine, impulse)

@@ -154,6 +154,7 @@ class Impulse:
     date_key: str = ""
     from_thought: bool = False
     await_channel: str = ""
+    style_guard: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -175,6 +176,8 @@ class Impulse:
         }
         if self.await_channel:
             payload["await_channel"] = self.await_channel
+        if self.style_guard:
+            payload["style_guard"] = self.style_guard
         return payload
 
     @classmethod
@@ -204,6 +207,7 @@ class Impulse:
             slot_id=str(data.get("slot_id") or "").strip(),
             date_key=str(data.get("date_key") or "").strip(),
             from_thought=bool(data.get("from_thought", False)),
+            style_guard=str(data.get("style_guard") or ""),
             await_channel=_one_of(
                 data.get("await_channel"),
                 frozenset({"client", "napcat"}),
@@ -274,6 +278,7 @@ class InnerState:
                 slot_id=impulse.slot_id,
                 date_key=impulse.date_key,
                 from_thought=impulse.from_thought,
+                style_guard=impulse.style_guard,
                 await_channel=impulse.await_channel,
             )
         return replace(

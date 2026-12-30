@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 
 import httpx
 
 from ..config import PlannerConfig
 from ..image_input import ImagePayload, redact_image_fields
-from ..logging_utils import LlmPurpose, log_llm_exchange, update_trace
+from ..logging_utils import LlmPurpose, log_llm_exchange, log_style_input, update_trace
+from ..stance.overlay_loader import anchor_text
+from ..style.inject import failure_code
 from .prompts import (
     TurnContext,
     build_planner_user_message,
@@ -88,6 +91,7 @@ class PlannerClient:
         qq_images: list[str | ImagePayload] | None = None,
         memory_block: str = "",
         state_block: str = "",
+        style_block: str = "",
         summary_block: str = "",
         life_block: str = "",
         day_block: str = "",
@@ -114,6 +118,7 @@ class PlannerClient:
             has_qq_images=bool(photos),
             memory_block=memory_block,
             state_block=state_block,
+            style_block=style_block,
             summary_block=summary_block,
             life_block=life_block,
             day_block=day_block,
@@ -139,7 +144,12 @@ class PlannerClient:
             user_content = user_payload
         from ..stance.stance_schema import DEFAULT_STAGE
 
+        protected = bool(style_block.strip())
+        if protected:
+            update_trace(protected=True)
+            log_style_input("planner", style_block, anchor_text(stage or DEFAULT_STAGE))
         system_prompt = select_planner_system(
+            has_style=protected,
             renderer_enabled=self.renderer_enabled,
             stage=stage or DEFAULT_STAGE,
             initiative=bool((motive_block or "").strip()),
@@ -164,6 +174,7 @@ class PlannerClient:
             "Content-Type": "application/json",
         }
 
+        started = time.time()
         try:
             async with httpx.AsyncClient(timeout=self.config.timeout_sec) as client:
                 resp = await client.post(url, headers=headers, json=payload)
@@ -173,6 +184,7 @@ class PlannerClient:
         except Exception as exc:
             log_llm_exchange(
                 LlmPurpose.PLANNER,
+                protected=protected, started=started,
                 prompt=payload["messages"],
                 response=None,
                 model=model,
@@ -182,18 +194,20 @@ class PlannerClient:
                     "max_tokens": payload["max_tokens"],
                 },
             )
-            logger.warning("planner call failed: %s", exc)
+            logger.warning("planner call failed: %s", failure_code(exc) if protected else exc)
             return None
 
         content = message.get("content") or ""
-        reasoning = str(message.get("reasoning_content") or "").strip()
+        reasoning = "" if protected else str(message.get("reasoning_content") or "").strip()
         log_llm_exchange(
             LlmPurpose.PLANNER,
+            protected=protected, started=started,
             prompt=payload["messages"],
             response=content,
             reasoning=reasoning or None,
             model=model,
             extra={
+                "usage": data.get("usage"),
                 "temperature": payload["temperature"],
                 "max_tokens": payload["max_tokens"],
             },

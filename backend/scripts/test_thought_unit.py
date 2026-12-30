@@ -1409,22 +1409,13 @@ def test_thought_speech_boundaries() -> None:
         def _generate(*_args, **_kwargs):
             _fail("a refused thought must not load the renderer")
 
-        orch = object.__new__(Orchestrator)
-        orch.config = SimpleNamespace(
+        config = SimpleNamespace(
             memory=SimpleNamespace(candidate_top_k=1),
             model=SimpleNamespace(enabled=True),
             proactive=SimpleNamespace(relationship=SimpleNamespace(enabled=False)),
         )
-        orch.model = SimpleNamespace(generate=_generate)
-        orch.conversations = ConversationManager()
-        orch.planner = _Planner()
-        orch.relationship = None
-        orch.life_journal = None
-        orch.memory_v2 = None
-        orch.state_store = None
-        orch.summary_store = None
-        orch.stats = {"dual_route_count": 0, "local_route_count": 0, "planner_hits": 0}
-        orch.last_initiate_text = ""
+        orch = Orchestrator(config, model=SimpleNamespace(generate=_generate), conversations=ConversationManager(),
+                            planner=_Planner(), knowledge=SimpleNamespace(enabled=False))
         result = await orch.handle_initiate(
             session_id="s",
             kind="thought",
@@ -1434,6 +1425,7 @@ def test_thought_speech_boundaries() -> None:
         )
         if result != "declined":
             _fail(f"an empty refused draft should decline, got {result}")
+        orch.conversations.close()
 
     asyncio.run(_refuse_nonempty_draft())
     print("  ok")

@@ -120,6 +120,13 @@ def main(argv=None):
             print(f"已永久删除 {deleted} 条")
             if deleted != count:
                 raise ValueError("删除数量与预览不符，请复核")
+        if config.style_abs_path.exists():
+            from app.style.store import StyleStore
+            try:
+                with closing(StyleStore(config.style_abs_path, path, account=config.napcat.user_qq_id)) as style:
+                    style.reconcile()
+            except (OSError, ValueError, TypeError, sqlite3.Error) as exc:
+                raise ValueError("原文已删除，Style 尚待核对，请检查资料绑定并在重启前复核") from exc
     return 0
 
 

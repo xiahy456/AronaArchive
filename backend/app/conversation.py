@@ -23,6 +23,7 @@ import asyncio
 import logging
 import sqlite3
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from dataclasses import dataclass, field
@@ -87,6 +88,7 @@ class ConversationManager:
     _open: dict[str, DialogueRound] = field(default_factory=dict, init=False)
     _released: set[int] = field(default_factory=set, init=False)
     _extract_carry: list[int] = field(default_factory=list, init=False)
+    on_history_change: Callable[[], None] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         self._store = DialogueStore(self.persist_path)
@@ -289,7 +291,9 @@ class ConversationManager:
             seq = self._store.recall(message_id.strip())
             if seq:
                 self.changes += 1
-            return seq
+        if seq and self.on_history_change:
+            self.on_history_change()
+        return seq
 
     def remove_qq_message(self, message_id: str) -> bool:
         return self.recall(message_id) is not None

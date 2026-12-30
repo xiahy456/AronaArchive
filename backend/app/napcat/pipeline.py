@@ -335,6 +335,7 @@ class QqPipeline:
             version = orch.conversations.changes
             sent = list(self._turn.sent)
             carry = self._carry_for_prompt_locked()
+            guard = self._turn.style_guard
             covered = len(pieces)
             revision = self._revision
             dialogue_turn = self._turn.dialogue_turn
@@ -361,6 +362,7 @@ class QqPipeline:
             inputs=tuple(texts),
             sent=stored_content(sent, method=METHOD_MESSAGE),
             carry=carry,
+            carry_guard=guard if carry else "",
         )
         request_json = json.dumps(
             {
@@ -401,6 +403,9 @@ class QqPipeline:
                 client_online=self._client_online(),
                 dialogue_turn=dialogue_turn,
             )
+        if plan.style_guard and not await orch.style.valid(plan.style_guard):
+            reset_trace()
+            return
         async with self._lock:
             if (current_turn is not self._turn or invalidated != self._turn.invalidated
                     or version != orch.conversations.changes):
@@ -411,11 +416,13 @@ class QqPipeline:
                 if plan.action == "speak" and plan.items:
                     self._turn.carry = list(plan.items)
                     self._turn.draft_version = version
+                    self._turn.style_guard = plan.style_guard
                 self._turn.draft = None
                 self._turn.draft_covers = 0
                 logger.info("qq draft discarded reason=input_changed generation=%s", revision)
                 return
             self._turn.draft = plan
+            self._turn.style_guard = plan.style_guard
             self._turn.draft_version = version
             self._turn.draft_covers = covered
             self._turn.carry = []
@@ -443,13 +450,17 @@ class QqPipeline:
             self._interrupt.set()
             return
         history = self.state.orchestrator.conversations
-        recorder = SegmentRecorder(history, turn.record, QQ_SESSION_ID, turn.draft_version)
+        style = getattr(self.state.orchestrator, "style", None)
+        recorder = SegmentRecorder(history, turn.record, QQ_SESSION_ID, turn.draft_version, style, plan.style_guard)
+        ready = await recorder.ready()
+        if self._revision != revision or self._turn is not turn or self._blocked():
+            return
         if turn.record.epoch != history.epoch:
             async with self._lock:
                 if self._turn is turn:
                     self._discard_turn_locked('stale_context')
             return
-        if not recorder.active():
+        if not ready:
             turn.draft = None
             turn.carry.clear()
             return

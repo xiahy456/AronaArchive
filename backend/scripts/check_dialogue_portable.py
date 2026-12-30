@@ -80,13 +80,15 @@ def build(dest):
     )
     assert {p.name for p in (build_dir / "scripts").iterdir()} == {
         "maintain_dialogue.py",
+        "maintain_style.py",
         "migrate_dialogue.py",
     }
     assert not list((build_dir / "data/memory").iterdir()) and not list((build_dir / "logs").iterdir())
     template = yaml.safe_load((ROOT / "backend/config.example.yaml").read_text(encoding="utf8"))
     cfg = yaml.safe_load((build_dir / "config.yaml").read_text(encoding="utf-8-sig"))
-    for key in ("server", "napcat", "planner", "memory_v2", "conversation"):
+    for key in ("server", "napcat", "planner", "memory_v2", "conversation", "style"):
         assert cfg[key] == template[key], key
+    assert cfg["style"] == dict(enabled=True, backfill_enabled=True, base_url="", api_key="", model="")
     pkg = dest / "解压 后端"
     archive = dest / "portable.zip"
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:
@@ -94,6 +96,7 @@ def build(dest):
             name = p.relative_to(build_dir)
             assert p.suffix.lower() != ".gguf" and not p.name.lower().startswith("dialogue.db")
             assert p.name not in ("dialogue.json", "dialogue_backups", "server.token")
+            assert not p.name.startswith(("style.db", "style-owner.json"))
             z.write(p, name)
         (dest / "manifest.txt").write_text("\n".join(z.namelist()), encoding="utf8")
     with zipfile.ZipFile(archive) as z:
@@ -116,7 +119,7 @@ def exercise(pkg):
     assert not shutil.which("python", path=env["PATH"])
     python = pkg / "python/python.exe"
 
-    def call(*args, server=False, ok=True):
+    def call(*args, server=False, ok=True, stdin=""):
         variables = env.copy()
         if server:
             variables["PATH"] = os.pathsep.join(
@@ -125,6 +128,7 @@ def exercise(pkg):
             variables.update(PYTHONPATH=str(pkg), PYTHONHOME=str(pkg / "python"), ARONA_BACKEND_DIR=str(pkg))
         proc = subprocess.run(
             [str(python), *args],
+            input=stdin,
             cwd=pkg,
             env=variables,
             timeout=60,
@@ -179,6 +183,17 @@ def exercise(pkg):
         call("scripts/maintain_dialogue.py", "preview-retention")
         call("scripts/maintain_dialogue.py", "delete", "--all")
         call(tool, "--verify-only", *args)
+        if external:
+            style = "scripts/maintain_style.py"
+            call(style, "init", "--apply")
+            data = json.dumps({"content": "测试习惯", "reason": "打包测试"})
+            call(style, "add", "--base-version", "0", "--file", "-", "--apply", stdin=data)
+            call("-c", SMOKE, server=True)
+            assert "测试习惯" in call(style, "list")
+            status = call(style, "status")
+            meta = json.loads(status[status.index("{"):])
+            call(style, "reset", "--apply", stdin=f'RESET {meta["db_id"]} {meta["high"]}\n')
+            assert "测试习惯" not in call(style, "list", "--all")
         target.replace(pkg / ("external.db" if external else "same.db"))
         if not external:
             source.rename(pkg / "original.json")

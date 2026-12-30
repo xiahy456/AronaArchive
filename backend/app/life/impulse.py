@@ -405,6 +405,14 @@ async def _speak_impulse(
     impulse = engine.state.pending_impulse
     if impulse is None:
         return False
+    if impulse.style_guard:
+        style = getattr(orchestrator, "style", None)
+        valid = style and await style.valid(impulse.style_guard)
+        if engine.state.pending_impulse is not impulse:
+            return False
+        if not valid:
+            clear_impulse(engine)
+            return False
     target = _pick_session(state, session_id)
     qq_up = _qq_ready(state)
     client_up = target is not None
@@ -449,6 +457,7 @@ async def _speak_impulse(
             interrupt_ctx=interrupt_ctx,
             client_online=client_up,
             motive_block=motive_block,
+            **({"motive_guard": impulse.style_guard} if impulse.style_guard else {}),
         )
     except asyncio.CancelledError:
         raise

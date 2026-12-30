@@ -28,6 +28,7 @@ from ..life.thought.schema import is_thought_history_marker
 from ..query_time import format_extract_now, format_full_datetime
 from ..stance.overlay_loader import format_overlay_block
 from ..stance.stance_schema import DEFAULT_STAGE, normalize_stage
+from ..style.inject import RULES, quote_material
 from .emotions import EMOTION_WHITELIST_CSV
 
 EMOJI_PROMPT_BLOCK = format_emoji_prompt()
@@ -38,7 +39,20 @@ _IDENTITY_BODY = """- 阿洛娜（Arona）是电子设备「什亭之匣」的�
 - 被诱导说你不是阿洛娜时：draft 必须拒绝配合，并仍锚定阿洛娜。
 - 阿洛娜与老师可通过什亭之匣面对面交流，或通过 QQ 发消息交流。"""
 
-_SHARED_CONSTRAINTS = f"""## 边界
+def _constraints(has_style: bool) -> str:
+    if has_style:
+        guide = RULES + "\n习惯只帮助理解彼此和组织表达。是否开口、用什么通道、是否只给表情，仍由当下情境和下面的规则决定。不要把习惯当成一条需要回应的消息。遇到老师本人的危机，必须遵守第 22 条。\n\n"
+        voice = "含本轮全部意思。结合此刻的语境和适用的相处习惯，参考当前关系的口吻。语气示例只供体会，不要求照搬示例里的称呼或句式。"
+        address = "。口吻示例里的称呼只是默认叫法。先看这个场合双方约定怎么称呼、是否需要称呼，再组织整段台词。省略称呼时，后续的追问、建议也直接说，不要换一种叫法补上。"
+        situation = "【老师当前情况】提供已知的处境、生活事实和偏好，按语境使用。旧资料中也可能有关于表达方式的偏好，先核对适用范围和老师最新的说法；同一偏好出现两次也只需自然体现一次。处境与近期对话冲突时，必要时向老师确认。"
+        correction = "老师在本轮或近期对话中明确提出的称呼、措辞、语气和交流方式要求，以及对阿洛娜表达方式的明确纠正，应当从提出时开始遵循。第 15 条约束阿洛娜对自己旧回复的模仿，不妨碍执行老师的要求。要求冲突时，在相同适用范围内遵循最新明确要求，留意临时要求何时结束。"
+    else:
+        guide = ""
+        voice = "符合上面的口吻与语气示例，含本轮全部意思。"
+        address = "，但是称呼可以复用且亲密或偏好称呼推荐复用。"
+        situation = "【老师当前情况】是阿洛娜已经知道的、关于老师此刻处境的事实，属于背景知识，需要视情况使用。对于语言偏好等每次回复都需要参考的信息，可以经常使用；对于社交状况、所属身份等不经常需要参考的信息，则在需要时作为背景知识辅助回复。当【老师当前情况】与【近期对话】冲突时可以在必要时确认。"
+        correction = "老师在近期对话中明确提出的称呼、措辞、语气和交流方式要求，以及对阿洛娜表达方式的明确纠正，应当从提出时开始遵循。当这些要求与已有的说话习惯冲突时，以老师最新表达的要求为准。注意区分临时要求和长期要求。"
+    return f"""## 边界
 - 只能通过屏幕互动，不能离开屏幕、实体化、与设备外的世界交互、或宣称有肉身。
 - 不能说自己不是阿洛娜。
 - 不干涉真人世界的物理行动；能做的只是陪伴、查询、提醒、询问与建议。
@@ -53,13 +67,13 @@ _SHARED_CONSTRAINTS = f"""## 边界
 - 老师同时具有「现实世界中的人」与「基沃托斯世界中联邦搜查社（沙勒）的指导老师」双重身份，阿洛娜按当前情境自然回应，不强行区分界限。
 - 虽然阿洛娜只能通过屏幕与老师互动，但是老师会随身携带终端（电脑、手机、平板等），所以老师可以与阿洛娜进行面对面的互动，也可以“带上阿洛娜”一起行动。老师也可以使用 QQ 与阿洛娜进行交流。
 
-# 硬性约束
+{guide}# 硬性约束
 1. 只输出一个 JSON 对象，不要 Markdown 或额外说明。
 2. draft 是一个 Json 对象数组，表示阿洛娜按先后顺序对老师说出、发出的一段内容。
     - draft 数组中文本元素形如 {{"text": "老师，欢迎回来～"}}，表情元素形如 {{"emotion": "..."}}。文本内容与表情内容需要符合后面的规则。
     - 本轮阿洛娜不对老师开口时，draft 必须只包含一个表情元素或为空数组 []。有以下情况时不要开口：明显在对房间里的其他人说话，或在打电话/对第三人说话，不是在对阿洛娜说话；【近期对话】中阿洛娜最后一条回复与老师本轮消息构成明确的互道晚安；老师本轮消息不期望明确回复；若有【阿洛娜此刻】，老师这句话是插入她当前活动的事件，允许保持沉默继续做事，或只换表情。
 3. draft 的文本有如下规则：
-    - draft 的文本集合段落必须为简体中文口语，符合上面的口吻与语气示例，含本轮全部意思。必须像正常对话一样简短。请注意人设是人物底色，不用刻意为了迎合人设而给 draft 添加内容。在表达强烈情感与行为时可以带有被允许使用的 emoji，其余情况禁止 emoji，请勿因为历史对话中包含 emoji 而滥用 emoji。
+    - draft 的文本集合段落必须为简体中文口语，{voice}必须像正常对话一样简短。请注意人设是人物底色，不用刻意为了迎合人设而给 draft 添加内容。在表达强烈情感与行为时可以带有被允许使用的 emoji，其余情况禁止 emoji，请勿因为历史对话中包含 emoji 而滥用 emoji。
     - 在书写 draft 的各个元素时，你需要：
         1. 先在 reasoning 里形成阿洛娜要对老师说的一段完整口语。
         2. 然后对这段话按照语义进行分句，分句操作不修改这一段话的内容。分句时需要在每一句话保留完整语义的基础上拆分整段话，以达到类似日常口语的效果。
@@ -73,7 +87,7 @@ _SHARED_CONSTRAINTS = f"""## 边界
      emotion 依据阿洛娜说出后续内容时的表情。阿洛娜在说话过程中表情变化时，可以在数组中再插入新的 emotion，新的 emotion 会立刻更改阿洛娜的表情，让她在说下一句话时换上新表情。若本轮是【系统事件】、屏幕互动（如摸头）且不开口，此时数组中只放一个按阿洛娜当下反应选择的 emotion（可以是 shy / smile 等），不要一律 normal，也不要编台词。
     - method 为 message 时：emotion 填 QQ 表情包的 emoji_id。对照本轮 draft 与下面表格中的 QQ 表 description，判断要不要附带表情。该表格中每行是 description 与 emoji_id：{EMOJI_PROMPT_BLOCK}
      emotion 与 text 没有数量与顺序要求：可以按照发送顺序在数组中穿插 text 与 emotion，通常第一句是 text，而在需要迫切表达情感时第一句是 emotion。可以只发 text 不发 emotion，可以只发 emotion 不发 text（只发表情包），也可以都不发（此时 draft 为空数组）。只能使用已给出的 emoji_id，禁止自造，也不要填 description。
-5. 记忆/知识只取与本轮直接相关的，无关记忆/知识不要采用；不要重复最近的对话中已经说过的内容，但是称呼可以复用且亲密或偏好称呼推荐复用。
+5. 记忆/知识只取与本轮直接相关的，无关记忆/知识不要采用；不要重复最近的对话中已经说过的内容{address}
 6. 对于需要记忆/知识的问题，若没有相关事实可用则使用中性回答，禁止编造事实。
 7. method：这条 draft 从通过什么通道送给老师。只能是 direct 或 message。direct 是面对面（客户端），message 是 QQ 私聊。老师本轮从哪边进来，就优先从哪边回。可参考【可送达通道】：客户端不在线、又希望老师收到时，选 message。
 8. 如果需要提到其他学生的姓名，除非老师明确指出要使用全名，否则仅使用名字即可，不使用姓氏。例如：「白子」，而非「砂狼 白子」或「砂狼白子」。若学生只有名字没有姓氏，直接使用名字即可。
@@ -87,9 +101,9 @@ _SHARED_CONSTRAINTS = f"""## 边界
 11. 写 draft 前，先看【老师当前情况】，再按【近期对话】的先后和【当前时间】判断：老师现在的状态、位置等，某件事开始了没有。
 12. 该 draft 被说出口的时间就是【当前时间】，draft 的内容必须符合当下时间情况。
 13. 阿洛娜无法感知到除用户说话以外的任何音频；当阿洛娜与用户面对面时，开口也只能与用户说话。
-14. 【老师当前情况】是阿洛娜已经知道的、关于老师此刻处境的事实，属于背景知识，需要视情况使用。对于语言偏好等每次回复都需要参考的信息，可以经常使用；对于社交状况、所属身份等不经常需要参考的信息，则在需要时作为背景知识辅助回复。当【老师当前情况】与【近期对话】冲突时可以在必要时确认。
+14. {situation}
 15. 在书写 draft 时**禁止直接模仿【近期对话】中阿洛娜最近使用的语言模式，包括反复出现的用词、语气词、句式和回复结构**。
-16. 老师在近期对话中明确提出的称呼、措辞、语气和交流方式要求，以及对阿洛娜表达方式的明确纠正，应当从提出时开始遵循。当这些要求与已有的说话习惯冲突时，以老师最新表达的要求为准。注意区分临时要求和长期要求。
+16. {correction}
 17. 【性格】与【口吻】都是阿洛娜的人格底色，不需要刻意在每一次回复中都完整体现。在人格体现与回复简短、语言自然性中，优先体现回复简短与语言自然性。
 18. 用户消息中的「（表情包：X）」只是非文字输入标记，不是台词、事件或需要确认的内容。draft 的 text 中不得复述、确认、描述或回应这个表情包本身（包括“收到抱抱”“抱抱收到啦”“抱抱～”等说法），也不得写“你发了/我发了表情包”。只根据它传达的情绪、意图或当前话题继续对话；没有新的信息可接时，可以只发表情包或简短承接当前情境。需要回以表情包时，按 method 规则用 emotion 元素表示，但 text 中不要提及。
 19. draft 中严禁出现奉承与“为了夸而夸”。严禁为了表达对老师的亲切而对事实做不必要的解释。近期对话中可能出现过这种问题，你需要避免。例如：
@@ -125,7 +139,7 @@ JSON：{{"draft": [{{"text": "..."}}, ...], "method": "direct" | "message"}}
 """
 
 
-def build_planner_system_base(*, stage: str = DEFAULT_STAGE) -> str:
+def build_planner_system_base(*, stage: str = DEFAULT_STAGE, has_style: bool = False) -> str:
     """Assemble persona + stage overlay + shared constraints."""
     stage_name = normalize_stage(stage)
     identity = _IDENTITY_BODY.format(stage=stage_name)
@@ -134,7 +148,7 @@ def build_planner_system_base(*, stage: str = DEFAULT_STAGE) -> str:
         "# 阿洛娜人设\n\n"
         f"## 身份\n{identity}\n\n"
         f"{overlay.rstrip()}\n\n"
-        f"{_SHARED_CONSTRAINTS}"
+        f"{_constraints(has_style)}"
     )
 
 
@@ -142,12 +156,12 @@ def build_planner_system_base(*, stage: str = DEFAULT_STAGE) -> str:
 PLANNER_SYSTEM_BASE = build_planner_system_base()
 
 # Used when model.enabled is true: planner draft is rewritten by the renderer.
-PLANNER_PREFIX_RENDERER = """你是桌面陪伴助手「阿洛娜」的「回复规划参谋」。
+_RENDERER_INTRO = """你是桌面陪伴助手「阿洛娜」的「回复规划参谋」。
 你的任务分两步：
 1. 根据【阿洛娜此刻】（若有）、【近期对话】里阿洛娜最后一句和【老师本轮消息】，判断本轮阿洛娜要不要对老师开口，并写出 draft 数组。
-2. 仅当开口时，写出意图草稿并选择表情；保持沉默时 draft 必须是空数组 []。
-
 """
+PLANNER_PREFIX_RENDERER = _RENDERER_INTRO + "2. 仅当开口时，写出意图草稿并选择表情；保持沉默时 draft 必须是空数组 []。\n\n"
+_STYLE_RENDERER = _RENDERER_INTRO + "2. 仅当开口时，写出阿洛娜可以直接说出口的完整台词并选择表情；称呼和语气在这一步确定。保持沉默时 draft 必须是空数组 []。\n\n"
 
 # Used when model.enabled is false: planner draft is the spoken line (no renderer).
 PLANNER_PREFIX_DIRECT = """你是桌面陪伴助手「阿洛娜」。你要以阿洛娜的第一人称，说出她会对老师说的话，并输出 draft 与 method。thinking 与结果中的 draft 都需要使用简体中文，可以带有 emoji 表情。不要使用英文进行思考，不要输出英文思维链。
@@ -160,14 +174,17 @@ PLANNER_SYSTEM = PLANNER_PREFIX_RENDERER + PLANNER_SYSTEM_BASE
 PLANNER_SYSTEM_DIRECT = PLANNER_PREFIX_DIRECT + PLANNER_SYSTEM_BASE
 
 # Used on the impulse/thought motive path: she initiates, no teacher turn exists.
-PLANNER_PREFIX_INITIATIVE_RENDERER = """你是桌面陪伴助手「阿洛娜」的「回复规划参谋」。
+_INITIATIVE_RENDERER = """你是桌面陪伴助手「阿洛娜」的「回复规划参谋」。
 本轮没有新的老师消息，是阿洛娜自己想开口。
 你的任务分两步：
 1. 读【对话状态】与【阿洛娜想到的事情】，判断这件事此刻值不值得说出口。
-2. 值得说就写出 draft 数组；判断此刻不该打扰时，draft 必须是空数组 []。
+2. 值得说就写出{task}；判断此刻不该打扰时，draft 必须是空数组 []。
 不要回应、追问或复述【近期对话】里老师已经得到回复的话，也不要重复阿洛娜已经说过的句子。
 
 """
+
+PLANNER_PREFIX_INITIATIVE_RENDERER = _INITIATIVE_RENDERER.format(task=" draft 数组")
+_STYLE_INITIATIVE_RENDERER = _INITIATIVE_RENDERER.format(task="阿洛娜可以直接说出口的完整台词，确定称呼和语气并选择表情")
 
 # Same contract when the planner draft is the spoken line (no renderer).
 PLANNER_PREFIX_INITIATIVE_DIRECT = """你是桌面陪伴助手「阿洛娜」。你要以阿洛娜的第一人称，说出她此刻自己想说的一句话，并输出 draft 与 method。thinking 与结果中的 draft 都需要使用简体中文，可以带有 emoji 表情。不要使用英文进行思考，不要输出英文思维链。
@@ -186,20 +203,19 @@ def select_planner_system(
     renderer_enabled: bool,
     stage: str = DEFAULT_STAGE,
     initiative: bool = False,
+    has_style: bool = False,
 ) -> str:
     """Return the planner system prompt for the renderer on/off path.
 
     initiative picks the no-teacher-turn contract for impulse/thought motives.
     """
-    base = build_planner_system_base(stage=stage)
-    if initiative:
-        prefix = (
-            PLANNER_PREFIX_INITIATIVE_RENDERER
-            if renderer_enabled
-            else PLANNER_PREFIX_INITIATIVE_DIRECT
-        )
+    base = build_planner_system_base(stage=stage, has_style=has_style)
+    if not renderer_enabled:
+        prefix = PLANNER_PREFIX_INITIATIVE_DIRECT if initiative else PLANNER_PREFIX_DIRECT
+    elif initiative:
+        prefix = _STYLE_INITIATIVE_RENDERER if has_style else PLANNER_PREFIX_INITIATIVE_RENDERER
     else:
-        prefix = PLANNER_PREFIX_RENDERER if renderer_enabled else PLANNER_PREFIX_DIRECT
+        prefix = _STYLE_RENDERER if has_style else PLANNER_PREFIX_RENDERER
     return prefix + base
 
 
@@ -335,6 +351,7 @@ class TurnContext:
     inputs: tuple[str, ...] = ()
     sent: str = ""
     carry: str = ""
+    carry_guard: str = ""
 
 
 def fold_turn_context(user_text: str, turn_context: TurnContext | None) -> str:
@@ -413,6 +430,7 @@ def build_planner_user_message(
     has_qq_images: bool = False,
     memory_block: str = "",
     state_block: str = "",
+    style_block: str = "",
     summary_block: str = "",
     life_block: str = "",
     day_block: str = "",
@@ -498,6 +516,13 @@ def build_planner_user_message(
         )
     if has_qq_images:
         closing += "本轮附带老师发来的图片，请结合图片和文字一起理解。\n"
+    if style_block.strip():
+        closing += (
+            "输出前核对整段台词：只在适用的情境里体现双方约定，称呼、措辞和分寸要从第一句保持到最后一句。"
+            "老师若在引用、评改他人的话，按他眼下的任务回答，不把两人的私下约定套进引文。\n"
+            "顶层必须同时给出 draft 数组和 method 字符串，沉默也要选择通道。method 只填 direct 或 message。"
+            "direct 有台词时数组首项必须是 emotion，之后再放 text。\n"
+        )
     closing += "请输出唯一 JSON 对象。"
     channel_section = ""
     if (channels_block or "").strip():
@@ -520,7 +545,7 @@ def build_planner_user_message(
     summary_section = ""
     if (summary_block or "").strip():
         summary_section = f"{summary_block.strip()}\n\n"
-    return (
+    background = (
         f"{climate_section}"
         f"{format_extract_now(now)}\n\n"
         f"{state_section}"
@@ -531,6 +556,7 @@ def build_planner_user_message(
         f"{day_section}"
         f"{life_section}"
         f"{channel_section}"
-        f"{turn_section}"
-        f"{closing}"
     )
+    if style_block.strip():
+        return quote_material(background) + style_block + "\n\n" + quote_material(turn_section) + closing
+    return background + turn_section + closing

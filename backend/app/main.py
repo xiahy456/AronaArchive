@@ -47,6 +47,7 @@ from .proactive import ConnectionHub, ProactiveScheduler, WelcomeState
 from .relationship import RelationshipEngine, RelationshipSettings
 from .stance.stance_loop import review_day, run_stance_loop
 from .stance.stance_store import StanceStore
+from .style.service import StyleService
 from .napcat import NapcatLink, QqPipeline, napcat_endpoint
 from .ws_auth import startup_token_error
 from .ws_handler import AppState, websocket_endpoint
@@ -222,8 +223,11 @@ def _build_app(config, conversations, history_context):
     )
     stance_store = StanceStore(config.stance_abs_path)
     stance_state = stance_store.load()
+    style = StyleService.open(config, conversations)
+    history_context.callback(style.close)
     orchestrator = Orchestrator(
         config,
+        style=style,
         model=model,
         conversations=conversations,
         memory_store=memory_store,

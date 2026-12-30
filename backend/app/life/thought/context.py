@@ -24,6 +24,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from ...config import DEFAULT_RECENT_TALK_HOURS
+from ...style.schema import EMPTY
 from ..journal import journal_of
 from .sources import SourceContext, TalkMessage
 from .store import PendingTrigger
@@ -75,7 +76,9 @@ def gather_context(
     link = getattr(state, "napcat", None)
     goals = _goals(state)
     _picked_glance = _glance_text(trigger, glance, glance_at)
+    style = getattr(getattr(state, "orchestrator", None), "style", None)
     return SourceContext(
+        style=style.snapshot() if style else EMPTY,
         teacher_online=bool(state.hub.all_sessions()),
         qq_connected=bool(link is not None and getattr(link, "connected", False)),
         seconds_since_teacher=since_teacher,

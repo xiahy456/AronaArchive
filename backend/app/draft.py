@@ -120,9 +120,7 @@ def parse_draft(raw: object, *, method: str) -> list[DraftItem]:
             continue
         if channel == METHOD_MESSAGE:
             if lookup_emoji(face) is None:
-                logger.info(
-                    "draft emotion dropped reason=unknown_emoji_id value=%s", face
-                )
+                logger.info("draft emotion dropped reason=unknown_emoji_id")
                 continue
             items.append(emotion_item(face))
         else:

@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import logging
 from datetime import datetime
 
 from ..arona_memory import AronaMemory
@@ -27,8 +26,6 @@ from ..journal import LifeJournal
 from ..state import THOUGHT_RUMINATION_PREFIX, InnerState, Rumination, retain_rumination
 from .schema import InnerThought
 from .store import PendingTrigger, ThoughtFocus, ThoughtLedger
-
-logger = logging.getLogger(__name__)
 
 
 def commit_inner(
@@ -43,8 +40,6 @@ def commit_inner(
 ) -> InnerState:
     """Replace the one thought concern, notes, and ledger. Does not enqueue speech."""
     stamp = now.replace(microsecond=0)
-    if parsed.thought:
-        logger.info("thought inner thought=%s", parsed.thought)
     items = list(inner.rumination)
     if parsed.keep == "drop":
         items = [item for item in items if not _is_thought(item)]

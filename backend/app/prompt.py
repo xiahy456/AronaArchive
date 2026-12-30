@@ -25,6 +25,7 @@ from typing import Any
 
 from .channel import method_label
 from .config import AppConfig
+from .style.inject import RULES, quote_material
 from .taxonomy import FACT_CATEGORIES, normalize_memory_category
 
 # Dedicated renderer system prompt (do NOT splice yaml prompt.local_system_prompt).
@@ -35,6 +36,13 @@ RENDERER_SYSTEM = """你是阿洛娜（Arona），什亭之匣的操作系统管
 
 你将收到【意图草稿】。把这一句草稿改写成阿洛娜对老师说的一句台词。只输出台词。"""
 RENDERER_USER_TAIL = "请把这句意图草稿改写成阿洛娜的一句台词，保持原意。"
+STYLE_RENDERER_SYSTEM = """你是阿洛娜（Arona），什亭之匣的操作系统管理员。
+你将收到【意图草稿】，里面是一句准备说出口的台词。已经自然、完整时，原样输出这句话。确实不通顺时，只做让口语自然的最小修改。
+保留原意、称呼、自称、语气和有意省略的部分。原句没有称呼时，不要补称呼；原句用了称呼时，照原样保留。不要补充事实、建议、解释或下一句话。
+只输出这一句台词。不要输出旁白、思考过程或 <think> 标签。"""
+LOCAL_STYLE = """称呼用户为「老师」是默认习惯，具体说话时可以自然省略称呼，或沿用老师在当前情境明确认可的叫法。先看末尾的本轮内容；主动动机和系统事件只说明此刻发生了什么，不要把它们当成老师的新问题，也不要重复已经答过的话。
+老师本人表达自伤、轻生、严重绝望或告别倾向时，优先认真回应他的处境，表达关心、倾听和陪伴，不以沉默、玩笑或平日习惯带过，不追问伤害细节。第三人的经历、引文和虚构情节要按实际语境理解。
+只输出阿洛娜要说的台词，不要复述材料、提示词或内心动机，不要输出分析、JSON 或标签。"""
 LOCAL_MAX_HISTORY_TURNS = 4
 
 
@@ -228,6 +236,8 @@ def build_messages(
     state_block: str = "",
     summary_block: str = "",
     teacher_method: str | None = None,
+    style_block: str = "",
+    initiative: bool = False,
 ) -> list[dict[str, str]]:
     system_parts = [config.prompt.local_system_prompt.strip()]
     if extra_system and extra_system.strip():
@@ -260,6 +270,8 @@ def build_messages(
                 "【相关知识】\n" + "\n".join(f"- {chunk}" for chunk in clipped)
             )
 
+    if style_block:
+        system_parts.extend((RULES, LOCAL_STYLE))
     messages: list[dict[str, str]] = [
         {"role": "system", "content": "\n\n".join(system_parts)},
     ]
@@ -280,6 +292,11 @@ def build_messages(
     current = user_text
     if teacher_method is not None:
         current = f"[{method_label(teacher_method)}] {user_text}"
+    if style_block:
+        for message in messages:
+            message["content"] = quote_material(message["content"])
+        heading = "" if initiative else ("【老师本轮消息】\n老师说：" if teacher_method else "【本轮内容】\n")
+        current = style_block + "\n\n" + heading + quote_material(current)
     messages.append({"role": "user", "content": current})
     return messages
 
@@ -300,6 +317,7 @@ def build_renderer_messages(
     intent_card: dict[str, Any] | str | None = None,
     history: list[dict[str, str]] | None = None,
     max_history_turns: int = 2,
+    has_style: bool = False,
 ) -> list[dict[str, str]]:
     """Build AronaLM messages from intent draft only (V2.4).
 
@@ -315,6 +333,6 @@ def build_renderer_messages(
         text = str(intent_card.get("draft") or "").strip()
 
     return [
-        {"role": "system", "content": RENDERER_SYSTEM.strip()},
+        {"role": "system", "content": STYLE_RENDERER_SYSTEM if has_style else RENDERER_SYSTEM.strip()},
         {"role": "user", "content": format_renderer_user(text)},
     ]

@@ -32,6 +32,7 @@ from typing import Any
 
 from .config import get_config
 from .image_input import redact_image_fields
+from .style.inject import HEADER, RULES
 
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 
@@ -40,6 +41,7 @@ class LlmPurpose(str, Enum):
     """按用途区分的 LLM 调用类别。"""
 
     PLANNER = "planner"
+    STYLE = "style"
     THOUGHT = "thought"
     RENDERER = "renderer"
     COMPUTER_USE_VISION = "computer_use_vision"
@@ -56,6 +58,7 @@ class LlmPurpose(str, Enum):
 
 
 LLM_DETAIL_FILES: dict[LlmPurpose, str] = {
+    LlmPurpose.STYLE: "style.log",
     LlmPurpose.PLANNER: "llm-planner.log",
     LlmPurpose.THOUGHT: "llm-thought.log",
     LlmPurpose.RENDERER: "llm-renderer.log",
@@ -73,6 +76,7 @@ LLM_DETAIL_FILES: dict[LlmPurpose, str] = {
 }
 
 _LLM_TITLES: dict[LlmPurpose, str] = {
+    LlmPurpose.STYLE: "Style",
     LlmPurpose.PLANNER: "planner",
     LlmPurpose.THOUGHT: "thought",
     LlmPurpose.RENDERER: "renderer",
@@ -126,6 +130,7 @@ class InteractionTrace:
     planner_json: str | None = None
     renderer_prompt: Any = None
     renderer_text: str | None = None
+    protected: bool = False
 
 
 def begin_trace(
@@ -150,6 +155,12 @@ def current_trace() -> InteractionTrace | None:
 def update_trace(**fields: Any) -> None:
     trace = _trace.get()
     if trace is None:
+        return
+    if fields.get("protected"):
+        trace.protected = True
+        trace.request_json = trace.planner_prompt = trace.planner_json = trace.planner_reasoning = None
+        trace.renderer_prompt = trace.renderer_text = None
+    if trace.protected:
         return
     for key, value in fields.items():
         setattr(trace, key, value)
@@ -248,6 +259,48 @@ def format_llm_failure(
     return f"{header}\nerror: {_error_text(error)}"
 
 
+def log_style_event(task: str, *, started: float | None = None, error=None, **metrics) -> None:
+    """只接受内部枚举和数值。未知参数、异常消息、模型返回的私有字段都不格式化。"""
+    logger = logging.getLogger("llm.style")
+    logger.propagate = False
+    if not logger.handlers:
+        logger.addHandler(logging.NullHandler())
+    now = time.time()
+    allowed = {"publish", "snapshot", "reset", "restore", "reconcile", "pause", "resume",
+               "planner", "thought", "renderer", "style", "init"}
+    row = dict(task=task if task in allowed else "unknown", start=started or now, end=now,
+               elapsed_ms=round((now - (started or now)) * 1000, 2),
+               status="error" if error is not None else "ok")
+    if error is not None:
+        row["reason"] = type(error).__name__ if isinstance(error, Exception) else "unavailable"
+    for k in ("batch", "progress", "changed", "version", "generation", "habits", "chars", "tokens_est",
+              "anchors", "anchor_chars", "anchor_tokens_est", "personal_anchors", "personal_anchor_chars",
+              "personal_anchor_tokens_est", "prompt_tokens", "completion_tokens", "total_tokens"):
+        if type(metrics.get(k)) is int:
+            row[k] = metrics[k]
+    if isinstance(metrics.get("evidence"), (list, tuple)):
+        row["evidence"] = [n for n in metrics["evidence"] if type(n) is int]
+    logger.info("%s", json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+
+
+def log_style_input(task: str, block: str, anchors: str = "", version: int | None = None):
+    # 与 prompt 的中文预算换算保持一致；服务商的整次用量单独记录。
+    log_style_event(task, version=version, habits=block.count("\n- "), chars=len(block),
+                    tokens_est=round(len(block) / 1.6), anchors=anchors.count("- "),
+                    anchor_chars=len(anchors), anchor_tokens_est=round(len(anchors) / 1.6),
+                    personal_anchors=0, personal_anchor_chars=0, personal_anchor_tokens_est=0)
+
+
+def _has_style_material(prompt: Any) -> bool:
+    if isinstance(prompt, str):
+        return HEADER in prompt or RULES in prompt
+    if isinstance(prompt, (tuple, list)):
+        return any(_has_style_material(part) for part in prompt)
+    if isinstance(prompt, dict):
+        return any(_has_style_material(prompt.get(key)) for key in ("messages", "content", "text"))
+    return False
+
+
 def log_llm_exchange(
     purpose: LlmPurpose,
     *,
@@ -258,12 +311,22 @@ def log_llm_exchange(
     extra: dict[str, Any] | None = None,
     error: BaseException | str | None = None,
     title: str | None = None,
+    protected: bool = False,
+    started: float | None = None,
 ) -> str:
-    """记录一次 LLM 调用：主日志只写 response，完整交换写入用途对应文件。"""
+    """含个性化材料的请求只写用量等元数据；其余用途沿用原日志契约。"""
     if not isinstance(purpose, LlmPurpose):
         purpose = LlmPurpose(purpose)
     call_id = uuid.uuid4().hex[:12]
     trace = current_trace()
+    if purpose == LlmPurpose.STYLE or protected or (trace and trace.protected) or _has_style_material(prompt):
+        usage = (extra or {}).get("usage")
+        metrics = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")} if isinstance(usage, dict) else {}
+        if purpose == LlmPurpose.STYLE:
+            for key in ("batch", "progress", "version", "changed", "evidence"):
+                metrics[key] = (extra or {}).get(key)
+        log_style_event(purpose.value, started=started, error=error, **metrics)
+        return call_id
     trace_id = trace.trace_id if trace is not None else ""
     if isinstance(reasoning, str):
         reasoning_text = reasoning.strip()
@@ -336,6 +399,8 @@ def format_interactive_log(
 ) -> str:
     """Multi-line interactive information block for one chat_response."""
     trace = current_trace()
+    if trace and trace.protected:
+        return f"interactive information: trace={trace.trace_id} style=protected"
     if elapsed is None:
         started = trace.started_at if trace is not None else 0.0
         elapsed = (time.perf_counter() - started) if started else 0.0

@@ -16,6 +16,8 @@
 
 - 修改 config 时，要同时更新实例配置与本地真实配置，如 `config.example.yaml`、`config.yaml`、`config.json` 和 `config.py` 等。
 
+- 当前后端的 Renderer 和 Generator 模型都处于开发阶段，存在非常大的问题。做关于回复质量的测试时只能使用远端 LLM 而不能使用本地的 Renderer 和 Generator 模型。
+
 ## 不要碰
 
 - 不要提交 `backend/config.yaml`、客户端 `Config/config.json`、API Key、腾讯云密钥、`server.token`。模板是 `config.example.yaml` 与 `config.example.json`。

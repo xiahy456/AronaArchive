@@ -167,6 +167,7 @@ def main() -> None:
     parser.add_argument("--cases", type=Path, default=CASES_PATH)
     parser.add_argument("--gguf", type=Path, required=True)
     parser.add_argument("--tag", type=str, default="")
+    parser.add_argument("--style", action="store_true", help="使用保留称呼和原意的逐句模板")
     parser.add_argument("--max-tokens", type=int, default=72)
     parser.add_argument(
         "--llm-judge",
@@ -185,7 +186,9 @@ def main() -> None:
             raise FileNotFoundError(gguf)
 
     v24_mode = any(case_is_v24(c) for c in cases)
-    system = load_renderer_system_v24() if v24_mode else load_renderer_system()
+    if args.style and not all(case_is_v24(c) for c in cases):
+        parser.error("--style 只支持单句草稿样本")
+    system = load_renderer_system_v24(has_style=args.style) if v24_mode else load_renderer_system()
 
     print(f"Loading {gguf} ... (v24={v24_mode})")
     llm = load_llm(gguf)

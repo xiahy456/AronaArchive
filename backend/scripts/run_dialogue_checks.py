@@ -64,7 +64,7 @@ def fingerprint():
     return digest.hexdigest()
 
 
-def run(script: str, dest: Path, remote: bool, *, pairs_dir: Path | None = None) -> int:
+def run(script: str, dest: Path, remote: bool, *, pairs_dir: Path | None = None, arguments=()) -> int:
     dest.mkdir(parents=True, exist_ok=True)
     env = dict(
         os.environ,
@@ -79,7 +79,9 @@ def run(script: str, dest: Path, remote: bool, *, pairs_dir: Path | None = None)
         ANONYMIZED_TELEMETRY="False",
     )
     env.pop("ARONA_BACKEND_DIR", None)
-    cmd = [sys.executable, "-B", "-X", "utf8", "scripts/" + script]
+    cmd = [sys.executable, "-B", "-X", "utf8", "scripts/" + script, *arguments]
+    if pairs_dir is not None:
+        cmd.extend(["--pairs-dir", str(pairs_dir)])
     if not remote:
         env["ARONA_BACKEND_DIR"] = str(dest)
         shutil.copyfile(ROOT / "config.example.yaml", dest / "config.example.yaml")
@@ -99,8 +101,6 @@ sys.addaudithook(audit)
         )
         env["PYTHONPATH"] = os.pathsep.join((str(dest), str(ROOT)))
     else:
-        if pairs_dir is not None:
-            cmd.extend(["--pairs-dir", str(pairs_dir)])
         if script in ("eval_lover_message.py", "eval_crisis_response.py"):
             cmd.extend(["--out-dir", str(dest / "results")])
         # 不保存端点、请求正文、认证头、响应内容或推理过程。

@@ -103,6 +103,9 @@ def test_detail_file_map() -> None:
     if len(names) != len(set(names)):
         _fail(f"detail filenames must be unique: {names}")
     for purpose, filename in LLM_DETAIL_FILES.items():
+        if purpose == LlmPurpose.STYLE:
+            assert filename == "style.log"
+            continue
         if not filename.startswith("llm-") or not filename.endswith(".log"):
             _fail(f"unexpected detail filename for {purpose}: {filename}")
     print("  ok")
@@ -203,7 +206,16 @@ def test_routes_and_extracts() -> None:
                 model="summary-test",
             )
             reset_trace()
+            secret = "STYLE_PRIVATE_SENTINEL"
+            for purpose in (LlmPurpose.STYLE, LlmPurpose.PLANNER, LlmPurpose.THOUGHT):
+                prompt = [{"role": "user", "content": [{"type": "text", "text": "【与老师相处时形成的习惯】\n- " + secret}]}]
+                log_llm_exchange(purpose, prompt=prompt, response=secret, reasoning=secret,
+                                 error=RuntimeError(secret), extra={"authorization": secret, "batch": 87,
+                                                                    "usage": {"prompt_tokens": 56}})
+                assert secret in prompt[0]["content"][0]["text"]
             _flush_logs()
+            assert all(secret not in file.read_text(encoding="utf8") for file in log_dir.glob("*.log*"))
+            assert '"batch":87' in (log_dir / "style.log").read_text(encoding="utf8")
 
             main_text = (log_dir / "main.log").read_text(encoding="utf-8")
             planner_text = (log_dir / "llm-planner.log").read_text(encoding="utf-8")

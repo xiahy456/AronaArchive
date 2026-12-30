@@ -70,6 +70,7 @@ from .life.thought.schema import is_thought_history_marker
 from .life.turn import format_interrupt_block
 from .logging_utils import (
     begin_trace,
+    log_style_input,
     format_interactive_log,
     preview,
     preview_list,
@@ -86,6 +87,8 @@ from .model_loader import ModelLoader
 from .planner import DEFAULT_EMOTION, IntentCard, PlannerClient
 from .planner.prompts import TurnContext, fold_turn_context
 from .planner.schema import resolve_life_action
+from .style.schema import EMPTY, StyleSnapshot
+from .style.service import StyleService
 from .proactive import (
     HISTORY_USER_MARKER,
     WELCOME_CLOSING_QUESTION,
@@ -140,6 +143,7 @@ class ChatPlan:
     started_at: float = 0.0
     skip_reason: str = ""
     dialogue_turn: int = 0
+    style_guard: str = ""
 
     @property
     def text(self) -> str:
@@ -159,11 +163,13 @@ class Orchestrator:
         memory_v2: Any = None,
         knowledge: KnowledgeRetriever,
         planner: PlannerClient | None = None,
+        style: StyleService | None = None,
         relationship: RelationshipEngine | None = None,
     ) -> None:
         self.config = config
         self.model = model
         self.conversations = conversations
+        self.style = style or StyleService()
         self.memory_store = memory_store
         self.extractor = extractor
         self.memory_v2 = memory_v2
@@ -413,6 +419,7 @@ class Orchestrator:
         emit_emotion: bool,
         record: DialogueRound,
         session_id: str,
+        style_guard: str = "",
     ) -> str:
         """返回真实送达的文字，逐段记录 QQ 的成功前缀。"""
         if record.epoch != self.conversations.epoch:
@@ -432,7 +439,8 @@ class Orchestrator:
                 logger.info("outbound undelivered method=message reason=empty_items")
             else:
                 from .napcat.link import SegmentRecorder
-                recorder = SegmentRecorder(self.conversations, record, session_id, self.conversations.changes)
+                recorder = SegmentRecorder(self.conversations, record, session_id, self.conversations.changes,
+                                           self.style, style_guard)
                 outcome = await link.send_items(items, recorder=recorder)
                 sent = list(outcome.sent)
                 if not outcome.completed:
@@ -705,6 +713,12 @@ class Orchestrator:
             len(planner_history),
         )
 
+        snapshot = await self.style.read()
+        if turn_context and turn_context.carry_guard and turn_context.carry_guard != snapshot.guard:
+            # 图片解析、检索期间也可能发生撤回。只丢弃旧草稿，保留真实收发前缀。
+            turn_context = TurnContext(inputs=turn_context.inputs, sent=turn_context.sent)
+        if snapshot.block:
+            update_trace(protected=True)
         use_dual = self.planner.enabled
         if use_dual:
             self.stats["dual_route_count"] += 1
@@ -731,6 +745,7 @@ class Orchestrator:
                 teacher_method=inbound_method,
                 channels_block=self._channels_block(client_online=client_online),
                 turn_context=turn_context,
+                style_block=snapshot.block,
                 **self._stance_args(),
             )
             logger.info(
@@ -760,6 +775,7 @@ class Orchestrator:
                         session_id=session_id,
                         user_text=user_text,
                         action="silence",
+                        style_guard=snapshot.guard,
                         emotion=emotion,
                         started_at=start,
                         inbound_method=inbound_method,
@@ -773,6 +789,7 @@ class Orchestrator:
                     )
 
         items, context_used = await self._compose_reply(
+            snapshot=snapshot,
             session_id=session_id,
             intent=intent,
             user_text=user_text,
@@ -796,6 +813,7 @@ class Orchestrator:
                 session_id=session_id,
                 user_text=user_text,
                 action="failed",
+                style_guard=snapshot.guard,
                 emotion=emotion,
                 started_at=start,
                 inbound_method=inbound_method,
@@ -816,6 +834,7 @@ class Orchestrator:
             session_id=session_id,
             user_text=user_text,
             action="speak",
+            style_guard=snapshot.guard,
             items=items,
             emotion=emotion,
             method=method,
@@ -846,9 +865,11 @@ class Orchestrator:
         intent: IntentCard | None = None,
         decision: Decision | None = None,
         skip_reason: str = "",
+        style_guard: str = "",
         dialogue_turn: int = 0,
     ) -> ChatPlan:
         return ChatPlan(
+            style_guard=style_guard,
             session_id=session_id,
             user_text=user_text,
             action=action,
@@ -960,8 +981,10 @@ class Orchestrator:
                 on_committed = None
                 await self.conversations.record(record, session_id, "user", user_text or "（图片）",
                                                 method=inbound_method, qq_parts=qq_parts)
-            if record.epoch != self.conversations.epoch or version != self.conversations.changes:
+            if (not await self.style.valid(plan.style_guard) or record.epoch != self.conversations.epoch
+                    or version != self.conversations.changes):
                 self.abandon_dialogue_turn(plan.dialogue_turn or dialogue_turn, 'stale_context')
+                reset_trace()
                 return False
             if plan.action == "empty":
                 self.abandon_dialogue_turn(
@@ -1011,6 +1034,7 @@ class Orchestrator:
                 return False
             _seal()
             spoken = await self._deliver_spoken(
+                style_guard=plan.style_guard,
                 items=plan.items,
                 emotion=plan.emotion,
                 method=plan.method,
@@ -1181,7 +1205,7 @@ class Orchestrator:
             plan.method,
             time.perf_counter() - plan.started_at if plan.started_at else plan.latency,
             plan.user_text,
-            spoken,
+            "[受保护]" if plan.style_guard else spoken,
         )
         return decision
 
@@ -1278,6 +1302,7 @@ class Orchestrator:
         on_life_action: LifeActionFn | None = None,
         client_online: bool = True,
         motive_block: str = "",
+        motive_guard: str = "",
         input_record: DialogueRound | None = None,
     ) -> InitiateResult:
         """Generate a system-event line (welcome / idle / care / goal / interact).
@@ -1379,6 +1404,12 @@ class Orchestrator:
             kind,
         )
 
+        snapshot = await self.style.read()
+        if motive_guard and motive_guard != snapshot.guard:
+            reset_trace()
+            return "declined"
+        if snapshot.block:
+            update_trace(protected=True)
         use_dual = self.planner.enabled
         if use_dual:
             self.stats["dual_route_count"] += 1
@@ -1404,6 +1435,7 @@ class Orchestrator:
                 day_block=self._day_block(),
                 channels_block=self._channels_block(client_online=client_online),
                 motive_block=motive,
+                style_block=snapshot.block,
                 **self._stance_args(),
             )
             logger.info(
@@ -1413,6 +1445,9 @@ class Orchestrator:
                 intent is not None,
                 time.perf_counter() - t0,
             )
+            if not await self.style.valid(snapshot.guard):
+                reset_trace()
+                return "declined"
             if intent is not None and (
                 care_planner_declined(kind, spoke=intent.speaks)
                 or (kind == "thought" and not intent.speaks)
@@ -1489,6 +1524,8 @@ class Orchestrator:
                 self._merge_decision_into_intent(intent, decision)
 
         items, context_used = await self._compose_reply(
+            snapshot=snapshot,
+            initiative=bool(motive),
             session_id=session_id,
             intent=intent,
             user_text=motive if motive else user_text,
@@ -1515,10 +1552,12 @@ class Orchestrator:
             proactive=True,
             client_online=client_online,
         )
-        if (epoch, version) != (self.conversations.epoch, self.conversations.changes):
+        if not await self.style.valid(snapshot.guard) or (epoch, version) != (self.conversations.epoch, self.conversations.changes):
+            reset_trace()
             return "declined"
         sent_start = len(record.seqs)
         stored = await self._deliver_spoken(
+            style_guard=snapshot.guard,
             items=items,
             emotion=emotion,
             method=method,
@@ -1580,7 +1619,7 @@ class Orchestrator:
             context_used,
             emotion,
             time.perf_counter() - start,
-            stored,
+            "[受保护]" if snapshot.block else stored,
         )
         return "sent"
 
@@ -1600,6 +1639,8 @@ class Orchestrator:
         memory_block: str = "",
         inbound_method: str = "direct",
         turn_context: TurnContext | None = None,
+        snapshot: StyleSnapshot = EMPTY,
+        initiative: bool = False,
     ) -> tuple[list[DraftItem] | None, str]:
         """Build the spoken items: renderer per sentence, local GGUF, or planner draft.
 
@@ -1607,6 +1648,10 @@ class Orchestrator:
         and the planner produced no intent.
         """
         parts = list(context_parts)
+        if snapshot.block:
+            update_trace(protected=True)
+            if not await self.style.valid(snapshot.guard):
+                return None, "stale_context"
         renderer_on = self.config.model.enabled
         label = "initiate" if kind is not None else "chat"
         kind_suffix = f" kind={kind}" if kind is not None else ""
@@ -1646,7 +1691,7 @@ class Orchestrator:
         if intent is not None:
             items = list(intent.items)
             if has_text(items):
-                items = await self._render_draft_items(session_id, items)
+                items = await self._render_draft_items(session_id, items, snapshot=snapshot)
                 parts.append("renderer")
                 mode = "renderer"
             else:
@@ -1680,6 +1725,8 @@ class Orchestrator:
         messages = build_messages(
             self.config,
             user_text=fold_turn_context(user_text, turn_context),
+            style_block=snapshot.block,
+            initiative=initiative,
             history=history,
             memories=memories,
             knowledge=knowledge,
@@ -1690,6 +1737,8 @@ class Orchestrator:
             teacher_method=None if kind is not None else inbound_method,
         )
         update_trace(renderer_prompt=messages)
+        if snapshot.block:
+            log_style_input("renderer", snapshot.block, version=snapshot.version)
         context_used = "+".join(parts) if parts else "none"
         system_chars = len(messages[0]["content"]) if messages else 0
         if kind is None:
@@ -1713,7 +1762,13 @@ class Orchestrator:
             )
 
         t0 = time.perf_counter()
-        full = await asyncio.to_thread(self.model.generate, messages, self.config)
+        try:
+            full = await asyncio.to_thread(self.model.generate, messages, self.config)
+        except Exception as exc:
+            if not snapshot.block:
+                raise
+            logger.warning("本地习惯请求失败，保留原版：%s", type(exc).__name__)
+            return None, "local_failed"
         generate_latency = time.perf_counter() - t0
         if kind is None:
             logger.info(
@@ -1721,7 +1776,7 @@ class Orchestrator:
                 session_id,
                 generate_latency,
                 len(full),
-                full,
+                "[受保护]" if snapshot.block else full,
             )
         else:
             logger.info(
@@ -1730,7 +1785,7 @@ class Orchestrator:
                 kind,
                 generate_latency,
                 len(full),
-                full,
+                "[受保护]" if snapshot.block else full,
             )
         update_trace(renderer_text=full)
         items = [text_item(clause) for clause in split_qq_clauses(full)]
@@ -1740,6 +1795,7 @@ class Orchestrator:
         self,
         session_id: str,
         source: list[DraftItem],
+        *, snapshot: StyleSnapshot = EMPTY,
     ) -> list[DraftItem]:
         """Rewrite every spoken sentence through the renderer; faces pass through."""
         out: list[DraftItem] = []
@@ -1750,16 +1806,19 @@ class Orchestrator:
             if item.kind != "text":
                 out.append(item)
                 continue
-            messages = build_renderer_messages(self.config, draft=item.value)
+            if not await self.style.valid(snapshot.guard):
+                return []
+            messages = build_renderer_messages(self.config, draft=item.value, has_style=bool(snapshot.block))
             prompts.append(messages)
-            text = (
-                await asyncio.to_thread(self.model.generate, messages, self.config)
-            ).strip()
+            try:
+                text = (await asyncio.to_thread(self.model.generate, messages, self.config)).strip()
+            except Exception as exc:
+                logger.warning("逐句改写失败，保留原稿：%s", type(exc).__name__)
+                text = item.value
             if not text:
                 logger.warning(
-                    "renderer empty sentence session=%s draft=%r; keeping draft",
+                    "renderer empty sentence session=%s; keeping draft",
                     session_id,
-                    item.value,
                 )
                 text = item.value
             out.append(text_item(text))

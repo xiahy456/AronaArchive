@@ -111,7 +111,7 @@ async def run(output, metrics):
     now = datetime.now().replace(microsecond=0)
     history = ConversationManager(persist_path=output / "dialogue.db")
     source = [
-        "我今天下午在广州参加了机器人展，刚刚拿到一等奖了。",
+        "我刚刚在广州参加了机器人展，已经拿到一等奖了。",
         "好耶，老师辛苦啦！",
         "我还在广州，请每天晚上八点提醒我给阳台的薄荷浇水。",
         "好呀，我会记住的。",

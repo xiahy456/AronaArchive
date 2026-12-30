@@ -280,12 +280,11 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
             logger.info("%s", format_interactive_log(payload))
             reset_trace()
             logger.info(
-                "WS send session=%s type=%s context=%s latency=%s content=%r",
+                "WS send session=%s type=%s context=%s latency=%s",
                 session_id,
                 msg_type,
                 payload.get("context_used"),
                 payload.get("latency"),
-                payload.get("content", ""),
             )
         elif msg_type not in (TYPE_PONG, TYPE_CONNECTED):
             logger.info(

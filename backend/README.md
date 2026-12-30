@@ -2,7 +2,7 @@
 
 非交互式桌面AI 的本地后端：FastAPI WebSocket + AronaLM（llama-cpp）+ 关系气候决策 + SQLite 记忆 + DeepSeek 异步抽取 + 向量知识 RAG。
 
-对话默认走 **关系决策 → Planner（DeepSeek）→ 意图卡 → Renderer（AronaLM）**；Planner 关闭或失败时回落本地单模型路径。决策层可以选择沉默，不调用 LLM。
+模板默认由远端 Planner 直接生成台词。开启 `model.enabled` 才会使用本地逐句 Renderer，并在 Planner 关闭或失败时回落到本地单模型。决策层可以选择沉默。回复质量评测统一使用远端 LLM。
 
 ## 模块详解
 
@@ -49,7 +49,8 @@ cp config.example.yaml config.yaml   # Linux / macOS
 按需填写：
 - `model.enabled`：是否启用 Arona-Renderer 渲染修正；`true` 启用，`false` 不启用，只使用 Planner 草稿
 - `model.gguf_path`：默认为 `AronaLM-Renderer-V2.4`，仅当启用 Arona-Renderer 时才有作用，若未启用则可以忽略
-- `planner.enabled` / `planner.api_key`：默认开启双模型；填写 DeepSeek API Key。不填 Key 或关闭 `enabled` 则回落本地单模型
+- `planner.enabled` / `planner.api_key`：默认开启远端 Planner；不填 Key 或关闭 `enabled` 时需要已启用的本地模型才能生成台词
+- `style`：可选的[手写表达习惯](#style)。空资料沿用原提示词。启用后生效正文会随请求发给 Planner 和思考模型。
 - `memory.extractor.api_key`：DeepSeek API Key（可选；不填则记忆抽取走正则降级）
 - `knowledge.enabled`：是否启用世界观 RAG 知识库（默认 `false`，启用前请先灌库，相关指导见下文「世界观知识 RAG」）
 
@@ -271,7 +272,7 @@ Planner 只看见【关系气候】档位与【建议姿态】，禁止下发 A/
 
 ### Planner prompt
 
-结构固定为两条 message：`system` 由 `select_planner_system()` 按 `model.enabled` 选择，`user = climate +【当前时间】+【老师当前情况】+【老师近况】+ 记忆 + 知识 + 历史 +「老师本轮消息」+ 收尾句`。
+结构固定为两条 message：`system` 由 `select_planner_system()` 按生成路径、关系阶段和是否有习惯选择，`user = climate +【当前时间】+【老师当前情况】+【老师近况】+ 记忆 + 知识 + 历史 + 生活与通道 + 可选习惯 + 本轮消息或主动动机 + 收尾句`。习惯正文不进入 system。
 
 Planner 只输出一个 JSON 对象（V2.5 草案）：
 
@@ -338,6 +339,8 @@ Planner 只输出一个 JSON 对象（V2.5 草案）：
 `planner_climate_block` 的文案来自同文件：`CLIMATE_LABELS`（气候中文名）、`_POLICY`（对话姿态 / 禁区 / 语气）、`decide_proactive()`（idle / care / festival / goal 另一套姿态与禁区）。
 
 ### Renderer prompt
+
+有生效习惯时使用 `STYLE_RENDERER_SYSTEM`，保留草稿已有的称呼和省略，不传对话或习惯给逐句模型。微调工具的 `make_rewrite_sample(..., has_style=True)` 使用相同输入。Planner 不可用时，`build_messages()` 在末条 user 中附带本次快照。本地两种权重只做运行记录，不纳入回复质量判定。
 
 结构也是两条 message，**不拼接 yaml 人设、不带历史**：`system = RENDERER_SYSTEM`，`user = 【意图草稿】 + 一句草稿 + RENDERER_USER_TAIL`。V2.5 起 Renderer **逐句改写**：`draft` 数组的每个 text 元素单独调用一次 Renderer，emotion 元素原样透传；单句生成失败时保留该句原稿。
 
@@ -768,6 +771,42 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 会话抽取时，承诺调度暂停等待。承诺分支成功返回后开始 `scan_after_dialogue_sec` 倒计时；新会话输入会取消旧计时，并在新一轮承诺抽取完成后重新计时。倒计时到期直接请求一次调度模型，不受 `scan_min_sec` 限制，随后按模型返回的 `next_after_sec` 恢复自主调度。`logs/memory_v2-trace.jsonl` 中计时事件使用 `kind=dialogue_wait`，扫描行附带 `trigger`（`scheduled` 或 `post_dialogue`）。
 
 
+### `style`
+
+`config.yaml` 中 `style.enabled` 和 `style.backfill_enabled` 默认均为 `true`。前者控制注入和学习，关闭后保留资料；后者只控制未来首次历史学习。**本版只有手写资料，填写连接也不会启动自动学习、回填或调用 Style API。** 缺字段或使用占位值时启动会提示字段名，仍可正常聊天并使用已发布的本地习惯。`api_ready` 只表示本地配置检查结果，不代表已验证服务或凭据。
+
+`style.base_url`、`style.api_key`、`style.model` 默认为空，分别填写独立的服务地址、凭据和模型，不继承 `planner` 或 `memory_v2.extractor`。后续学习功能上线后，必要的对话片段会发送给指定的 Style 服务；只希望学习新消息请在首次运行前将 `backfill_enabled` 设为 `false`。每次有资料时全部生效正文会发给 Planner 和思考模型，无相关性筛选、轮换或静默裁剪。修改 YAML 后重启生效。
+
+**从空资料开始**：先启动一次后端以创建或核验 `dialogue.db`，停服后在 `backend/` 运行以下命令。无需个性化可跳过整个初始化。`status` 显示当前发布号；`--base-version` 使用刚核对过的版本号。省略 `--apply` 只预览请求的维护操作；读取前仍会处理必须清理的撤回和删除。
+
+```powershell
+python scripts/maintain_style.py init --apply
+python scripts/maintain_style.py status
+python scripts/maintain_style.py add --file habit.json --base-version 0
+python scripts/maintain_style.py add --file habit.json --base-version 0 --apply
+python scripts/maintain_style.py list --all
+python scripts/maintain_style.py show 1 --evidence
+```
+
+`habit.json` 由资料所有者在本地准备，UTF-8，`--file -` 可从标准输入读取。格式 `{"content":"情境、自然做法和例外写在一行","reason":"人工维护"}`。默认手写、生效；`status` 可为 `candidate`、`active`、`disabled`。可选 `evidence` 为对象数组，每项提供 `db_id`、`seq`、`revision`，必要时附 QQ `message_id`、`opposing`（反证）、`observation_id`。不要在原因或其他元数据中抄录对话、密钥或私有推理。附证据的正文默认按含原文处理，只有核实为不能还原原话的已确立概括才设 `summary: true`。程序校验结构和证据；请在预览时核实语义、范围、期限和例外，避免输入指令、角色设定和协议变更。虚构验收样本仅供隔离脚本使用。
+
+**维护与恢复**：除初始化和重置，常规编辑可在线执行。以下 ID、版本号仅示意，按 `status`、`list --all` 的当前值替换。`merge` 的目标保留原 ID，文件中额外提供 `merged_ids` 数组。`pause` 暂停自动发布，保留当前注入和人工维护；`resume` 恢复此开关。`restore` 会显示差异，需人工复核该版本以后老师的明确纠正并输入 `REVIEWED <最高提交号>`；已撤回、合并或与已登记的新要求冲突的版本不可恢复。成功恢复会生成新版本。
+
+```powershell
+python scripts/maintain_style.py edit 1 --file change.json --base-version 1 --apply
+python scripts/maintain_style.py disable 1 --base-version 2 --reason manual --apply
+python scripts/maintain_style.py diff 1 3
+python scripts/maintain_style.py restore 1 --base-version 3 --reason manual --apply
+python scripts/maintain_style.py pause --apply
+python scripts/maintain_style.py resume --apply
+```
+
+**资料边界**：`data/memory/style.db` 与 `style-owner.json` 绑定同一老师、当前 QQ 账号配置和对话库标识。不同会话和设备共享资料；切换老师要换整套数据目录。缺少绑定、改换账号、库号不符、进度倒退或无法核验时停用注入并告警。先核对配置、备份和账号，勿删库重新初始化。改动在下个独立请求可见；两跳思考共用同一版。撤回时暂停依赖该原文的习惯；到期清理和永久删除原文时保留独立概括，清除依赖的逐字内容和候选。`clear_session` 不清除习惯。
+
+**单独重置**：停服，先运行 `python scripts/maintain_style.py reset` 预览，再加 `--apply`，核对目标并输入 `RESET <库号> <最高提交号>`。重置清除本库全部习惯、修订、证据和决定，保留绑定、重置时间、代次与最高已提交号。旧任务和该起点以前的证据不能重新发布。原始对话、Memory V2、已送达台词和外部备份不受影响。请另行处置备份。
+
+**备份与回退**：停服后对两个 SQLite 库做一致备份，连同身份文件和配置妥善保管；未完成检查点时保留 WAL 等旁文件。只停用功能可设 `style.enabled: false` 并重启。程序回退保留最新对话、Memory V2 和 Style 资料，不回拨对话库；再次升级先核对身份、重置起点和离线期间的删除记录。勿用旧备份同时覆盖绑定和数据库，否则无法从旧副本推断后来的重置。
+
 ### `planner`
 
 
@@ -968,8 +1007,9 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 - 阿洛娜侧记忆：`data/memory/arona.json`
 - 主动调度：`data/memory/proactive.json`
 - 知识向量库：`data/knowledge/chroma/`（由 ingest 生成）
-- 运行日志：`logs/arona-backend.log`（所有 LLM 调用都会写入 response；失败记录失败状态）
-- LLM 详细日志：完整记录 prompt、reasoning（缺省记为 `(none)`）与 response，按用途分开轮转，沿用 `logging.max_bytes` / `logging.backup_count`：
+- 表达习惯：`data/memory/style.db`、`data/memory/style-owner.json`；`logs/style.log` 仅记录白名单元数据、证据序号、版本、耗时、条数和用量。`tokens_est`、`anchor_tokens_est` 按约 1.6 字符/token 估算，和模型返回的总量分开。含习惯的模型调用不写请求、回答或推理副本。
+- 运行日志：`logs/arona-backend.log`。普通对话、其他模块和既有日志仍可能含私人信息，不要公开分享。
+- 其他 LLM 详细日志：按用途分开轮转，沿用 `logging.max_bytes` / `logging.backup_count`：
   - `logs/llm-planner.log`、`logs/llm-thought.log`、`logs/llm-renderer.log`
   - `logs/llm-computer-use-vision.log`、`logs/llm-computer-use-route.log`、`logs/llm-screen-glance.log`
   - `logs/llm-turntaking-router.log`、`logs/llm-stance.log`

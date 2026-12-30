@@ -34,6 +34,8 @@ from ..state import InnerState
 from .client import ThoughtClient
 from .commit import commit_inner
 from .context import gather_context
+from ...logging_utils import log_style_input
+from ...style.inject import quote_material
 from .gate import ThoughtClocks, ThoughtDecision, ThoughtGateFacts, decide_thought
 from .prompt import build_thought_system, second_hop_system
 from .schema import InnerThought, parse_inner
@@ -189,21 +191,34 @@ async def _think(
             logger.info("thought model skipped reason=disabled_or_no_key")
             return "failed"
         caller = client.complete
-    system = _thought_system(state)
+    style = getattr(getattr(state, "orchestrator", None), "style", None)
+    guard = ctx.style.guard
+
+    async def stale():
+        return (guard and (not style or not await style.valid(guard))) or version() != initial
+
+    options = dict(_thought_kwargs(state), has_style=bool(ctx.style.block))
+    system = build_thought_system(**options)
+    if await stale():
+        return ""
+    if ctx.style.block:
+        log_style_input("thought", ctx.style.block, version=ctx.style.version)
     raw = await _invoke(caller, sources.text, system=system)
-    if version() != initial:
+    if await stale():
         return ""
     parsed = parse_inner(raw)
     if parsed is None:
         logger.info("thought parse failed")
         return "failed"
     if _needs_second_hop(parsed):
+        if ctx.style.block:
+            log_style_input("thought", ctx.style.block, version=ctx.style.version)
         second_raw = await _invoke(
             caller,
             _second_user(sources.text, parsed, ctx, now),
-            system=second_hop_system(**_thought_kwargs(state)),
+            system=second_hop_system(**options),
         )
-        if version() != initial:
+        if await stale():
             return ""
         second = parse_inner(second_raw)
         if second is None:
@@ -243,6 +258,7 @@ async def _think(
         now=now,
         motive_pending=motive_pending,
         hold_speech=_hold_speech(now, offered_ctx, live_spoke),
+        style_guard=guard,
     )
     if decision.kind == "consolidate":
         await _write_day_summary(state, now)
@@ -331,7 +347,7 @@ def _second_user(
     if hop_ctx is not None and focus:
         hop_ctx = replace(hop_ctx, focus_text=focus)
     filled = fill_need(text, parsed.need, hop_ctx, now=now)
-    previous = _previous_json(parsed)
+    previous = quote_material(_previous_json(parsed))
     if not filled:
         return f"【上一次结果】\n{previous}"
     return f"{filled}\n\n【上一次结果】\n{previous}"

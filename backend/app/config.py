@@ -25,6 +25,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -272,6 +273,43 @@ class MemoryV2Config(BaseModel):
     trace_enabled: bool = True
 
 
+class StyleConfig(BaseModel):
+    enabled: bool = Field(default=True, strict=True)
+    backfill_enabled: bool = Field(default=True, strict=True)
+    base_url: str = ""
+    api_key: str = Field(default="", repr=False, exclude=True)
+    model: str = ""
+
+    @field_validator("base_url", "api_key", "model", mode="before")
+    @classmethod
+    def _connection_field(cls, value):
+        return value.strip() if isinstance(value, str) else ""
+
+    @property
+    def missing(self) -> tuple[str, ...]:
+        fields = []
+        for key in ("base_url", "api_key", "model"):
+            value = getattr(self, key)
+            if (not value or value.upper().startswith(("YOUR_", "<", "${"))
+                    or value.casefold() in {"placeholder", "changeme", "your-api-key", "your-model"}):
+                fields.append(key)
+        if "base_url" not in fields:
+            try:
+                url = urlsplit(self.base_url)
+                if (url.scheme not in ("http", "https") or not url.hostname or url.username
+                        or url.query or url.fragment or url.port == 0 or any(c.isspace() for c in self.base_url)
+                        or url.hostname.startswith("your_") or url.hostname.endswith(".invalid")
+                        or url.hostname in {"example.com", "api.example.com"}):
+                    fields.append("base_url")
+            except ValueError:
+                fields.append("base_url")
+        return tuple(fields)
+
+    @property
+    def api_ready(self) -> bool:
+        return self.enabled and not self.missing
+
+
 class PlannerConfig(BaseModel):
     """Big-LLM intent planner (separate from memory extractor)."""
 
@@ -470,6 +508,7 @@ class AppConfig(BaseModel):
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     memory_v2: MemoryV2Config = Field(default_factory=MemoryV2Config)
     planner: PlannerConfig = Field(default_factory=PlannerConfig)
+    style: StyleConfig = Field(default_factory=StyleConfig)
     listen: ListenConfig = Field(default_factory=ListenConfig)
     proactive: ProactiveConfig = Field(default_factory=ProactiveConfig)
     stance: StanceConfig = Field(default_factory=StanceConfig)
@@ -523,6 +562,10 @@ class AppConfig(BaseModel):
         return self.resolve_path(self.stance.persist_path)
 
     @property
+    def style_abs_path(self) -> Path:
+        return self.resolve_path("data/memory/style.db")
+
+    @property
     def dialogue_abs_path(self) -> Path:
         return self.dialogue_paths()[1]
 
@@ -534,7 +577,14 @@ class AppConfig(BaseModel):
         dst = (self.resolve_path(target) if target else path if path.suffix.lower() == ".db" else path.with_suffix(".db")).resolve()
         if src.suffix.lower() != ".json" or dst.suffix.lower() != ".db":
             raise ValueError("旧记录应为 .json，目标应为独立的 .db")
-        for other in (src, self.memory_db_abs_path, self.resolve_path(self.memory_v2.storage.db_path)):
+        style = self.style_abs_path
+        owner = style.with_name("style-owner.json")
+        memory_paths = (self.memory_db_abs_path, self.resolve_path(self.memory_v2.storage.db_path))
+        for reserved in (style, owner, Path(str(style) + "-wal"), Path(str(style) + "-shm")):
+            for other in (src, dst, *memory_paths):
+                if reserved == other.resolve() or (reserved.exists() and other.exists() and reserved.samefile(other)):
+                    raise ValueError("Style 资料不能与对话库或记忆库共用路径")
+        for other in (src, *memory_paths):
             if dst == other.resolve() or (dst.exists() and other.exists() and dst.samefile(other)):
                 raise ValueError("对话库不能与旧文件或记忆库共用路径")
         return src, dst

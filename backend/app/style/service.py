@@ -1,0 +1,131 @@
+# AronaArchive - 自循环 AI
+# Copyright (C) 2026 xia_hy456
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""共享只读快照；无法确认安全时继续使用基础人格。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from ..logging_utils import log_style_event
+from .schema import EMPTY, StyleSnapshot
+from .store import StyleStore
+
+logger = logging.getLogger(__name__)
+ERRORS = (OSError, ValueError, sqlite3.Error, TypeError)
+
+
+class StyleService:
+    def __init__(self, store: StyleStore | None = None, *, enabled=True):
+        self.store = store
+        self.enabled = enabled
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="style") if store else None
+        self.pending = None
+        self.lock = threading.Lock()
+        self.history = None
+        self.dirty = threading.Event()
+        self.closed = False
+
+    @classmethod
+    def open(cls, config, history):
+        settings = config.style
+        if settings.enabled and settings.missing:
+            logger.warning("Style 独立 API 未就绪：%s；本阶段仅使用本地手写资料", ", ".join(settings.missing))
+        path = config.style_abs_path
+        try:
+            if not path.exists() and not path.with_name("style-owner.json").exists():
+                return cls(enabled=settings.enabled)
+            store = StyleStore(
+                path, config.dialogue_abs_path, account=config.napcat.user_qq_id, db_id=history.db_id
+            )
+        except ERRORS as exc:
+            logger.warning("Style 资料不可用，保留原库并停用注入：%s", type(exc).__name__)
+            return cls(enabled=False)
+        service = cls(store, enabled=settings.enabled)
+        service.history = history
+        history.on_history_change = service.notify
+        service.snapshot()
+        return service
+
+    def close(self):
+        if self.worker:
+            with self.lock:
+                self.closed = True
+            if self.history:
+                self.history.on_history_change = None
+            self.worker.shutdown(wait=True)
+            self.store.close()
+
+    def notify(self):
+        # 对话提交线程只投递通知；批次重叠时合并，消费进度始终以 SQLite 为准。
+        with self.lock:
+            if self.closed or not self.worker:
+                return
+            self.dirty.set()
+            if self.pending is None:
+                self.pending = self.worker.submit(self._drain)
+
+    def _drain(self):
+        while True:
+            self.dirty.clear()
+            try:
+                self.store.reconcile()
+            except ERRORS as exc:
+                log_style_event("reconcile", error=exc)
+                logger.warning("Style 后台核对失败，下次读取将重试：%s", type(exc).__name__)
+            with self.lock:
+                if not self.dirty.is_set():
+                    self.pending = None
+                    return
+
+    def snapshot(self) -> StyleSnapshot:
+        if not self.store:
+            return EMPTY
+        start = time.time()
+        try:
+            if not self.store.reconcile(pages=1):
+                logger.warning("Style 正在核对历史删除，暂时停用注入")
+                self.notify()
+                return EMPTY
+            if not self.enabled:
+                return EMPTY
+            snap = self.store.snapshot()
+            log_style_event(
+                "snapshot", started=start, version=snap.version, habits=len(snap.contents), chars=len(snap.block)
+            )
+            return snap
+        except ERRORS as exc:
+            log_style_event("snapshot", started=start, error=exc)
+            logger.warning("Style 核验失败，保留原库并回到基础人格：%s", type(exc).__name__)
+            return EMPTY
+
+    async def read(self):
+        return await asyncio.to_thread(self.snapshot) if self.store else EMPTY
+
+    async def valid(self, guard):
+        if not guard:
+            return True
+        try:
+            return bool(self.enabled and self.store and await asyncio.to_thread(self.store.valid, guard))
+        except ERRORS as exc:
+            logger.warning("Style 无法确认在途版本有效：%s", type(exc).__name__)
+            return False

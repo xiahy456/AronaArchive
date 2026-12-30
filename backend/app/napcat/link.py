@@ -31,6 +31,7 @@ from fastapi import WebSocket
 
 from ..draft import DraftItem, stored_content
 from ..conversation import ConversationManager, DialogueRound
+from ..style.service import StyleService
 from ..emoji_catalog import lookup_emoji
 from .protocol import build_send_mface, build_send_private
 
@@ -56,9 +57,16 @@ class SegmentRecorder:
     turn: DialogueRound
     session_id: str
     changes: int
+    style: StyleService | None = None
+    style_guard: str = ""
 
     def active(self):
         return self.turn.epoch == self.history.epoch and self.changes == self.history.changes
+
+    async def ready(self):
+        if self.style_guard and (not self.style or not await self.style.valid(self.style_guard)):
+            return False
+        return self.active()
 
     async def record(self, item):
         return await self.history.record(self.turn, self.session_id, "assistant",
@@ -266,7 +274,9 @@ class NapcatLink:
                         continue
                 else:
                     frame = build_send_private(self.user_qq_id, item.value)
-                if recorder and not recorder.active():
+                if recorder and not await recorder.ready():
+                    return _stop(index, interrupted=True)
+                if interrupt and interrupt.is_set():
                     return _stop(index, interrupted=True)
                 saved = None
                 if recorder:

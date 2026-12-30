@@ -160,6 +160,22 @@ def high_water(db: sqlite3.Connection) -> int:
     return row[0] if row else 0
 
 
+def dialogue_boundary(db: sqlite3.Connection) -> tuple[str, int, int]:
+    """一个 SQLite 读快照里的真实边界。changes 内存计数不能用于持久化消费。"""
+    return tuple(db.execute("""SELECT db_id,
+        coalesce((SELECT seq FROM sqlite_sequence WHERE name='dialogue_entries'),0),
+        coalesce((SELECT max(change_id) FROM dialogue_changes),0)
+        FROM dialogue_meta WHERE singleton=1""").fetchone())
+
+
+def change_page(db, cursor, limit=500):
+    if limit < 1:
+        raise ValueError("分页条数必须为正")
+    return [dict(r) for r in db.execute(
+        "SELECT * FROM dialogue_changes WHERE change_id>? ORDER BY change_id LIMIT ?", (cursor, limit)
+    )]
+
+
 def inspect_db(db: sqlite3.Connection) -> dict:
     if (
         db.execute("PRAGMA application_id").fetchone()[0] != APP_ID
@@ -503,16 +519,8 @@ class DialogueStore:
         return logical(reversed(found))
 
     def changes(self, cursor=0, limit=500):
-        if limit < 1:
-            raise ValueError("分页条数必须为正")
         with self.lock:
-            return [
-                dict(r)
-                for r in self.db.execute(
-                    "SELECT * FROM dialogue_changes WHERE change_id>? ORDER BY change_id LIMIT ?",
-                    (cursor, limit),
-                )
-            ]
+            return change_page(self.db, cursor, limit)
 
     def valid_refs(self, refs):
         expected = dict(refs)

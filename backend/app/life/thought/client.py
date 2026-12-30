@@ -20,12 +20,14 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 import httpx
 
 from ...config import PlannerConfig, ThoughtConfig
 from ...logging_utils import LlmPurpose, log_llm_exchange
+from ...style.inject import HEADER, RULES, failure_code
 from .prompt import THOUGHT_SYSTEM
 
 logger = logging.getLogger(__name__)
@@ -89,6 +91,8 @@ class ThoughtClient:
             "temperature": payload["temperature"],
             "max_tokens": payload["max_tokens"],
         }
+        protected = HEADER in user_text or RULES in (system or "")
+        started = time.time()
         try:
             async with httpx.AsyncClient(timeout=self._timeout_sec()) as client:
                 resp = await client.post(url, headers=headers, json=payload)
@@ -98,19 +102,22 @@ class ThoughtClient:
         except Exception as exc:
             log_llm_exchange(
                 LlmPurpose.THOUGHT,
+                protected=protected, started=started,
                 prompt=payload["messages"],
                 response=None,
                 model=payload["model"],
                 error=exc,
                 extra=extra,
             )
-            logger.warning("thought model call failed: %s", exc)
+            logger.warning("thought model call failed: %s", failure_code(exc) if protected else exc)
             return None
 
         content = str(message.get("content") or "")
-        reasoning = str(message.get("reasoning_content") or "").strip()
+        extra["usage"] = data.get("usage")
+        reasoning = "" if protected else str(message.get("reasoning_content") or "").strip()
         log_llm_exchange(
             LlmPurpose.THOUGHT,
+            protected=protected, started=started,
             prompt=payload["messages"],
             response=content,
             reasoning=reasoning or None,

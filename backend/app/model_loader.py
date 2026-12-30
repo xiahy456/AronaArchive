@@ -28,6 +28,7 @@ from typing import Any
 
 from .config import AppConfig
 from .logging_utils import LlmPurpose, log_llm_exchange
+from .style.inject import RULES
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,27 @@ def strip_leading_junk(text: str) -> str:
 
 def clean_model_output(text: str) -> str:
     return strip_leading_junk(strip_think_tags(text))
+
+
+def _check_context(llm, messages, reserve):
+    """按 GGUF 自带模板计算实际输入，避免 llama.cpp 静默缩减可用输出空间。"""
+    from llama_cpp import llama_chat_format as formats
+
+    if llm.chat_format == "chat_template.default":
+        def token(i):
+            return llm._model.token_get_text(i) if i != -1 else ""
+
+        formatter = formats.Jinja2ChatFormatter(template=llm.metadata["tokenizer.chat_template"],
+            bos_token=token(llm.token_bos()), eos_token=token(llm.token_eos()))
+    else:
+        formatter = getattr(formats, "format_" + llm.chat_format.replace("-", ""), None)
+    if formatter is None:
+        raise ValueError("无法核验当前 GGUF 的聊天模板")
+    result = formatter(messages=messages)
+    count = len(llm.tokenize(result.prompt.encode("utf-8"), add_bos=not result.added_special, special=True))
+    if count + reserve > llm.n_ctx():
+        logger.warning("本地模型上下文超限：输入 %d，预留 %d，窗口 %d", count, reserve, llm.n_ctx())
+        raise ValueError("模型上下文超限")
 
 
 class ModelLoader:
@@ -186,6 +208,10 @@ class ModelLoader:
         return self._llm is not None
 
     def generate(self, messages: list[dict[str, str]], config: AppConfig | None = None) -> str:
+        from .prompt import STYLE_RENDERER_SYSTEM
+        protected = any(m.get("role") == "system" and (RULES in m["content"] or m["content"] == STYLE_RENDERER_SYSTEM)
+                        for m in messages)
+        started = time.time()
         cfg = config or self._config
         if cfg is None:
             raise RuntimeError("Model not configured")
@@ -206,6 +232,8 @@ class ModelLoader:
         model = cfg.model.gguf_path
         try:
             with self._lock:
+                if protected:
+                    _check_context(self._llm, messages, cfg.model.max_new_tokens)
                 result = self._llm.create_chat_completion(
                     messages=messages,
                     max_tokens=cfg.model.max_new_tokens,
@@ -221,6 +249,7 @@ class ModelLoader:
             usage = (result or {}).get("usage") or {}
             log_llm_exchange(
                 LlmPurpose.RENDERER,
+                protected=protected, started=started,
                 prompt=messages,
                 response=content,
                 reasoning=reasoning if str(reasoning).strip() else None,
@@ -230,6 +259,7 @@ class ModelLoader:
         except Exception as exc:
             log_llm_exchange(
                 LlmPurpose.RENDERER,
+                protected=protected, started=started,
                 prompt=messages,
                 response=None,
                 model=model,

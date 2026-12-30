@@ -150,6 +150,8 @@ def cleanup(history, policy, now=None):
                 break
             history.changes += 1
         count += len(deleted)
+    if count and history.on_history_change:
+        history.on_history_change()
     with store.transaction(write=True) as db:
         db.execute("UPDATE dialogue_meta SET cleanup_cutoff=NULL,cleanup_high=NULL,cleaned_at=?", (started,))
         unknown = db.execute("SELECT count(*) FROM dialogue_entries WHERE occurred_at IS NULL").fetchone()[0]

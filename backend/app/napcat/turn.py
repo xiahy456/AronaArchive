@@ -46,6 +46,7 @@ class QqTurn:
     record: DialogueRound | None = None
     invalidated: int = 0
     draft_version: int = 0
+    style_guard: str = ""
 
     def pending(self) -> bool:
         return any((piece.text or "").strip() or piece.images for piece in self.inputs)
