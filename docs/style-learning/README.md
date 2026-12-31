@@ -1,6 +1,6 @@
 # 原始对话存储与阿洛娜个性化学习
 
-本文是各阶段实施计划的设计依据。各阶段可以单独编写计划、实现、验收和回退。**[第一阶段：对话记录迁移到 SQLite](01-dialogue-sqlite.md) 已正式签收。** 服务器上的旧对话由部署者另行停服迁移。**[第二阶段：习惯存储与提示词接入](02-prompt-integration.md) 已正式签收（附两项已知例外，见[签收结论](02-prompt-integration-remote.md#签收结论与例外)）**，见[离线记录](02-prompt-integration-offline.md)和[远端记录](02-prompt-integration-remote.md)。**[第 2.5 阶段：Style 模型思考开关与调用日志](02.5-style-thinking-logging.md) 已正式签收**（本阶段按约定不做人工盲评，附一条已知模型称呼适用偏差观察），见[离线记录](02.5-style-thinking-logging-offline.md)和[远端记录](02.5-style-thinking-logging-remote.md)。**[第三阶段：明确反馈的自动学习](03-explicit-feedback.md) 已实现，离线与小规模真实探针通过；固定 `deepseek-flash` 的业务条件对照与 40 组人工盲评完成（37 平 3 组 C 胜），提取三项经负责人复核澄清，旧状态冲突消解列为后续待办，待确认签收。** 见[分阶段测试矩阵](phase-test-matrix.md)、[真实 API 对照评估](03-real-api-comparison.md)和[人工盲评说明](03-human-blind-review.md)。当前不会回填旧历史。
+本文是各阶段实施计划的设计依据。各阶段可以单独编写计划、实现、验收和回退。**[第一阶段：对话记录迁移到 SQLite](01-dialogue-sqlite.md) 已正式签收。** 服务器上的旧对话由部署者另行停服迁移。**[第二阶段：习惯存储与提示词接入](02-prompt-integration.md) 已正式签收（附两项已知例外，见[签收结论](02-prompt-integration-remote.md#签收结论与例外)）**，见[离线记录](02-prompt-integration-offline.md)和[远端记录](02-prompt-integration-remote.md)。**[第 2.5 阶段：Style 模型思考开关与调用日志](02.5-style-thinking-logging.md) 已正式签收**（本阶段按约定不做人工盲评，附一条已知模型称呼适用偏差观察），见[离线记录](02.5-style-thinking-logging-offline.md)和[远端记录](02.5-style-thinking-logging-remote.md)。**[第三阶段：明确反馈的自动学习](03-explicit-feedback.md) 已正式签收（2026-12-31）。** 固定 `deepseek-flash` 的业务条件对照与 40 组人工盲评完成（37 平 3 组 C 胜），提取三项经负责人复核澄清；E 条件旧状态冲突消解与完整撤回幸存证据重审列为后续待办。见[离线记录](03-explicit-feedback-offline.md)、[远端探针](03-explicit-feedback-remote.md)、[真实 API 对照评估](03-real-api-comparison.md)、[人工盲评说明](03-human-blind-review.md)和[分阶段测试矩阵](phase-test-matrix.md)。 见[分阶段测试矩阵](phase-test-matrix.md)、[真实 API 对照评估](03-real-api-comparison.md)和[人工盲评说明](03-human-blind-review.md)。当前不会回填旧历史。
 
 ## 希望看到的变化
 
@@ -19,7 +19,7 @@
 1. [对话记录迁移到 SQLite](01-dialogue-sqlite.md)：手动迁移与便携包交付、启动检查、`clear_session` 新语义、QQ 分段时序、使用方改造、备份和回退。
 2. [习惯存储与提示词接入](02-prompt-integration.md)：建立 Style 独立配置、专用日志与命令行维护入口。先用手写资料验证 Planner、思考和最终台词。
    - **[第 2.5 阶段：Style 模型思考开关与调用日志](02.5-style-thinking-logging.md)**：新增默认开启的 `style.thinking`，验证独立远端调用、主日志响应和 `llm-style.log` 明细。已正式签收。
-3. [明确反馈的自动学习](03-explicit-feedback.md)：自动识别并发布长期要求，另提供手动迁移 Memory V2 旧语言偏好的工具。已实现，见[离线记录](03-explicit-feedback-offline.md)、[远端探针](03-explicit-feedback-remote.md)、[分阶段测试矩阵](phase-test-matrix.md)、[真实 API 对照评估](03-real-api-comparison.md)和[人工盲评说明](03-human-blind-review.md)。固定 `deepseek-flash` 的条件对照与 40 组人工盲评已运行；提取三项经负责人复核澄清，旧状态冲突消解列为后续待办，待确认签收。
+3. [明确反馈的自动学习](03-explicit-feedback.md)：自动识别并发布长期要求，另提供手动迁移 Memory V2 旧语言偏好的工具。已实现，见[离线记录](03-explicit-feedback-offline.md)、[远端探针](03-explicit-feedback-remote.md)、[分阶段测试矩阵](phase-test-matrix.md)、[真实 API 对照评估](03-real-api-comparison.md)和[人工盲评说明](03-human-blind-review.md)。已正式签收（2026-12-31）。固定 `deepseek-flash` 条件对照与 40 组人工盲评完成（37 平 3 组 C 胜）；提取三项经负责人复核澄清，旧状态冲突消解列为后续待办。
 4. [长期观察、持续修订与滑动复核](04-long-term-learning.md)：首次历史回填、日常增量学习和方案 C，学习隐含偏好、共同语言和相处共识。
 5. [个性化语气锚定](05-tone-anchors.md)：自动核验并按场景逐步替换静态示例，支持撤销和回退。
 6. [长期运行评测与调整](06-evaluation.md)：按时间回放、盲评、故障演练，分别验证习惯正文与语气锚定的收敛性。

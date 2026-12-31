@@ -2,7 +2,7 @@
 
 2026-12-31，中国标准时间，Windows x64，`arona-backend` 环境，Python 3.13.12，SQLite 3.51.1。代码基线为第 2.5 阶段签收提交 `b766dd7b1e803723ef6ba53edf2f386a790e2c3f` 加本次实施工作区。参见[阶段要求](03-explicit-feedback.md)、阶段实现计划（保存于本机计划目录 `arona-style-learning-03-explicit-feedback.md`）和[共用测试规范](testing.md)。
 
-**状态：离线实现与回归通过，待完整真实 API/盲评验收。** 所有运行产物位于仓库 `.temp/style-learning/03/`，全部使用隔离目录和合成材料；真实 `backend/data/`、`backend/logs/` 和 `backend/config.yaml` 未被测试改写。
+**状态：离线实现与回归通过，已随第三阶段正式签收。** 所有运行产物位于仓库 `.temp/style-learning/03/`，全部使用隔离目录和合成材料；真实 `backend/data/`、`backend/logs/` 和 `backend/config.yaml` 未被测试改写。
 
 ## 实施范围
 
@@ -31,6 +31,6 @@ python scripts/run_style_checks.py portable --stage 03 --run-id pack03b
 
 ## 边界和未完成项
 
-- 离线记录不包含真实 API 行为结论。真实 API 已执行小规模探针、固定 `deepseek-flash` 的提取/条件/五时点对照和自动裁判，见[远端探针](03-explicit-feedback-remote.md)与[真实 API 对照评估](03-real-api-comparison.md)；完整 120 场景多重复矩阵、40 组人工盲评、全量历史回放和百万级性能基准仍待补充，且对照评估已发现未通过项，不满足签收条件。
+- 离线记录不包含真实 API 行为结论。真实 API 已执行小规模探针、固定 `deepseek-flash` 的提取/条件/五时点对照、自动裁判及 40 组人工盲评，见[远端探针](03-explicit-feedback-remote.md)、[真实 API 对照评估](03-real-api-comparison.md)和[人工盲评说明](03-human-blind-review.md)。完整 120 场景多重复矩阵、全量历史回放和百万级性能基准未纳入本轮，记录为未覆盖范围；E 条件旧状态冲突消解列为后续待办，不作为签收阻塞。
 - 完整撤回使某修订失效时当前实现保守停用受影响习惯并失效链接，未自动基于幸存证据重新提议发布；部分撤回会保留剩余原文的新修订待处理。已发布概括、人工停用保护和原始证据保留不变。该自动复核属于后续补完整项，不能把当前状态表述为已完成。
 - 迁移工具的恢复采用备份目录定向恢复 Memory V2 旧状态并记录批次状态，不回拨 Style 库或对话库；已有后续写入会拒绝覆盖。旧习惯正文的人工清理仍通过 `maintain_style.py` 执行。
