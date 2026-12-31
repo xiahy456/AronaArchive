@@ -172,7 +172,8 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.pipe._turn.inputs or self.pipe._turn.carry)
         state = _talk_state(cm, datetime.now(), "aftertaste")
 
-        async def reset_between_calls(text):
+        async def reset_between_calls(text, *, system=None):
+            self.assertIsInstance(system, str)
             self.assertNotIn("旧话题", text)
             await self.state.reset_context()
             return '{"thought":"过期","need":["recent_talk"]}'
