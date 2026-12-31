@@ -91,7 +91,10 @@ def main(argv=None):
         print("未找到 Style 库；首次使用请停服后运行 init --apply")
         return 0
     if op == "init" and not apply:
-        print(f"将为当前老师绑定对话库 {dialogue}，不导入任何习惯")
+        if path.exists():
+            print("Style 库已存在；init --apply 只核对绑定和结构，不覆盖资料")
+        else:
+            print(f"将为当前老师绑定对话库 {dialogue}，不导入任何习惯")
         return 0
     with ExitStack() as stack:
         if op in {"init", "reset"}:
@@ -100,8 +103,15 @@ def main(argv=None):
         stack.enter_context(exclusive(path))
         if apply:
             configure_logging()
+        if op == "init" and apply and path.exists():
+            print("Style 库已存在，核对通过，不覆盖已有资料")
         store = stack.enter_context(
-            closing(StyleStore(path, dialogue, account=cfg.napcat.user_qq_id, create=op == "init"))
+            closing(
+                StyleStore(
+                    path, dialogue, account=cfg.napcat.user_qq_id,
+                    create=op == "init" and not path.exists(),
+                )
+            )
         )
         # 读取前处理撤回和删除，即使暂停发布也不允许查到已撤回的原文。
         store.reconcile()
@@ -109,7 +119,7 @@ def main(argv=None):
         head = m["head"]
         print(f"库号={m['db_id']}，版本={head}，代次={m['generation']}，最高提交号={m['high']}")
         if op in {"status", "init"}:
-            display(m)
+            display(dict(m, feedback=store.feedback_status()))
         elif op == "list":
             display([r for r in store.list(head).values() if args.all or r["status"] == "active"])
         elif op == "show":
@@ -118,6 +128,7 @@ def main(argv=None):
                 raise ValueError("找不到该习惯")
             if args.evidence:
                 row["evidence"] = store.evidence(args.id, row["revision"])
+                row["feedback_links"] = store.feedback_links_for(args.id, row["revision"])
                 row["history"] = store.history_of(args.id)
             display(row)
         elif op == "diff":
@@ -137,6 +148,8 @@ def main(argv=None):
             print("暂停自动发布" if op == "pause" else "恢复自动发布")
             if apply:
                 store.pause(op == "pause")
+                if op == "resume":
+                    store.requeue_feedback_jobs()
         elif op == "restore":
             diff(store, head, args.id)
             if apply:

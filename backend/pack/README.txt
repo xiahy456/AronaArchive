@@ -38,12 +38,13 @@ PowerShell，逐步执行，确认每步退出码为 0 再继续。旧文件在�
 --------
 1. 编辑 config.yaml，把 planner.api_key 与 memory_v2.extractor.api_key
    中的 YOUR_DEEPSEEK_API_KEY 换成你的 DeepSeek Key。
-   style.enabled、style.backfill_enabled 与 style.thinking 默认开启。当前只使用手写
-   习惯，生效正文会传给 Planner 和思考模型。style.base_url、style.api_key、style.model
-   独立填写，默认留空，缺少配置仍可聊天。本版不自动学习或回填，启动、聊天及维护命令
-   都不调用 Style API。后续学习将向该服务发送必要的对话片段；只学习新消息请在首次
-   运行前关闭 backfill_enabled。style.thinking 只控制独立 Style 请求，显式填写 false
-   才关闭思考，需重启生效。日志可能含私人对话、模型返回和推理，详见 README.md。
+   style.enabled、style.backfill_enabled 与 style.thinking 默认开启。生效正文会传给
+   Planner 和思考模型。style.base_url、style.api_key、style.model 独立填写，默认留空，
+   缺少配置仍可聊天。本版已接入明确反馈自动学习：后台会把新增老师发言及必要上下文
+   发送到 Style 服务，核验通过后自动发布；首次历史回填留待后续阶段，但仍受
+   backfill_enabled 约束。style.thinking 只控制独立 Style 请求，显式填写 false 才关闭
+   思考，需重启生效。日志、备份和 style.db 可能含私人对话、模型返回和推理，详见
+   README.md。
 2. 放置嵌入模型（若 zip 已包含 bge-small-zh-v1.5 可跳过）：
 
      models/bge-small-zh-v1.5/
@@ -83,6 +84,18 @@ habit.json 为 UTF-8 对象，含 content（单行情境、做法和例外）与
 maintain_style.py reset 预览，再加 --apply 并输入 RESET 库号 最高提交号。
 重置保留原始对话、Memory V2 和防重复学习起点，外部备份须自行处置。
 请停服后备份整个资料目录。切换老师使用不同目录，勿跨账号或对话库混用。
+
+旧版 Memory V2 语言偏好迁入 Style 仅由用户手动运行。先停服，在解压根目录执行
+  .\python\python.exe scripts\migrate_style_preferences.py preview --key preference --from-seq 0
+  .\python\python.exe scripts\migrate_style_preferences.py preview --key preference --from-seq 0 --allow-remote
+  .\python\python.exe scripts\migrate_style_preferences.py import --preview <预览号> --key preference --from-seq 0 --allow-remote
+  .\python\python.exe scripts\migrate_style_preferences.py verify --batch <批次号>
+  .\python\python.exe scripts\migrate_style_preferences.py cleanup --batch <批次号>
+第一条仅本地只读；--allow-remote 会把选定旧状态和授权范围内的必要对话发给 Style 服务。
+导入和清理分别要求输入 IMPORT <预览号>、CLEAN <批次号>。导入前自动备份两库到
+data/memory/style-migration-backups/。不运行此工具也会正常学习新要求；启动、自动学习
+和回填都不会自动迁移或清理旧状态。中断用 resume --batch <批次号>，回退用
+restore --backup <备份目录> 并确认；详见 README.md。
 
 不要把新版本直接覆盖正在用的目录，除非你不需要保留记忆。运行时数据在：
 

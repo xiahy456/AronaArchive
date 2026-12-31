@@ -32,6 +32,12 @@ _CROSS = """跨层规则：
 3. 拿不准这条归哪一层时，不要产出，留给下一次对话窗口。
 """
 
+_CROSS_STYLE = """跨层规则：
+1. 同一句话可以同时产生事件和状态，但状态只记「因此老师现在处于什么处境」，不把事件本身再写一遍。
+2. 老师明确托付阿洛娜将来执行或提醒的具体事项归承诺。单独要求阿洛娜今后改变称呼、语气或回应方式，不构成待办。计划若同时改变了当前处境，状态只记老师现在的处境。
+3. 拿不准这条归哪一层时，不要产出，留给下一次对话窗口。
+"""
+
 _LAYERS = {
     "events": """你这一层只记已经发生的事，而且能确定或推断出发生时间。
 不归你管：还没发生的事；老师此刻仍然成立的处境（那是状态）；老师托阿洛娜以后去做的事（那是承诺）。
@@ -45,9 +51,10 @@ _LAYERS = {
 }
 
 
-def projection(layer: str) -> str:
+def projection(layer: str, style_managed: bool = False) -> str:
     """Prompt prefix shared by the three extractors. One definition, three views."""
     body = _LAYERS.get(layer)
     if body is None:
         raise ValueError(f"unknown memory_v2 layer: {layer}")
-    return f"{body}\n{_CROSS}\n{TIME_RULES}"
+    cross = _CROSS_STYLE if style_managed else _CROSS
+    return f"{body}\n{cross}\n{TIME_RULES}"

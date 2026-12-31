@@ -164,6 +164,7 @@ def _build_app(config, conversations, history_context):
             token_budget_state=config.token_budget.state,
             token_budget_memory=config.token_budget.memory,
             encoder=shared_encoder if config.memory_v2.events.vector_enabled else None,
+            style_managed=config.style.enabled,
         )
         history_context.callback(memory_v2.db.close)
         logger.info("memory_v2 enabled; v1 memory stores were not created")
@@ -223,7 +224,7 @@ def _build_app(config, conversations, history_context):
     )
     stance_store = StanceStore(config.stance_abs_path)
     stance_state = stance_store.load()
-    style = StyleService.open(config, conversations)
+    style = StyleService.open(config, conversations, auto_create=True)
     history_context.callback(style.close)
     orchestrator = Orchestrator(
         config,
@@ -326,6 +327,7 @@ def _build_app(config, conversations, history_context):
         log_path = configure_logging(config)
         logger.info("Starting AronaArchive backend")
         logger.info("Logging to %s", log_path)
+        await style.start()
         if config.model.enabled:
             model.load(config)
             await asyncio.to_thread(model.warmup)
@@ -398,6 +400,7 @@ def _build_app(config, conversations, history_context):
                     await stance_task
                 except asyncio.CancelledError:
                     pass
+            await style.stop()
             if extractor is not None:
                 await extractor.stop()
             if memory_v2 is not None:

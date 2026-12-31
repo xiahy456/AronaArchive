@@ -81,6 +81,7 @@ class StateUpdater:
         enabled: bool = True,
         temperature: float = 0.1,
         thinking: bool = False,
+        style_managed: bool = False,
         complete: CompleteFn | None = None,
         clock: ClockFn | None = None,
         sleeper: SleepFn | None = None,
@@ -100,6 +101,7 @@ class StateUpdater:
         self.enabled = enabled
         self.temperature = float(temperature)
         self.thinking = bool(thinking)
+        self.style_managed = bool(style_managed)
         self._injected_complete = complete is not None
         self._complete = complete or self._http_complete
         self._clock = clock or (lambda: datetime.now().timestamp())
@@ -337,10 +339,17 @@ class StateUpdater:
                 lines.append(f"[{stamp}][{channel}] {who}：{content}")
         lines.append("")
         lines.append("【输出要求】")
-        lines.append(
-            "对照当前时间和最近对话，只返回需要新增、修改或删除的状态。"
-            "12 小时后不再需要的条目删掉。不需要改的不要返回。没有要改的返回 {\"states\": []}。"
-        )
+        if self.style_managed:
+            lines.append(
+                "对照当前时间和最近对话，只返回需要新增、修改或删除的生活状态。"
+                "12 小时后不再需要的生活状态按规则删除。保留旧表里关于阿洛娜表达方式的原有片段，"
+                "不把新表达要求写进表。没有要改的返回 {\"states\":[]}。"
+            )
+        else:
+            lines.append(
+                "对照当前时间和最近对话，只返回需要新增、修改或删除的状态。"
+                "12 小时后不再需要的条目删掉。不需要改的不要返回。没有要改的返回 {\"states\": []}。"
+            )
         return "\n".join(lines)
 
     def _allow_call(self, now: datetime) -> bool:
@@ -354,7 +363,7 @@ class StateUpdater:
         return True
 
     async def _call(self, user: str) -> dict[str, Any]:
-        system = state_update_system(self.max_chars)
+        system = state_update_system(self.max_chars, self.style_managed)
         last: Exception | None = None
         for _ in range(self.retry_max + 1):
             try:

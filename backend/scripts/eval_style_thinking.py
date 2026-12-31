@@ -366,7 +366,7 @@ def main() -> int:
     value = os.environ.get("ARONA_CHECK_DIR")
     if not value:
         raise SystemExit("请使用 run_style_checks.py 的隔离目录")
-    return asyncio.run(run(ensure_stage_path(value, "02.5")))
+    return asyncio.run(run(ensure_stage_path(value, os.environ.get("ARONA_STYLE_STAGE") or "02.5")))
 
 
 if __name__ == "__main__":

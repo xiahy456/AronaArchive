@@ -56,6 +56,7 @@ class MemoryV2:
         token_budget_memory: int = 250,
         encoder: Any = None,
         dialogue: Callable[[float], list[dict[str, Any]]] | None = None,
+        style_managed: bool = False,
     ) -> None:
         self.config = config
         storage = config.storage
@@ -123,6 +124,7 @@ class MemoryV2:
             events_thinking=events_cfg.thinking,
             commitment_temperature=commit_cfg.temperature,
             commitment_thinking=commit_cfg.thinking,
+            style_managed=style_managed,
         )
         state_model = extract_cfg.state_model or extract_cfg.model
         self.state_updater = StateUpdater(
@@ -141,6 +143,7 @@ class MemoryV2:
             enabled=states_cfg.enabled,
             temperature=states_cfg.temperature,
             thinking=states_cfg.thinking,
+            style_managed=style_managed,
         )
         self._pending_lines: list[str] = []
         self._dialogue = dialogue or (lambda _since: [])

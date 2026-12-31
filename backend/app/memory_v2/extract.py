@@ -137,6 +137,7 @@ class Extractor:
         events_thinking: bool = False,
         commitment_temperature: float = 0.1,
         commitment_thinking: bool = False,
+        style_managed: bool = False,
         complete: CompleteFn | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
@@ -158,6 +159,7 @@ class Extractor:
         self.current_max_chars = int(current_max_chars)
         self.enabled = enabled
         self.commitment_enabled = bool(commitment_enabled)
+        self.style_managed = bool(style_managed)
         self.on_commitments_done = on_commitments_done
         self.events_temperature = float(events_temperature)
         self.events_thinking = bool(events_thinking)
@@ -295,7 +297,7 @@ class Extractor:
     async def _extract_events(self, transcript: str, now: datetime) -> None:
         parsed = await self._call(
             self.model,
-            event_system(),
+            event_system(self.style_managed),
             transcript,
             now,
             purpose=LlmPurpose.MEMORY_EVENT,
@@ -353,7 +355,7 @@ class Extractor:
             user += "\n\n【已有承诺】\n（无）"
         parsed = await self._call(
             self.commitment_model,
-            commitment_system(),
+            commitment_system(self.style_managed),
             user,
             now,
             purpose=LlmPurpose.MEMORY_COMMITMENT,

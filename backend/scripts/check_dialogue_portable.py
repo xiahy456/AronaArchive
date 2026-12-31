@@ -82,6 +82,7 @@ def build(dest):
         "maintain_dialogue.py",
         "maintain_style.py",
         "migrate_dialogue.py",
+        "migrate_style_preferences.py",
     }
     assert not list((build_dir / "data/memory").iterdir()) and not list((build_dir / "logs").iterdir())
     template = yaml.safe_load((ROOT / "backend/config.example.yaml").read_text(encoding="utf8"))
@@ -157,8 +158,16 @@ def exercise(pkg):
     (pkg / "config.yaml").write_text(json.dumps(config), encoding="utf8")
     memory = pkg / "data/memory"
     target = memory / "dialogue.db"
+
+    def remove_style_files():
+        for name in ("style.db", "style-owner.json", "style.db-wal", "style.db-shm"):
+            (memory / name).unlink(missing_ok=True)
+
+    call("scripts/migrate_style_preferences.py", "--help")
     call("-c", SMOKE, server=True)
+    assert (memory / "style.db").is_file() and (memory / "style-owner.json").is_file()
     target.rename(pkg / "fresh.db")
+    remove_style_files()
     raw = json.dumps(
         {"entries": [dict(role="user", kind="speech", content="合成一号😀", seq=20)]}, ensure_ascii=False
     ).encode()
@@ -198,6 +207,7 @@ def exercise(pkg):
             call(style, "reset", "--apply", stdin=f'RESET {meta["db_id"]} {meta["high"]}\n')
             assert "测试习惯" not in call(style, "list", "--all")
         target.replace(pkg / ("external.db" if external else "same.db"))
+        remove_style_files()
         if not external:
             source.rename(pkg / "original.json")
     assert len(list(memory.rglob("original.json"))) == 2

@@ -89,6 +89,7 @@ class ConversationManager:
     _released: set[int] = field(default_factory=set, init=False)
     _extract_carry: list[int] = field(default_factory=list, init=False)
     on_history_change: Callable[[], None] | None = field(default=None, init=False, repr=False)
+    on_dialogue_commit: Callable[[], None] | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         self._store = DialogueStore(self.persist_path)
@@ -121,10 +122,22 @@ class ConversationManager:
             self._open[turn.id] = turn
             return turn
 
+    def notify_commit(self):
+        callback = self.on_dialogue_commit
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                logging.getLogger(__name__).warning("对话提交通知失败", exc_info=True)
+
     def finish_round(self, turn: DialogueRound):
+        released = False
         with self._store.lock:
             if self._open.pop(turn.id, None):
+                released = True
                 self._released.update(seq for seq in turn.seqs if seq <= self._extract_cursor)
+        if released:
+            self.notify_commit()
 
     def entries(self):
         """仅供维护和离线对照使用。"""
@@ -281,7 +294,9 @@ class ConversationManager:
                 turn.next_part += 1
             if stored_role == "user" and entry.epoch == self.epoch:
                 self._turn_counts[session_id] = self._turn_counts.get(session_id, 0) + 1
-            return seq
+        if turn is None:
+            self.notify_commit()
+        return seq
 
     async def record(self, turn, session_id, role, text, **kwargs):
         return await self.write(self.append, session_id, role, text, at=datetime.now(), turn=turn, **kwargs)

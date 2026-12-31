@@ -35,36 +35,74 @@ ERRORS = (OSError, ValueError, sqlite3.Error, TypeError)
 
 
 class StyleService:
-    def __init__(self, store: StyleStore | None = None, *, enabled=True):
+    def __init__(self, store: StyleStore | None = None, *, enabled=True, settings=None):
         self.store = store
         self.enabled = enabled
+        self.settings = settings
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="style") if store else None
         self.pending = None
         self.lock = threading.Lock()
         self.history = None
         self.dirty = threading.Event()
         self.closed = False
+        self.learner = None
 
     @classmethod
-    def open(cls, config, history):
+    def open(cls, config, history, *, auto_create=False):
         settings = config.style
         if settings.enabled and settings.missing:
-            logger.warning("Style 独立 API 未就绪：%s；本阶段仅使用本地手写资料", ", ".join(settings.missing))
+            logger.warning("Style 独立 API 未就绪：%s；保留已有资料，待处理不记作成功", ", ".join(settings.missing))
         path = config.style_abs_path
+        owner = path.with_name("style-owner.json")
         try:
-            if not path.exists() and not path.with_name("style-owner.json").exists():
-                return cls(enabled=settings.enabled)
-            store = StyleStore(
-                path, config.dialogue_abs_path, account=config.napcat.user_qq_id, db_id=history.db_id
-            )
+            if not path.exists() and not owner.exists():
+                if not (auto_create and settings.enabled):
+                    return cls(enabled=settings.enabled, settings=settings)
+                store = StyleStore(
+                    path, config.dialogue_abs_path, account=config.napcat.user_qq_id,
+                    db_id=history.db_id, create=True,
+                )
+            else:
+                store = StyleStore(
+                    path, config.dialogue_abs_path, account=config.napcat.user_qq_id, db_id=history.db_id
+                )
         except ERRORS as exc:
             logger.warning("Style 资料不可用，保留原库并停用注入：%s", type(exc).__name__)
-            return cls(enabled=False)
-        service = cls(store, enabled=settings.enabled)
+            return cls(enabled=False, settings=settings)
+        service = cls(store, enabled=settings.enabled, settings=settings)
         service.history = history
         history.on_history_change = service.notify
+        if auto_create and not settings.enabled and store:
+            try:
+                store.mark_disabled_period(history.high_water)
+            except ERRORS as exc:
+                logger.warning("Style 关闭区间记录失败：%s", type(exc).__name__)
         service.snapshot()
         return service
+
+    async def start(self):
+        """在日志就绪后显式启动独立后台学习。旧测试构造不调用此入口。"""
+        if self.learner is not None or self.store is None or self.history is None or self.settings is None:
+            return
+        if not self.enabled:
+            return
+        from .loop import StyleLearner
+
+        self.learner = StyleLearner(self.store, self.history, self.settings)
+        self.history.on_dialogue_commit = self.notify_learning
+        await self.learner.start()
+        self.learner.wake()
+
+    async def stop(self):
+        if self.history is not None:
+            self.history.on_dialogue_commit = None
+        if self.learner is not None:
+            await self.learner.stop()
+            self.learner = None
+
+    def notify_learning(self):
+        if self.learner is not None:
+            self.learner.wake()
 
     def close(self):
         if self.worker:
@@ -72,6 +110,7 @@ class StyleService:
                 self.closed = True
             if self.history:
                 self.history.on_history_change = None
+                self.history.on_dialogue_commit = None
             self.worker.shutdown(wait=True)
             self.store.close()
 

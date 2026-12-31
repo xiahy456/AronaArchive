@@ -746,6 +746,7 @@ class Orchestrator:
                 channels_block=self._channels_block(client_online=client_online),
                 turn_context=turn_context,
                 style_block=snapshot.block,
+                style_managed=bool(getattr(getattr(self.config, "style", None), "enabled", False)),
                 **self._stance_args(),
             )
             logger.info(
@@ -1436,6 +1437,7 @@ class Orchestrator:
                 channels_block=self._channels_block(client_online=client_online),
                 motive_block=motive,
                 style_block=snapshot.block,
+                style_managed=bool(getattr(getattr(self.config, "style", None), "enabled", False)),
                 **self._stance_args(),
             )
             logger.info(

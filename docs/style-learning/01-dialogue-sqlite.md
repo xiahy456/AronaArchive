@@ -10,6 +10,10 @@
 
 **交付目标：** 原始记录能够长期保存、按需清理和按 ID 回溯。全部在线调用方改用有边界的查询。本阶段同时修改 `clear_session` 的语义、保存 QQ 实际交流时序。**旧版用户停服后手动运行迁移脚本。后端启动时检查历史库，存在尚未迁移的有效旧记录且目标库缺失或从未使用时拒绝启动。** 本阶段不接入 Style、不增加线上模型调用。
 
+## 本阶段必须测试什么
+
+本阶段测试 SQLite 迁移、启动安全、上下文边界、QQ 分段时序、撤回/删除、Memory V2 提取窗口、Planner/Thought/stance 的历史读取和规模性能。迁移前后若调用远端 Planner、Thought 或 Memory V2，只能使用 `backend/config.yaml` 中相应配置的同一模型 ID 与同一请求参数；唯一变量是历史存储来源。比较的是存储实现对业务材料和行为的影响，不比较模型型号，也不对本地 Renderer/Generator 的回复质量评分。详细用例见[分阶段测试矩阵](phase-test-matrix.md#第一阶段sqlite-对话记录迁移)。
+
 ## 1. 为什么先改存储
 
 现有 [DialogueStore 与 ConversationManager](../../backend/app/conversation.py) 在载入和追加时都按 `max_entries` 裁剪，事件也占条数；每次追加和撤回会重新写整个 JSON。移除条数上限后，全量读写和多处 `entries()` 遍历的开销会随历史增长。现有 `seq` 还会在只根据剩余最大值重新初始化时遇到复用风险。第一阶段同时处理读写方式、稳定 ID、查询范围、删除语义与使用方。

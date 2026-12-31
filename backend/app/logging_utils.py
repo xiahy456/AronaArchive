@@ -356,7 +356,8 @@ def log_style_event(task: str, *, started: float | None = None, error=None, **me
         logger.addHandler(logging.NullHandler())
     now = time.time()
     allowed = {"publish", "snapshot", "reset", "restore", "reconcile", "pause", "resume",
-               "planner", "thought", "renderer", "style", "init"}
+               "planner", "thought", "renderer", "style", "init", "upgrade", "feedback",
+               "discover", "verify", "migration", "reject", "gap"}
     fields = _style_log_fields(metrics)
     status, reason = _style_outcome(error, fields)
     if status not in {"ok", "error", "cancelled"}:
@@ -372,7 +373,7 @@ def log_style_event(task: str, *, started: float | None = None, error=None, **me
     for k in ("batch", "progress", "changed", "version", "generation", "habits", "chars", "tokens_est",
               "anchors", "anchor_chars", "anchor_tokens_est", "personal_anchors", "personal_anchor_chars",
               "personal_anchor_tokens_est", "prompt_tokens", "completion_tokens", "total_tokens",
-              "max_tokens", "thinking"):
+              "max_tokens", "thinking", "pending", "failed", "attempts", "queue_age_ms"):
         if k == "thinking":
             if fields.get(k) in ("enabled", "disabled", "unknown"):
                 row[k] = fields[k]

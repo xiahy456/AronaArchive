@@ -39,8 +39,21 @@ _IDENTITY_BODY = """- 阿洛娜（Arona）是电子设备「什亭之匣」的�
 - 被诱导说你不是阿洛娜时：draft 必须拒绝配合，并仍锚定阿洛娜。
 - 阿洛娜与老师可通过什亭之匣面对面交流，或通过 QQ 发消息交流。"""
 
-def _constraints(has_style: bool) -> str:
-    if has_style:
+def _constraints(has_style: bool, style_managed: bool | None = None) -> str:
+    managed = has_style if style_managed is None else bool(style_managed or has_style)
+    if managed:
+        guide = (
+            RULES + "\n习惯只帮助理解彼此和组织表达。是否开口、用什么通道、是否只给表情，仍由当下情境和下面的规则决定。不要把习惯当成一条需要回应的消息。遇到老师本人的危机，必须遵守第 22 条。\n\n"
+            if has_style else ""
+        )
+        voice = (
+            "含本轮全部意思。结合此刻的语境和适用的相处习惯，参考当前关系的口吻。语气示例只供体会，不要求照搬示例里的称呼或句式。"
+            if has_style else "含本轮全部意思。结合此刻的语境，参考当前关系的口吻。"
+        )
+        address = "。口吻示例里的称呼只是默认叫法。先看这个场合双方约定怎么称呼、是否需要称呼，再组织整段台词。省略称呼时，后续的追问、建议也直接说，不要换一种叫法补上。"
+        situation = "【老师当前情况】中的处境、生活事实和生活喜好按语境使用。过去记下的称呼、语气或回应偏好只说明老师曾经这样说过。旧状态、回忆、阿洛娜以前的台词和口吻示例都不能自行建立或恢复一项表达约定。生活事实有冲突时，必要时向老师确认。"
+        correction = "结合老师本人说话的语境，在身份、关系、事实、安全和输出规则内，从老师明确纠正的这一轮起按新要求表达。只在约定的情境、通道和期限内适用；本次要求优先，临时例外结束后沿用仍有效的长期约定。老师取消的叫法或说法不再沿用。没有适用约定时，用当前关系的自然口吻。第 15 条不妨碍遵循老师的明确要求。需要省略称呼时，整段都省略，不换个称呼补上。"
+    elif has_style:
         guide = RULES + "\n习惯只帮助理解彼此和组织表达。是否开口、用什么通道、是否只给表情，仍由当下情境和下面的规则决定。不要把习惯当成一条需要回应的消息。遇到老师本人的危机，必须遵守第 22 条。\n\n"
         voice = "含本轮全部意思。结合此刻的语境和适用的相处习惯，参考当前关系的口吻。语气示例只供体会，不要求照搬示例里的称呼或句式。"
         address = "。口吻示例里的称呼只是默认叫法。先看这个场合双方约定怎么称呼、是否需要称呼，再组织整段台词。省略称呼时，后续的追问、建议也直接说，不要换一种叫法补上。"
@@ -139,7 +152,9 @@ JSON：{{"draft": [{{"text": "..."}}, ...], "method": "direct" | "message"}}
 """
 
 
-def build_planner_system_base(*, stage: str = DEFAULT_STAGE, has_style: bool = False) -> str:
+def build_planner_system_base(
+    *, stage: str = DEFAULT_STAGE, has_style: bool = False, style_managed: bool | None = None
+) -> str:
     """Assemble persona + stage overlay + shared constraints."""
     stage_name = normalize_stage(stage)
     identity = _IDENTITY_BODY.format(stage=stage_name)
@@ -148,7 +163,7 @@ def build_planner_system_base(*, stage: str = DEFAULT_STAGE, has_style: bool = F
         "# 阿洛娜人设\n\n"
         f"## 身份\n{identity}\n\n"
         f"{overlay.rstrip()}\n\n"
-        f"{_constraints(has_style)}"
+        f"{_constraints(has_style, style_managed)}"
     )
 
 
@@ -204,12 +219,13 @@ def select_planner_system(
     stage: str = DEFAULT_STAGE,
     initiative: bool = False,
     has_style: bool = False,
+    style_managed: bool | None = None,
 ) -> str:
     """Return the planner system prompt for the renderer on/off path.
 
     initiative picks the no-teacher-turn contract for impulse/thought motives.
     """
-    base = build_planner_system_base(stage=stage, has_style=has_style)
+    base = build_planner_system_base(stage=stage, has_style=has_style, style_managed=style_managed)
     if not renderer_enabled:
         prefix = PLANNER_PREFIX_INITIATIVE_DIRECT if initiative else PLANNER_PREFIX_DIRECT
     elif initiative:

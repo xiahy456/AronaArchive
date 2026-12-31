@@ -47,6 +47,19 @@ _USAGE_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 _FINISH_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 
 
+def _no_duplicate_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError("non-finite JSON number")
+
+
 class StyleCallStatus(str, Enum):
     OK = "ok"
     DISABLED = "disabled"
@@ -340,8 +353,12 @@ class StyleClient:
         if not content_value.strip():
             return finish(StyleCallStatus.EMPTY_RESPONSE, reason="empty_response", **base)
         try:
-            parsed = json.loads(content_value)
-        except (json.JSONDecodeError, TypeError):
+            parsed = json.loads(
+                content_value,
+                object_pairs_hook=_no_duplicate_pairs,
+                parse_constant=_reject_constant,
+            )
+        except (json.JSONDecodeError, TypeError, ValueError):
             return finish(StyleCallStatus.INVALID_BUSINESS_JSON, reason="invalid_json", **base)
         if not isinstance(parsed, dict):
             return finish(StyleCallStatus.INVALID_BUSINESS_OBJECT, reason="not_json_object", **base)

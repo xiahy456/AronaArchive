@@ -163,8 +163,9 @@ memory_v2:
     stale_after_sec: 2592000
   trace_enabled: true
 
-# 生效习惯会传给 Planner 与思考模型。本阶段只读人工资料，无自动学习。
-# 后续学习会向独立配置的 Style 服务发送必要对话片段。只学习新消息请在首次运行前关闭回填。
+# 生效习惯会传给 Planner 与思考模型。
+# 第三阶段起，明确反馈学习会把新老师发言及必要上下文发送到独立配置的 Style 服务。
+# 关闭回填仍可执行明确反馈学习；关闭 enabled 会同时停用自动学习、远端请求和注入。
 style:
   enabled: true
   backfill_enabled: true

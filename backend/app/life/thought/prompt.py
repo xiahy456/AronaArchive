@@ -86,6 +86,8 @@ _OUTPUT = """# 输出内容
 """
 _SITUATION = "10. 【老师当前情况】是阿洛娜已经知道的、关于老师此刻处境的事实，属于背景知识，需要视情况使用。对于语言偏好等每次回复都需要参考的信息，可以经常使用；对于社交状况、所属身份等不经常需要参考的信息，则在需要时作为背景知识辅助回复。当【老师当前情况】与【近期对话】冲突时可以在必要时确认。\n"
 _STYLE_SITUATION = "10. 【老师当前情况】提供阿洛娜已经知道的老师的处境、生活事实和偏好。结合【最近的话】判断哪些仍然适用。关于相处方式的旧偏好与老师近期明确纠正有冲突时，按最新要求及其范围理解。习惯不能单独证明老师此刻的处境或意图。\n"
+_STYLE_SITUATION_BLOCK = "10. 结合已有材料理解老师的处境和生活喜好。老师本人最近明确提出或取消的表达要求，在适用的情境、通道和期限内优先。再参考【与老师相处时形成的习惯】。旧状态、档案里的过去说法和自己的笔记不能推翻新要求或恢复已取消的约定。习惯本身不能证明老师此刻有某种心情、正在等回复或需要提醒。\n"
+_STYLE_SITUATION_EMPTY = "10. 结合已有材料理解老师的处境和生活喜好。留意老师本人最近明确提出、限定或取消的表达要求。旧状态、过去的说法和自己的笔记不能自行建立或恢复一项表达约定。没有适用要求时，按当前关系自然相处，不为此专门开口。\n"
 _END = """11. 除非特别必要（如老师要求提醒），否则禁止反复提及最近已经提过的事情。
 12. 【最近的话】只是背景，不是等着你回应的话。老师最后一条消息如果你已经回复过，就不要在 urge.about 里再回应它。
 13. 想说的话和你刚说出口的那句相关时，先想清楚这句有什么新内容；只是换个说法的重复，就不要开口。
@@ -98,9 +100,16 @@ SECOND_HOP_NOTE = (
 )
 
 
-def build_thought_system(*, stage: str = DEFAULT_STAGE, has_style: bool = False) -> str:
+def build_thought_system(
+    *, stage: str = DEFAULT_STAGE, has_style: bool = False, style_managed: bool | None = None
+) -> str:
     stage_name = normalize_stage(stage)
     overlay = format_overlay_block(stage_name, include_anchors=False)
+    managed = has_style if style_managed is None else bool(style_managed or has_style)
+    if managed:
+        situation = _STYLE_SITUATION_BLOCK if has_style else _STYLE_SITUATION_EMPTY
+    else:
+        situation = _STYLE_SITUATION if has_style else _SITUATION
     return (
         _THOUGHT_PREFIX.format(stage=stage_name).rstrip()
         + "\n\n"
@@ -109,7 +118,7 @@ def build_thought_system(*, stage: str = DEFAULT_STAGE, has_style: bool = False)
         + _BOUNDARIES
         + (_GUIDE if has_style else "")
         + _OUTPUT
-        + (_STYLE_SITUATION if has_style else _SITUATION)
+        + situation
         + _END
     )
 
@@ -117,6 +126,11 @@ def build_thought_system(*, stage: str = DEFAULT_STAGE, has_style: bool = False)
 THOUGHT_SYSTEM = build_thought_system()
 
 
-def second_hop_system(*, stage: str = DEFAULT_STAGE, has_style: bool = False) -> str:
+def second_hop_system(
+    *, stage: str = DEFAULT_STAGE, has_style: bool = False, style_managed: bool | None = None
+) -> str:
     """First-hop prompt plus the one sentence that allows a second look."""
-    return build_thought_system(stage=stage, has_style=has_style).rstrip() + "\n\n" + SECOND_HOP_NOTE
+    return (
+        build_thought_system(stage=stage, has_style=has_style, style_managed=style_managed).rstrip()
+        + "\n\n" + SECOND_HOP_NOTE
+    )

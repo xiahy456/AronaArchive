@@ -100,6 +100,7 @@ class PlannerClient:
         motive_block: str = "",
         stage: str = "",
         turn_context: TurnContext | None = None,
+        style_managed: bool | None = None,
     ) -> IntentCard | None:
         if not self.enabled:
             logger.info("planner skipped reason=disabled_or_no_key")
@@ -150,6 +151,7 @@ class PlannerClient:
             log_style_input("planner", style_block, anchor_text(stage or DEFAULT_STAGE))
         system_prompt = select_planner_system(
             has_style=protected,
+            style_managed=style_managed,
             renderer_enabled=self.renderer_enabled,
             stage=stage or DEFAULT_STAGE,
             initiative=bool((motive_block or "").strip()),

@@ -197,7 +197,11 @@ async def _think(
     async def stale():
         return (guard and (not style or not await style.valid(guard))) or version() != initial
 
-    options = dict(_thought_kwargs(state), has_style=bool(ctx.style.block))
+    cfg = getattr(state, "config", None)
+    style_managed = bool(getattr(getattr(cfg, "style", None), "enabled", False))
+    options = dict(
+        _thought_kwargs(state), has_style=bool(ctx.style.block), style_managed=style_managed
+    )
     system = build_thought_system(**options)
     if await stale():
         return ""
@@ -373,11 +377,15 @@ async def _invoke(caller: Any, user_text: str, *, system: str | None = None) -> 
     return await caller(user_text)
 
 
-def _thought_kwargs(state: "AppState") -> dict[str, str]:
+def _thought_kwargs(state: "AppState") -> dict[str, Any]:
     stance = getattr(state, "stance", None)
-    if stance is None:
-        return {}
-    return {"stage": str(getattr(stance, "committed_stage", "") or "")}
+    kwargs: dict[str, Any] = {}
+    if stance is not None:
+        kwargs["stage"] = str(getattr(stance, "committed_stage", "") or "")
+    cfg = getattr(state, "config", None)
+    if cfg is not None and getattr(getattr(cfg, "style", None), "enabled", False):
+        kwargs["style_managed"] = True
+    return kwargs
 
 
 def _thought_system(state: "AppState") -> str:
