@@ -89,6 +89,7 @@ from .protocol import (
     TYPE_CLEAR_SESSION,
     TYPE_COMPUTER_USE_OBSERVATION,
     TYPE_CONNECTED,
+    TYPE_ERROR,
     TYPE_GET_STATS,
     TYPE_GLANCE_FRAME,
     TYPE_GLANCE_REFUSED,
@@ -113,6 +114,7 @@ from .turntaking import (
 )
 from .turntaking.speaker import normalize_speaker
 from .channel import QQ_SESSION_ID
+from .style.inject import failure_code
 from .ws_auth import reject_unauthorized
 
 logger = logging.getLogger(__name__)
@@ -286,6 +288,8 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
                 payload.get("context_used"),
                 payload.get("latency"),
             )
+        elif msg_type == TYPE_ERROR:
+            logger.info("WS send session=%s type=%s code=%s", session_id, msg_type, payload.get("code"))
         elif msg_type not in (TYPE_PONG, TYPE_CONNECTED):
             logger.info(
                 "WS send session=%s type=%s payload=%s",
@@ -428,7 +432,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
             logger.info("chat cancelled session=%s", session_id)
             raise
         except Exception as exc:
-            logger.exception("Handler error session=%s", session_id)
+            logger.error("Handler error session=%s reason=%s", session_id, failure_code(exc))
             try:
                 await outbound(msg_error(CODE_INTERNAL, str(exc)))
             except Exception:
@@ -550,11 +554,8 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
         spoken = False
         try:
             spoken = await _speak_computer_use_result(user_text, result)
-        except Exception:
-            logger.exception(
-                "computer_use initiate failed session=%s",
-                session_id,
-            )
+        except Exception as exc:
+            logger.error("computer_use initiate failed session=%s reason=%s", session_id, failure_code(exc))
         if not spoken:
             await send(
                 msg_chat_response(
@@ -914,7 +915,7 @@ async def websocket_endpoint(websocket: WebSocket, state: AppState) -> None:
             logger.info("interact cancelled session=%s action=%s", session_id, action)
             raise
         except Exception as exc:
-            logger.exception("interact error session=%s action=%s", session_id, action)
+            logger.error("interact error session=%s action=%s reason=%s", session_id, action, failure_code(exc))
             try:
                 await send(msg_error(CODE_INTERNAL, str(exc)))
             except Exception:

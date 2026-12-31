@@ -87,6 +87,7 @@ from .model_loader import ModelLoader
 from .planner import DEFAULT_EMOTION, IntentCard, PlannerClient
 from .planner.prompts import TurnContext, fold_turn_context
 from .planner.schema import resolve_life_action
+from .style.inject import failure_code
 from .style.schema import EMPTY, StyleSnapshot
 from .style.service import StyleService
 from .proactive import (
@@ -717,8 +718,6 @@ class Orchestrator:
         if turn_context and turn_context.carry_guard and turn_context.carry_guard != snapshot.guard:
             # 图片解析、检索期间也可能发生撤回。只丢弃旧草稿，保留真实收发前缀。
             turn_context = TurnContext(inputs=turn_context.inputs, sent=turn_context.sent)
-        if snapshot.block:
-            update_trace(protected=True)
         use_dual = self.planner.enabled
         if use_dual:
             self.stats["dual_route_count"] += 1
@@ -1206,7 +1205,7 @@ class Orchestrator:
             plan.method,
             time.perf_counter() - plan.started_at if plan.started_at else plan.latency,
             plan.user_text,
-            "[受保护]" if plan.style_guard else spoken,
+            spoken,
         )
         return decision
 
@@ -1409,8 +1408,6 @@ class Orchestrator:
         if motive_guard and motive_guard != snapshot.guard:
             reset_trace()
             return "declined"
-        if snapshot.block:
-            update_trace(protected=True)
         use_dual = self.planner.enabled
         if use_dual:
             self.stats["dual_route_count"] += 1
@@ -1621,7 +1618,7 @@ class Orchestrator:
             context_used,
             emotion,
             time.perf_counter() - start,
-            "[受保护]" if snapshot.block else stored,
+            stored,
         )
         return "sent"
 
@@ -1650,10 +1647,8 @@ class Orchestrator:
         and the planner produced no intent.
         """
         parts = list(context_parts)
-        if snapshot.block:
-            update_trace(protected=True)
-            if not await self.style.valid(snapshot.guard):
-                return None, "stale_context"
+        if snapshot.block and not await self.style.valid(snapshot.guard):
+            return None, "stale_context"
         renderer_on = self.config.model.enabled
         label = "initiate" if kind is not None else "chat"
         kind_suffix = f" kind={kind}" if kind is not None else ""
@@ -1769,7 +1764,7 @@ class Orchestrator:
         except Exception as exc:
             if not snapshot.block:
                 raise
-            logger.warning("本地习惯请求失败，保留原版：%s", type(exc).__name__)
+            logger.warning("本地习惯请求失败，保留原版：%s", failure_code(exc))
             return None, "local_failed"
         generate_latency = time.perf_counter() - t0
         if kind is None:
@@ -1778,7 +1773,7 @@ class Orchestrator:
                 session_id,
                 generate_latency,
                 len(full),
-                "[受保护]" if snapshot.block else full,
+                full,
             )
         else:
             logger.info(
@@ -1787,7 +1782,7 @@ class Orchestrator:
                 kind,
                 generate_latency,
                 len(full),
-                "[受保护]" if snapshot.block else full,
+                full,
             )
         update_trace(renderer_text=full)
         items = [text_item(clause) for clause in split_qq_clauses(full)]
@@ -1815,7 +1810,7 @@ class Orchestrator:
             try:
                 text = (await asyncio.to_thread(self.model.generate, messages, self.config)).strip()
             except Exception as exc:
-                logger.warning("逐句改写失败，保留原稿：%s", type(exc).__name__)
+                logger.warning("逐句改写失败，保留原稿：%s", failure_code(exc))
                 text = item.value
             if not text:
                 logger.warning(

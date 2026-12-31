@@ -19,7 +19,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import AppConfig  # noqa: E402
 from app.draft import DraftItem  # noqa: E402
-from app.image_input import redact_image_fields  # noqa: E402
+from app.image_input import redact_image_fields, redact_request_json  # noqa: E402
 from app.logging_utils import (  # noqa: E402
     begin_trace,
     current_trace,
@@ -33,6 +33,7 @@ from app.orchestrator import Orchestrator  # noqa: E402
 from app.conversation import ConversationManager, DialogueRound
 from app.napcat.link import SendOutcome  # noqa: E402
 from app.planner.schema import IntentCard  # noqa: E402
+from app.style.inject import HEADER  # noqa: E402
 from app.relationship.engine import RelationshipEngine, RelationshipSettings  # noqa: E402
 from app.relationship.policy import Decision  # noqa: E402
 from app.relationship.store import RelationshipStore  # noqa: E402
@@ -188,6 +189,28 @@ def test_interactive_log_omits_llm_details() -> None:
         _fail(f"planner prompt/JSON should not be duplicated:\n{block}")
     reset_trace()
     print("  ok")
+
+
+def test_trace_lifecycle() -> None:
+    image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB_TEST_ONLY"
+    request = json.dumps({"type": "chat", "content": "桌面输入", "image": {"data": image}}, ensure_ascii=False)
+    trace = begin_trace(request_json=redact_request_json(request))
+    update_trace(unknown_field=True, planner_prompt=[HEADER + "\n- 习惯正文"], planner_reasoning="服务推理")
+    update_trace(planner_json="模型草稿", renderer_prompt=["模板"], renderer_text="改写")
+    assert not hasattr(trace, "unknown_field") and current_trace() is trace
+    assert trace.planner_json == "模型草稿" and trace.planner_reasoning == "服务推理"
+    assert trace.renderer_text == "改写" and image not in trace.request_json and image in request
+    payload = {"type": "chat_response", "content": [{"text": "实际台词"}]}
+    block = format_interactive_log(payload, elapsed=0.5)
+    assert block == ("interactive information:\nrequest:\n" + pretty_json(trace.request_json)
+                     + "\n\nresponse:\n" + pretty_json(payload) + "\n\nelapsed: 0.500s")
+    assert all(x not in block for x in (image, HEADER, "习惯正文", "服务推理", "模型草稿", "模板", "改写"))
+    reset_trace()
+    assert current_trace() is None
+    next_trace = begin_trace(request_json="下一轮")
+    assert next_trace.trace_id != trace.trace_id and next_trace.planner_prompt is None
+    assert next_trace.renderer_prompt is next_trace.renderer_text is next_trace.planner_reasoning is None
+    reset_trace()
 
 
 def test_format_missing_fields_are_none() -> None:
@@ -567,6 +590,7 @@ def main() -> None:
         test_pretty_json()
         test_format_interactive_log_block()
         test_interactive_log_omits_llm_details()
+        test_trace_lifecycle()
         test_format_missing_fields_are_none()
         test_format_listen_transcript_request()
         test_format_renderer_disabled_is_none()

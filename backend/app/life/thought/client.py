@@ -19,21 +19,39 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
 
 from ...config import PlannerConfig, ThoughtConfig
-from ...logging_utils import LlmPurpose, log_llm_exchange
-from ...style.inject import HEADER, RULES, failure_code
+from ...logging_utils import LlmPurpose, log_llm_exchange, log_style_input
+from ...style.inject import failure_code
+from ...style.schema import StyleSnapshot
 from .prompt import THOUGHT_SYSTEM
 
 logger = logging.getLogger(__name__)
 
 _MIN_TOKENS = 1024
 _THINKING_MIN_TOKENS = 8192
+_style_stats = ContextVar("thought_style_stats", default=False)
+
+
+@contextmanager
+def thought_style_stats(snapshot: StyleSnapshot) -> Iterator[None]:
+    """只在本跳调用期间传递统计归属，兼容转调客户端的评测回调。"""
+    if snapshot.block:
+        log_style_input("thought", snapshot.block, version=snapshot.version)
+    token = _style_stats.set(bool(snapshot.block))
+    try:
+        yield
+    finally:
+        _style_stats.reset(token)
 
 
 class ThoughtClient:
@@ -90,8 +108,8 @@ class ThoughtClient:
         extra = {
             "temperature": payload["temperature"],
             "max_tokens": payload["max_tokens"],
+            "thinking": payload["thinking"]["type"],
         }
-        protected = HEADER in user_text or RULES in (system or "")
         started = time.time()
         try:
             async with httpx.AsyncClient(timeout=self._timeout_sec()) as client:
@@ -99,29 +117,31 @@ class ThoughtClient:
                 resp.raise_for_status()
                 data = resp.json()
             message = data["choices"][0]["message"] or {}
-        except Exception as exc:
+            content = message.get("content")
+            reasoning = message.get("reasoning_content")
+        except (Exception, asyncio.CancelledError) as exc:
             log_llm_exchange(
                 LlmPurpose.THOUGHT,
-                protected=protected, started=started,
+                started=started,
+                style_stats=_style_stats.get(),
                 prompt=payload["messages"],
-                response=None,
                 model=payload["model"],
                 error=exc,
                 extra=extra,
             )
-            logger.warning("thought model call failed: %s", failure_code(exc) if protected else exc)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            logger.warning("thought model call failed: %s", failure_code(exc))
             return None
 
-        content = str(message.get("content") or "")
-        extra["usage"] = data.get("usage")
-        reasoning = "" if protected else str(message.get("reasoning_content") or "").strip()
         log_llm_exchange(
             LlmPurpose.THOUGHT,
-            protected=protected, started=started,
+            started=started,
+            style_stats=_style_stats.get(),
             prompt=payload["messages"],
             response=content,
             reasoning=reasoning or None,
             model=payload["model"],
-            extra=extra,
+            extra={**extra, "usage": data.get("usage")},
         )
-        return content
+        return str(content or "")

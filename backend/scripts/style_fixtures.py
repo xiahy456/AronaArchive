@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from datetime import datetime
@@ -56,6 +57,43 @@ def seed(history, contents=HABITS):
             ChangeSet(0, 1, "合成验收样本", tuple(Change("add", content=s) for s in contents), synthetic=True)
         )
     return store
+
+
+def logged_calls(logs: Path, purpose: str):
+    """解析一次未轮转的用途日志，同时核对主文件中的调用编号和追踪。"""
+    from extract_interactive_drafts import iter_log_records
+
+    main = (logs / "arona-backend.log").read_text(encoding="utf8")
+    records = [msg for _, name, msg in iter_log_records(main)
+               if name == "app.llm.response" and f"purpose={purpose} " in msg]
+    text = (logs / f"llm-{purpose}.log").read_text(encoding="utf8")
+    calls = []
+    for _, name, msg in iter_log_records(text):
+        assert name == f"llm.{purpose}"
+        prompt, rest = msg.split("prompt:\n", 1)[1].split("\n\nreasoning:\n", 1)
+        reasoning, rest = rest.split("\n\nresponse:\n", 1)
+        response, fields = rest.split("\n\ncall_id: ", 1)
+        metadata = dict(part.split(": ", 1) for part in ("call_id: " + fields).split("\n\n"))
+        assert metadata["purpose"] == purpose
+        matching = [r for r in records if f"call_id={metadata['call_id']}" in r.splitlines()[0]]
+        assert len(matching) == 1
+        record = matching[0]
+        if "trace_id" in metadata:
+            assert f"trace_id={metadata['trace_id']}" in record.splitlines()[0]
+        else:
+            assert "trace_id=" not in record.splitlines()[0]
+        if response == "(none)":
+            assert record.startswith("llm call failed ") and "\nerror: " + metadata["error"] in record
+        else:
+            assert record.startswith("llm response ") and record.endswith("\nresponse:\n" + response)
+        calls.append(dict(prompt=json.loads(prompt), reasoning=reasoning, response=response, **metadata))
+    assert len(records) == len(calls) == len({row["call_id"] for row in calls})
+    return calls
+
+
+def style_events(logs: Path, task: str):
+    rows = (json.loads(line[line.index("{"):]) for line in (logs / "style.log").read_text(encoding="utf8").splitlines())
+    return [row for row in rows if row["task"] == task]
 
 
 # 两个不同约定使用同一份验证题；行为目标只给盲评者，不发送给生成端。

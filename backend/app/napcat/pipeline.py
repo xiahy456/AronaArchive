@@ -393,8 +393,8 @@ class QqPipeline:
             _abandon_memory_turn(orch, dialogue_turn, "qq_generate_cancelled")
             reset_trace()
             raise
-        except Exception:
-            logger.exception("qq prepare failed")
+        except Exception as exc:
+            logger.error("qq prepare failed reason=%s", type(exc).__name__)
             plan = ChatPlan(
                 session_id=QQ_SESSION_ID,
                 user_text=turn_text,

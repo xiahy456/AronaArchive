@@ -461,8 +461,8 @@ async def _speak_impulse(
         )
     except asyncio.CancelledError:
         raise
-    except Exception:
-        logger.exception("impulse speak failed kind=%s", impulse.kind)
+    except Exception as exc:
+        logger.error("impulse speak failed kind=%s reason=%s", impulse.kind, type(exc).__name__)
         result = "failed"
     finally:
         if busy_id:

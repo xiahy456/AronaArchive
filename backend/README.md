@@ -1023,10 +1023,12 @@ python scripts/migrate_style_preferences.py cleanup --batch <批次号>
 - 阿洛娜侧记忆：`data/memory/arona.json`
 - 主动调度：`data/memory/proactive.json`
 - 知识向量库：`data/knowledge/chroma/`（由 ingest 生成）
-- 表达习惯：`data/memory/style.db`、`data/memory/style-owner.json`；`data/memory/style-backups/` 保存 v1 自动升级前的备份，`data/memory/style-migration-backups/<批次>/` 保存手动迁移备份（两处均可能含私人资料，不随包分发）。`logs/style.log` 仅记录白名单运行统计：任务、批次、调用编号（远端尝试）、版本、证据序号、耗时、条数、用量、状态和受控原因，不含提示词、推理、响应正文、凭据或原始异常。`tokens_est`、`anchor_tokens_est` 按约 1.6 字符/token 估算，和模型返回的总量分开。Planner 或思考模型收到习惯时仍按原用途保护，不写 Style 模型调用明细或主日志响应。
-- 运行日志：`logs/arona-backend.log`。普通对话、其他模块和既有日志可能含私人信息；真实 Style 模型调用还会在此记录最终 `message.content`（失败或空响应以受控状态标记），不重复写提示词或推理。不要公开分享。
+- 表达习惯：`data/memory/style.db`、`data/memory/style-owner.json`；`data/memory/style-backups/` 保存 v1 自动升级前的备份，`data/memory/style-migration-backups/<批次>/` 保存手动迁移备份（两处均可能含私人资料，不随包分发）。
+- 习惯统计：`logs/style.log` 只记任务、批次、版本、证据序号、注入规模、调用编号、耗时、用量、状态和受控原因等白名单字段。注入前的条数和字符数与调用完成后的用量是两条统计；按 `call_id` 核对完成事件。仅有输入统计不能证明请求已到达服务。`tokens_est`、`anchor_tokens_est` 按约 1.6 字符/token 估算。这里不写习惯正文、对话、推理、模型响应、凭据或原始异常。
+- 运行日志：`logs/arona-backend.log` 按 `purpose`、`call_id` 和可用的 `trace_id` 记录模型返回或受控失败，即使 `logging.level` 为 `WARNING` 也保留。空字符串标记为 `(empty)`，无响应的失败记为 `llm call failed`。模型响应在业务解析之前记录；核对最终台词时另看 `interactive information` 的 `request / response / elapsed`、完成日志和实际发送结果。普通运行与交互日志按配置级别输出到主文件和控制台。
+- 核对习惯注入：在 `logs/llm-planner.log` 找到该次调用的 `prompt`，查看 `user` 消息中的 `【与老师相处时形成的习惯】` 和完整正文（带图时看文本部分）。未注入、用户引用同名标题、同轮后续调用也按各自用途记录。`logs/llm-thought.log` 每跳单独记录；`logs/llm-renderer.log` 逐句改写只含对应模板与草稿，单模型回落才可能带习惯全文。各明细保留实际消息、服务返回的 `reasoning_content`（缺失记 `(none)`）、`response` 和 `call_id`，可与主文件配对。历史缺失的明细无法补录。
 - Style 远端调用明细：`logs/llm-style.log` 记录每次实际请求的完整 `messages`、服务返回的 `reasoning_content` 与 `content`、调用编号、任务、模型、实际思考模式、预算、超时、耗时、可用用量和受控失败原因。可能含私人对话和模型推理；未返回推理时记 `(none)`，不从答案补写。仅独立 Style 请求写入，不进入控制台或交互日志；关闭思考时仍写明细。凭据、认证头和原始 HTTP 错误正文不写入日志，图片字段继续脱敏。
-- 轮转、访问与清理：主日志、`llm-style.log` 和 `style.log` 都沿用 `logging.max_bytes` / `logging.backup_count`（默认单文件 10 MiB、保留 5 份）。轮转备份含同样的敏感内容；限制日志目录访问，测试可使用虚构输入，不要提交运行日志。停服后按需清理活动文件和 `.1` 等备份，避免边写边删除；仅删除日志不会删除习惯库、对话库或备份中的既有内容。
+- 轮转、访问与清理：主日志、各用途明细和统计均使用 `logging.max_bytes` / `logging.backup_count`（默认单文件 10 MiB、保留 5 份）。**日志、轮转备份和导出文件可能长期保留习惯全文、私人对话、服务推理与回复。** 图片脱敏和字段过滤无法识别自由文本中的私人信息。限制访问，留意磁盘用量与保留时长，分享前先脱敏，不要提交运行日志。停用习惯、清理对话库或回退代码不会删除已落盘的日志和副本；停服后按需单独清理活动文件、`.1` 等备份和导出文件。
 - 其他 LLM 详细日志：按用途分开轮转，沿用 `logging.max_bytes` / `logging.backup_count`：
   - `logs/llm-planner.log`、`logs/llm-thought.log`、`logs/llm-renderer.log`
   - `logs/llm-computer-use-vision.log`、`logs/llm-computer-use-route.log`、`logs/llm-screen-glance.log`
@@ -1034,7 +1036,7 @@ python scripts/migrate_style_preferences.py cleanup --batch <批次号>
   - `logs/llm-memory-gate.log`、`logs/llm-memory-filter.log`、`logs/llm-memory-summary.log`
   - `logs/llm-memory-event.log`、`logs/llm-memory-state.log`、`logs/llm-memory-commitment.log`；memory_v2 这三份日志附带 `temperature`、`max_tokens`、`thinking` 元数据
   - 真实 Style 请求的明细使用单列的 `logs/llm-style.log`，与统计 `logs/style.log` 分开；详见上方说明
-- 图片 prompt 在日志中只保留脱敏后的占位符，不写入二进制或 data URL。
+- 日志副本中的内嵌图片数据或图片 data URL 用占位符代替；QQ 交互请求记录图片数量。发送给模型的消息仍使用原图片。
 
 
 

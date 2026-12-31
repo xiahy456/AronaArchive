@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -145,12 +146,11 @@ class PlannerClient:
             user_content = user_payload
         from ..stance.stance_schema import DEFAULT_STAGE
 
-        protected = bool(style_block.strip())
-        if protected:
-            update_trace(protected=True)
+        has_style = bool(style_block.strip())
+        if has_style:
             log_style_input("planner", style_block, anchor_text(stage or DEFAULT_STAGE))
         system_prompt = select_planner_system(
-            has_style=protected,
+            has_style=has_style,
             style_managed=style_managed,
             renderer_enabled=self.renderer_enabled,
             stage=stage or DEFAULT_STAGE,
@@ -170,12 +170,21 @@ class PlannerClient:
             "response_format": {"type": "json_object"},
             "thinking": self._thinking_body(),
         }
-        update_trace(planner_prompt=redact_image_fields(payload["messages"]))
+        update_trace(
+            planner_prompt=redact_image_fields(payload["messages"]),
+            planner_json=None,
+            planner_reasoning=None,
+        )
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
             "Content-Type": "application/json",
         }
 
+        extra = {
+            "temperature": payload["temperature"],
+            "max_tokens": payload["max_tokens"],
+            "thinking": payload["thinking"]["type"],
+        }
         started = time.time()
         try:
             async with httpx.AsyncClient(timeout=self.config.timeout_sec) as client:
@@ -183,39 +192,38 @@ class PlannerClient:
                 resp.raise_for_status()
                 data = resp.json()
             message = data["choices"][0]["message"] or {}
-        except Exception as exc:
+            content = message.get("content")
+            reasoning = message.get("reasoning_content")
+        except (Exception, asyncio.CancelledError) as exc:
             log_llm_exchange(
                 LlmPurpose.PLANNER,
-                protected=protected, started=started,
+                started=started,
+                style_stats=has_style,
                 prompt=payload["messages"],
-                response=None,
                 model=model,
                 error=exc,
-                extra={
-                    "temperature": payload["temperature"],
-                    "max_tokens": payload["max_tokens"],
-                },
+                extra=extra,
             )
-            logger.warning("planner call failed: %s", failure_code(exc) if protected else exc)
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            logger.warning("planner call failed: %s", failure_code(exc))
             return None
 
-        content = message.get("content") or ""
-        reasoning = "" if protected else str(message.get("reasoning_content") or "").strip()
         log_llm_exchange(
             LlmPurpose.PLANNER,
-            protected=protected, started=started,
+            started=started,
+            style_stats=has_style,
             prompt=payload["messages"],
             response=content,
             reasoning=reasoning or None,
             model=model,
-            extra={
-                "usage": data.get("usage"),
-                "temperature": payload["temperature"],
-                "max_tokens": payload["max_tokens"],
-            },
+            extra={**extra, "usage": data.get("usage")},
         )
-        update_trace(planner_json=content, planner_reasoning=reasoning or None)
-        card = parse_and_gate_intent(content)
+        update_trace(
+            planner_json=content,
+            planner_reasoning=reasoning if isinstance(reasoning, str) and reasoning.strip() else None,
+        )
+        card = parse_and_gate_intent(content or "")
         if card is None:
             logger.warning("planner parse/gate failed model=%s", model)
             return None
@@ -283,7 +291,7 @@ class PlannerClient:
                     "max_tokens": payload["max_tokens"],
                 },
             )
-            logger.info("glance describe dropped reason=%s", exc)
+            logger.info("glance describe dropped reason=%s", failure_code(exc))
             return ""
         content = message.get("content") or ""
         reasoning = str(message.get("reasoning_content") or "").strip()

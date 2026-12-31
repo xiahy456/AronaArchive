@@ -57,20 +57,31 @@ def quote_material(text: str) -> str:
     return text.replace(HEADER, f"「{SECTION}」")
 
 
-def failure_code(exc: Exception) -> str:
+class ContextLimitError(ValueError):
+    """本地模板的实际输入与预留输出合计超出窗口。"""
+
+
+def failure_code(exc: BaseException | str | None) -> str:
     """部分服务只在 400 的 message 中表明超限；不透传可能包含请求的错误消息。"""
+    if exc is None:
+        return "missing_response"
+    if not isinstance(exc, BaseException):
+        return "error"
+    if isinstance(exc, ContextLimitError):
+        return "模型上下文超限"
     response = getattr(exc, "response", None)
-    if response is not None:
-        if response.status_code == 413:
-            return "请求过大，未截断习惯，请核对模型上限"
-        if response.status_code in (400, 422):
+    status = getattr(response, "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        if status == 413:
+            return "HTTP 413 请求过大，未截断习惯，请核对模型上限"
+        if status in (400, 422):
             try:
                 error = response.json()["error"]
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, AttributeError, RuntimeError):
                 error = None
             if isinstance(error, dict):
                 description = str(error.get("message", "")).lower()
                 if error.get("code") == "context_length_exceeded" or "context length" in description:
-                    return "上下文超限，未截断习惯，请核对模型窗口和资料版本"
-        return f"HTTP {response.status_code}"
+                    return f"HTTP {status} 上下文超限，未截断习惯，请核对模型窗口和资料版本"
+        return f"HTTP {status}"
     return type(exc).__name__

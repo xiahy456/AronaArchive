@@ -31,10 +31,9 @@ from typing import TYPE_CHECKING, Any
 from ..journal import TEACHER_OPENED_SUMMARY, journal_of
 from ..policy import SIMMER_SEC, in_rest_hours
 from ..state import InnerState
-from .client import ThoughtClient
+from .client import ThoughtClient, thought_style_stats
 from .commit import commit_inner
 from .context import gather_context
-from ...logging_utils import log_style_input
 from ...style.inject import quote_material
 from .gate import ThoughtClocks, ThoughtDecision, ThoughtGateFacts, decide_thought
 from .prompt import build_thought_system, second_hop_system
@@ -205,9 +204,8 @@ async def _think(
     system = build_thought_system(**options)
     if await stale():
         return ""
-    if ctx.style.block:
-        log_style_input("thought", ctx.style.block, version=ctx.style.version)
-    raw = await _invoke(caller, sources.text, system=system)
+    with thought_style_stats(ctx.style):
+        raw = await _invoke(caller, sources.text, system=system)
     if await stale():
         return ""
     parsed = parse_inner(raw)
@@ -215,13 +213,12 @@ async def _think(
         logger.info("thought parse failed")
         return "failed"
     if _needs_second_hop(parsed):
-        if ctx.style.block:
-            log_style_input("thought", ctx.style.block, version=ctx.style.version)
-        second_raw = await _invoke(
-            caller,
-            _second_user(sources.text, parsed, ctx, now),
-            system=second_hop_system(**options),
-        )
+        with thought_style_stats(ctx.style):
+            second_raw = await _invoke(
+                caller,
+                _second_user(sources.text, parsed, ctx, now),
+                system=second_hop_system(**options),
+            )
         if await stale():
             return ""
         second = parse_inner(second_raw)

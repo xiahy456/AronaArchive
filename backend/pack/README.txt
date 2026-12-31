@@ -43,8 +43,12 @@ PowerShell，逐步执行，确认每步退出码为 0 再继续。旧文件在�
    缺少配置仍可聊天。本版已接入明确反馈自动学习：后台会把新增老师发言及必要上下文
    发送到 Style 服务，核验通过后自动发布；首次历史回填留待后续阶段，但仍受
    backfill_enabled 约束。style.thinking 只控制独立 Style 请求，显式填写 false 才关闭
-   思考，需重启生效。日志、备份和 style.db 可能含私人对话、模型返回和推理，详见
-   README.md。
+   思考，需重启生效。
+   隐私提醒：logs/llm-planner.log 等用途明细会保存实际提示词，可能含习惯全文、
+   私人对话、模型返回和服务推理。可用 call_id 与 arona-backend.log 中的响应核对。
+   llm-style.log 只记独立 Style 请求，style.log 只记统计。普通交互也可能显示在
+   控制台。限制日志、轮转备份和导出文件的访问，留意磁盘用量，分享前先脱敏。
+   停用习惯、清理对话或回退代码不会删除已有日志和副本，清理方式见 README.md。
 2. 放置嵌入模型（若 zip 已包含 bge-small-zh-v1.5 可跳过）：
 
      models/bge-small-zh-v1.5/

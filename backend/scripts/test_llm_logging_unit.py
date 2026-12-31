@@ -23,6 +23,8 @@ Run from backend/:
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -40,6 +42,8 @@ from app.logging_utils import (  # noqa: E402
     LlmPurpose,
     begin_trace,
     configure_logging,
+    configure_style_stats_logging,
+    current_trace,
     log_llm_exchange,
     reset_trace,
     shutdown_logging,
@@ -50,6 +54,7 @@ from app.style.inject import HEADER, RULES  # noqa: E402
 from extract_interactive_drafts import (  # noqa: E402
     extract_llm_records,
     extract_records,
+    iter_log_records,
     main as extract_main,
     merge_records,
 )
@@ -69,6 +74,7 @@ def _loggers():
         logging.getLogger(),
         *(logging.getLogger(f"llm.{p.value}") for p in LlmPurpose),
         logging.getLogger("style.stats"),
+        logging.getLogger("app.llm.response"),
         logging.getLogger("app.llm.response.style"),
     ]
 
@@ -147,9 +153,10 @@ def test_routes_and_extracts() -> None:
             main_handler = next(
                 h for h in logging.getLogger().handlers if isinstance(h, RotatingFileHandler)
             )
-            response_logger = logging.getLogger("app.llm.response.style")
-            assert not response_logger.propagate
-            assert main_handler in response_logger.handlers
+            for name in ("app.llm.response", "app.llm.response.style"):
+                response_logger = logging.getLogger(name)
+                assert not response_logger.propagate
+                assert response_logger.handlers.count(main_handler) == 1
             stats_logger = logging.getLogger("style.stats")
             assert not stats_logger.propagate
             assert [
@@ -178,32 +185,34 @@ def test_routes_and_extracts() -> None:
 
             begin_trace(trace_id="trace-test", request_json='{"type":"chat","content":"好"}')
             planner_prompt = [
-                {"role": "system", "content": "规划系统秘密"},
+                {"role": "system", "content": "规划系统秘密\n" + RULES},
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": "看这张图"},
+                        {"type": "text", "text": HEADER + "\n- 习惯正文_810\n\n看这张图"},
                         {"type": "image_url", "image_url": {"url": RAW_IMAGE}},
                     ],
                 },
             ]
-            log_llm_exchange(
+            planner_id = log_llm_exchange(
                 LlmPurpose.PLANNER,
+                style_stats=True,
                 prompt=planner_prompt,
                 response='{"draft":"老师好。","arona_emotion":"smile"}',
                 reasoning="先判断一下老师的意图。",
                 model="deepseek-test",
-                extra={"temperature": 0.2},
+                extra={"temperature": 0.2, "usage": {"prompt_tokens": 38}},
             )
             log_llm_exchange(
                 LlmPurpose.RENDERER,
-                prompt=[{"role": "system", "content": "渲染器提示词"}],
+                prompt=[{"role": "system", "content": "渲染器提示词"}, {"role": "user", "content": "老师好。"}],
                 response="老师好呀。",
                 model="local-renderer.gguf",
             )
+            log_llm_exchange(LlmPurpose.RENDERER, prompt=[], response="", model="local-renderer.gguf")
             event_prompt = [
                 {"role": "system", "content": "事件提取系统"},
-                {"role": "user", "content": "老师今天去了深圳。"},
+                {"role": "user", "content": "老师今天去了深圳。原文引用：" + HEADER},
             ]
             log_llm_exchange(
                 LlmPurpose.MEMORY_EVENT,
@@ -237,7 +246,6 @@ def test_routes_and_extracts() -> None:
             nonstyle_response = "NONSTYLE_RESPONSE_SENTINEL_817"
             nonstyle_reasoning = "NONSTYLE_REASONING_SENTINEL_818"
             begin_trace(trace_id="style-trace")
-            update_trace(protected=True)
             style_call_id = log_llm_exchange(
                 LlmPurpose.STYLE,
                 prompt=[
@@ -283,14 +291,23 @@ def test_routes_and_extracts() -> None:
                 error=RuntimeError(secret),
             )
             reset_trace()
+            other_ids = {}
             for purpose in (LlmPurpose.PLANNER, LlmPurpose.THOUGHT):
-                log_llm_exchange(
+                other_ids[purpose] = log_llm_exchange(
                     purpose,
-                    prompt=[{"role": "user", "content": HEADER + "\n- " + nonstyle_prompt}],
+                    prompt={"messages": [{"role": "user", "content": HEADER + "\n- " + nonstyle_prompt}],
+                            "headers": {"Authorization": secret}},
                     response=nonstyle_response,
                     reasoning=nonstyle_reasoning,
                     error=RuntimeError(secret),
-                    extra={"authorization": secret, "usage": {"prompt_tokens": 56}},
+                    extra={
+                        "authorization": secret, "headers": {"Authorization": secret}, "api_key": secret,
+                        "token": secret, "request": {"raw": secret}, "unexpected": secret, "mode": secret,
+                        "purpose": secret, "call_id": secret, "trace_id": secret, "model": secret,
+                        "temperature": secret, "max_tokens": secret, "thinking": secret, "elapsed_ms": secret,
+                        "usage": {"prompt_tokens": 56, "api_key": 910987, "private": secret,
+                                  "completion_tokens_details": {"reasoning_tokens": 31, "token": 910987}},
+                    },
                 )
             _flush_logs()
             main_text = (log_dir / "main.log").read_text(encoding="utf-8")
@@ -321,6 +338,9 @@ def test_routes_and_extracts() -> None:
             ]
             sent_events = [row for row in stats_rows if row.get("call_id") in {style_call_id, fail_call_id}]
             assert len(sent_events) == 2
+            assert [row for row in stats_rows if row.get("task") != "style"] == [
+                next(row for row in stats_rows if row.get("call_id") == planner_id and row.get("prompt_tokens") == 38)
+            ]
             assert {row["call_id"]: row["status"] for row in sent_events} == {
                 style_call_id: "ok",
                 fail_call_id: "error",
@@ -330,29 +350,31 @@ def test_routes_and_extracts() -> None:
             assert '"batch":87' in stats_text
             for marker in (secret, style_prompt, style_reasoning, style_response, fail_prompt):
                 assert marker not in stats_text, marker
-            for marker in (secret, style_prompt, style_reasoning, fail_prompt):
+            for marker in (secret, style_prompt, style_reasoning, fail_prompt, "习惯正文_810", "network down"):
                 assert marker not in main_text, marker
             for file in log_dir.glob("*.log*"):
+                text = file.read_text(encoding="utf8")
+                assert not any(x in text for x in (secret, "910987", "network down", RAW_IMAGE)), file
                 if file.name in {"main.log", "llm-style.log", "style.log"}:
                     continue
-                text = file.read_text(encoding="utf8")
-                for marker in (
-                    secret,
-                    style_prompt,
-                    style_reasoning,
-                    style_response,
-                    fail_prompt,
-                    nonstyle_prompt,
-                    nonstyle_response,
-                    nonstyle_reasoning,
-                ):
+                for marker in (style_prompt, style_reasoning, style_response, fail_prompt):
                     assert marker not in text, (file.name, marker)
+                for marker in (nonstyle_prompt, nonstyle_response, nonstyle_reasoning):
+                    assert (marker in text) == (file.name in {"llm-planner.log", "llm-thought.log"}), file
+            for purpose, call_id in other_ids.items():
+                content = (log_dir / LLM_DETAIL_FILES[purpose]).read_text(encoding="utf8")
+                record = next(msg for _, _, msg in iter_log_records(content) if f"call_id: {call_id}" in msg)
+                assert '"reasoning_tokens": 31' in record and '"prompt_tokens": 56' in record
+                assert "trace_id:" not in record and "error: RuntimeError" in record
+                assert main_text.count(f"purpose={purpose.value} call_id={call_id}") == 1
+            assert main_text.count(nonstyle_response) == len(other_ids)
             for marker in (secret, nonstyle_prompt, nonstyle_response, nonstyle_reasoning):
-                assert marker not in main_text, marker
+                if marker != nonstyle_response:
+                    assert marker not in main_text, marker
                 assert marker not in detail_text, marker
                 assert marker not in stats_text, marker
             assert "http_status: 401" in detail_text
-            assert "RuntimeError" not in detail_text and "RuntimeError" not in main_text
+            assert "RuntimeError" not in detail_text
 
             main_text = (log_dir / "main.log").read_text(encoding="utf-8")
             planner_text = (log_dir / "llm-planner.log").read_text(encoding="utf-8")
@@ -373,7 +395,7 @@ def test_routes_and_extracts() -> None:
                 "llm response purpose=memory_summary call_id=",
                 "response:\n(empty)",
                 "llm call failed purpose=thought call_id=",
-                "error: network down",
+                "error: RuntimeError",
             ):
                 if expected not in main_text:
                     _fail(f"main log missing {expected!r}:\n{main_text}")
@@ -386,12 +408,13 @@ def test_routes_and_extracts() -> None:
             ):
                 if hidden in main_text:
                     _fail(f"main log must not duplicate LLM details {hidden!r}:\n{main_text}")
-            if "llm response purpose=thought" in main_text:
-                _fail(f"failed thought call must not fake a response:\n{main_text}")
+            assert main_text.count("llm response purpose=thought") == 1
+            assert main_text.count("llm call failed purpose=thought") == 1
 
             for expected in (
                 "llm.planner: planner:",
                 "规划系统秘密",
+                "习惯正文_810",
                 "先判断一下老师的意图。",
                 '"draft": "老师好。"',
                 "[redacted data_url",
@@ -420,6 +443,7 @@ def test_routes_and_extracts() -> None:
                 "llm.memory_event: memory event:",
                 "事件提取系统",
                 "老师今天去了深圳。",
+                HEADER,
                 '"events": []',
                 "purpose: memory_event",
                 "reasoning:\n(none)",
@@ -433,7 +457,7 @@ def test_routes_and_extracts() -> None:
                 "llm.thought: thought:",
                 "思考系统",
                 "response:\n(none)",
-                "error: network down",
+                "error: RuntimeError",
                 "purpose: thought",
             ):
                 if expected not in thought_text:
@@ -441,7 +465,7 @@ def test_routes_and_extracts() -> None:
             if "规划系统秘密" in thought_text:
                 _fail("thought log contains planner prompt")
 
-            if "总结系统" not in summary_text or "purpose: memory_summary" not in summary_text:
+            if "总结系统" not in summary_text or "purpose: memory_summary" not in summary_text or "response:\n(empty)" not in summary_text:
                 _fail(f"memory summary detail log missing prompt:\n{summary_text}")
             if gate_text.strip():
                 _fail(f"unused purpose log should stay empty:\n{gate_text}")
@@ -514,6 +538,97 @@ def test_routes_and_extracts() -> None:
             _restore_logger(logger, snapshot)
         reset_trace()
     print("  ok")
+
+
+def test_parallel_traces_and_stats_only() -> None:
+    print("== 并发追踪、主日志监听、统计专用入口 ==")
+    console, captured = io.StringIO(), io.StringIO()
+    root = logging.getLogger()
+    response = logging.getLogger("app.llm.response")
+    console_handler, observer = logging.StreamHandler(console), logging.StreamHandler(captured)
+    root.addHandler(console_handler)
+    response.addHandler(observer)
+
+    async def run_pair():
+        both_started = asyncio.Event()
+
+        async def turn(key):
+            trace = begin_trace(trace_id=key, request_json=key)
+            try:
+                update_trace(planner_prompt=[key], planner_reasoning=f"推理-{key}")
+                if key == "first":
+                    await both_started.wait()
+                else:
+                    both_started.set()
+                planner = log_llm_exchange(
+                    LlmPurpose.PLANNER,
+                    prompt=[{"role": "user", "content": HEADER + "\n- " + key}],
+                    response=json.dumps({"draft": key}), reasoning=trace.planner_reasoning,
+                    style_stats=key == "first",
+                )
+                renderer = await asyncio.to_thread(
+                    log_llm_exchange, LlmPurpose.RENDERER,
+                    prompt=[{"role": "user", "content": f"草稿-{key}"}], response=f"成句-{key}",
+                )
+                assert current_trace() is trace and trace.planner_prompt == [key]
+                return planner, renderer
+            finally:
+                reset_trace()
+
+        return await asyncio.gather(turn("first"), turn("second"))
+
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            full = Path(tmp) / "full"
+            cfg = AppConfig(logging=LoggingConfig(dir=str(full), level="WARNING"))
+            main_path = configure_logging(cfg)
+            configure_logging(cfg)
+            logging.getLogger("app.orchestrator").info("普通信息")
+            logging.getLogger("app.orchestrator").warning("普通警告")
+            calls = asyncio.run(run_pair())
+            main = main_path.read_text(encoding="utf8")
+            assert "普通信息" not in main and "普通警告" in main
+            assert "普通信息" not in console.getvalue() and "普通警告" in console.getvalue()
+            assert "llm response" not in console.getvalue() and HEADER not in console.getvalue()
+            assert "推理-" not in main and HEADER not in main
+            for key, pair in zip(("first", "second"), calls):
+                for purpose, call_id in zip(("planner", "renderer"), pair):
+                    marker = f"llm response purpose={purpose} call_id={call_id} trace_id={key}"
+                    assert main.count(marker) == captured.getvalue().count(marker) == 1
+                    text = (full / f"llm-{purpose}.log").read_text(encoding="utf8")
+                    assert text.count(f"call_id: {call_id}") == 1
+                    msg = next(msg for _, _, msg in iter_log_records(text) if f"call_id: {call_id}" in msg)
+                    assert f"trace_id: {key}" in msg
+            records = extract_llm_records(full)
+            assert {(r.draft, r.renderer_text) for r in records} == {("first", "成句-first"), ("second", "成句-second")}
+            assert (full / "style.log").read_text(encoding="utf8").count('"call_id"') == 1
+            response.removeHandler(observer)
+            before = {p: p.stat().st_size for p in full.iterdir()}
+            isolated = Path(tmp) / "stats-only"
+            cfg.logging.dir = str(isolated)
+            stats = configure_style_stats_logging(cfg)
+            assert not style_logging_ready()
+            for purpose in (LlmPurpose.PLANNER, LlmPurpose.THOUGHT, LlmPurpose.STYLE):
+                log_llm_exchange(
+                    purpose, prompt=[{"role": "user", "content": "隔离提示"}], reasoning="隔离推理",
+                    response="隔离返回", style_stats=True, error=RuntimeError("隔离异常"),
+                )
+            assert {p: p.stat().st_size for p in full.iterdir()} == before
+            assert list(isolated.iterdir()) == [stats] and "隔离" not in console.getvalue()
+            rows = stats.read_text(encoding="utf8")
+            assert rows.count('"call_id"') == 3 and "隔离" not in rows
+            shutdown_logging()
+            cfg.logging.dir = str(full)
+            configure_logging(cfg)
+            reopened = log_llm_exchange(LlmPurpose.PLANNER, prompt=[], response="重开通用日志")
+            assert main_path.read_text(encoding="utf8").count(f"call_id={reopened}") == 1
+            assert (full / "llm-planner.log").read_text(encoding="utf8").count(f"call_id: {reopened}") == 1
+    finally:
+        shutdown_logging()
+        root.removeHandler(console_handler)
+        response.removeHandler(observer)
+        console_handler.close()
+        observer.close()
 
 
 def test_rotation_reopen_and_levels() -> None:
@@ -610,15 +725,14 @@ def test_rotation_reopen_and_levels() -> None:
             assert "重开后响应" in main_all and "reasoning: (none)" in detail_all
 
             conflict_dir = Path(tmp) / "conflict"
-            conflict = AppConfig(
-                logging=LoggingConfig(dir=str(conflict_dir), filename="llm-style.log")
-            )
-            try:
-                configure_logging(conflict)
-            except ValueError:
-                pass
-            else:
-                _fail("main/detail log path conflict must be rejected")
+            for filename in ("llm-style.log", "llm-planner.log", "style.log"):
+                conflict = AppConfig(logging=LoggingConfig(dir=str(conflict_dir), filename=filename))
+                try:
+                    configure_logging(conflict)
+                except ValueError:
+                    pass
+                else:
+                    _fail("main/detail log path conflict must be rejected")
     finally:
         shutdown_logging()
         logging_mod.get_config = original_get_config  # type: ignore[assignment]
@@ -632,6 +746,7 @@ def main() -> None:
         test_detail_file_map()
         test_routes_and_extracts()
         test_rotation_reopen_and_levels()
+        test_parallel_traces_and_stats_only()
     finally:
         reset_trace()
     print("ALL PASS")

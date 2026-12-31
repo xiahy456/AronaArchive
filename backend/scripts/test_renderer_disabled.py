@@ -18,12 +18,15 @@ from app.config import AppConfig, ModelConfig  # noqa: E402
 from app.draft import DraftItem  # noqa: E402
 from app.logging_utils import (  # noqa: E402
     begin_trace,
+    current_trace,
     format_interactive_log,
     reset_trace,
+    update_trace,
 )
 from app.orchestrator import Orchestrator  # noqa: E402
 from app.planner.schema import IntentCard  # noqa: E402
 from app.protocol import msg_chat_response  # noqa: E402
+from app.style.schema import StyleSnapshot  # noqa: E402
 
 DRAFT = "老师好，我在这儿。"
 DRAFT_ITEM = "老师好，我在这儿"  # the element model drops the trailing stop
@@ -75,8 +78,11 @@ def test_compose_uses_draft_when_disabled() -> None:
         request_json='{"type":"chat","content":"好"}',
     )
     orch = _orchestrator(enabled=False)
+    snapshot = StyleSnapshot(contents=("习惯只在规划阶段注入",))
+    update_trace(planner_prompt=[snapshot.block], planner_reasoning="测试推理", planner_json="规划草稿")
     items, context_used = asyncio.run(
         orch._compose_reply(
+            snapshot=snapshot,
             session_id="s1",
             intent=_intent(),
             user_text="好",
@@ -92,12 +98,15 @@ def test_compose_uses_draft_when_disabled() -> None:
     if "renderer" in context_used.split("+"):
         _fail(f"context_used should not include renderer: {context_used}")
     orch.model.generate.assert_not_called()
+    assert current_trace().planner_prompt == [snapshot.block]
+    assert current_trace().renderer_prompt is current_trace().renderer_text is None
     payload = msg_chat_response(
         items or [],
         context_used=context_used,
         emotion="smile",
     )
     block = format_interactive_log(payload, elapsed=0.12)
+    assert '"content": "好"' in block and "测试推理" not in block and snapshot.contents[0] not in block
     if "renderer_text:" in block or "renderer_prompt:" in block:
         _fail(f"renderer details should stay in llm-renderer.log:\n{block}")
     if f'"text": "{DRAFT_ITEM}"' not in block:

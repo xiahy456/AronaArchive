@@ -28,7 +28,7 @@ from typing import Any
 
 from .config import AppConfig
 from .logging_utils import LlmPurpose, log_llm_exchange
-from .style.inject import RULES
+from .style.inject import RULES, ContextLimitError, failure_code
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +87,7 @@ def _check_context(llm, messages, reserve):
     count = len(llm.tokenize(result.prompt.encode("utf-8"), add_bos=not result.added_special, special=True))
     if count + reserve > llm.n_ctx():
         logger.warning("本地模型上下文超限：输入 %d，预留 %d，窗口 %d", count, reserve, llm.n_ctx())
-        raise ValueError("模型上下文超限")
+        raise ContextLimitError("模型上下文超限")
 
 
 class ModelLoader:
@@ -173,22 +173,8 @@ class ModelLoader:
                     **self._extra_completion_kwargs,
                 )
             message = (result or {}).get("choices", [{}])[0].get("message") or {}
-            content = str(message.get("content") or "")
+            content = message.get("content")
             reasoning = message.get("reasoning_content") or ""
-            usage = (result or {}).get("usage") or {}
-            log_llm_exchange(
-                LlmPurpose.RENDERER,
-                prompt=messages,
-                response=content,
-                reasoning=reasoning if str(reasoning).strip() else None,
-                model=model,
-                extra={"mode": "warmup", "usage": usage},
-            )
-            logger.info(
-                "Local LLM warmup done latency=%.3fs usage=%s",
-                time.perf_counter() - t0,
-                usage,
-            )
         except Exception as exc:
             log_llm_exchange(
                 LlmPurpose.RENDERER,
@@ -198,10 +184,21 @@ class ModelLoader:
                 error=exc,
                 extra={"mode": "warmup"},
             )
-            logger.exception(
-                "Local LLM warmup failed latency=%.3fs; first request may be cold",
+            logger.warning(
+                "Local LLM warmup failed latency=%.3fs reason=%s; first request may be cold",
                 time.perf_counter() - t0,
+                failure_code(exc),
             )
+            return
+        log_llm_exchange(
+            LlmPurpose.RENDERER,
+            prompt=messages,
+            response=content,
+            reasoning=reasoning,
+            model=model,
+            extra={"mode": "warmup", "usage": (result or {}).get("usage")},
+        )
+        logger.info("Local LLM warmup done latency=%.3fs", time.perf_counter() - t0)
 
     @property
     def ready(self) -> bool:
@@ -209,8 +206,11 @@ class ModelLoader:
 
     def generate(self, messages: list[dict[str, str]], config: AppConfig | None = None) -> str:
         from .prompt import STYLE_RENDERER_SYSTEM
-        protected = any(m.get("role") == "system" and (RULES in m["content"] or m["content"] == STYLE_RENDERER_SYSTEM)
-                        for m in messages)
+
+        check_context = any(
+            m.get("role") == "system" and (RULES in m["content"] or m["content"] == STYLE_RENDERER_SYSTEM)
+            for m in messages
+        )
         started = time.time()
         cfg = config or self._config
         if cfg is None:
@@ -230,10 +230,12 @@ class ModelLoader:
             "max_tokens": cfg.model.max_new_tokens,
         }
         model = cfg.model.gguf_path
+        attempted = False
         try:
             with self._lock:
-                if protected:
+                if check_context:
                     _check_context(self._llm, messages, cfg.model.max_new_tokens)
+                attempted = True
                 result = self._llm.create_chat_completion(
                     messages=messages,
                     max_tokens=cfg.model.max_new_tokens,
@@ -244,22 +246,13 @@ class ModelLoader:
                     **self._extra_completion_kwargs,
                 )
             message = (result or {}).get("choices", [{}])[0].get("message") or {}
-            content = str(message.get("content") or "")
+            raw_content = message.get("content")
             reasoning = message.get("reasoning_content") or ""
-            usage = (result or {}).get("usage") or {}
-            log_llm_exchange(
-                LlmPurpose.RENDERER,
-                protected=protected, started=started,
-                prompt=messages,
-                response=content,
-                reasoning=reasoning if str(reasoning).strip() else None,
-                model=model,
-                extra={**extra, "usage": usage},
-            )
         except Exception as exc:
             log_llm_exchange(
                 LlmPurpose.RENDERER,
-                protected=protected, started=started,
+                started=started,
+                style_stats=check_context and attempted,
                 prompt=messages,
                 response=None,
                 model=model,
@@ -267,12 +260,22 @@ class ModelLoader:
                 extra=extra,
             )
             raise
+        log_llm_exchange(
+            LlmPurpose.RENDERER,
+            started=started,
+            style_stats=check_context,
+            prompt=messages,
+            response=raw_content,
+            reasoning=reasoning,
+            model=model,
+            extra={**extra, "usage": (result or {}).get("usage")},
+        )
+        content = str(raw_content or "")
         cleaned = clean_model_output(content)
         logger.info(
-            "create_chat_completion sync done raw_chars=%d cleaned_chars=%d usage=%s",
+            "create_chat_completion sync done raw_chars=%d cleaned_chars=%d",
             len(content),
             len(cleaned),
-            usage,
         )
         return cleaned
 

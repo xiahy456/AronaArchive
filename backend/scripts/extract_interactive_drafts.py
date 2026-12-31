@@ -161,7 +161,7 @@ def _detail_response(message: str) -> str:
     boundary = body.find(CALL_ID_BOUNDARY)
     if boundary >= 0:
         body = body[:boundary]
-    return _normalize_field(body)
+    return NONE if body.strip() == "(empty)" else _normalize_field(body)
 
 
 def _detail_trace_id(message: str) -> str:

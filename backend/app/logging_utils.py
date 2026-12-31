@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -33,9 +34,9 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from .config import get_config
+from .config import AppConfig, get_config
 from .image_input import redact_image_fields
-from .style.inject import HEADER, RULES
+from .style.inject import failure_code
 
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 
@@ -100,6 +101,7 @@ _LLM_RESPONSE_LOGGER = "app.llm.response"
 _STYLE_STATS_LOGGER = "style.stats"
 _STYLE_STATS_FILE = "style.log"
 _STYLE_RESPONSE_LOGGER = "app.llm.response.style"
+_RESPONSE_LOGGERS = (_LLM_RESPONSE_LOGGER, _STYLE_RESPONSE_LOGGER)
 _SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 _SAFE_BATCH = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 _SAFE_CALL_ID = re.compile(r"^[0-9a-f]{12}$")
@@ -131,7 +133,7 @@ _trace: ContextVar[InteractionTrace | None] = ContextVar(
 )
 
 
-@dataclass
+@dataclass(slots=True)
 class InteractionTrace:
     trace_id: str = ""
     started_at: float = 0.0
@@ -141,7 +143,6 @@ class InteractionTrace:
     planner_json: str | None = None
     renderer_prompt: Any = None
     renderer_text: str | None = None
-    protected: bool = False
 
 
 def begin_trace(
@@ -167,14 +168,9 @@ def update_trace(**fields: Any) -> None:
     trace = _trace.get()
     if trace is None:
         return
-    if fields.get("protected"):
-        trace.protected = True
-        trace.request_json = trace.planner_prompt = trace.planner_json = trace.planner_reasoning = None
-        trace.renderer_prompt = trace.renderer_text = None
-    if trace.protected:
-        return
     for key, value in fields.items():
-        setattr(trace, key, value)
+        if key in InteractionTrace.__slots__:
+            setattr(trace, key, value)
 
 
 def reset_trace() -> None:
@@ -199,6 +195,14 @@ def pretty_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, indent=2)
 
 
+def _render_response(response: Any) -> str:
+    if response == "":
+        return "(empty)"
+    if isinstance(response, str) and not response.strip():
+        return json.dumps(response, ensure_ascii=False)
+    return pretty_json(response)
+
+
 def format_llm_exchange(
     *,
     title: str,
@@ -209,12 +213,9 @@ def format_llm_exchange(
 ) -> str:
     """Multi-line remote-LLM exchange, same indent style as interactive logs."""
     sections = [f"prompt:\n{pretty_json(prompt)}"]
-    reasoning_text = reasoning
-    if isinstance(reasoning, str):
-        reasoning_text = reasoning.strip() or None
-    if reasoning_text not in (None, ""):
-        sections.append(f"reasoning:\n{pretty_json(reasoning_text)}")
-    sections.append(f"response:\n{pretty_json(response)}")
+    if reasoning is not None and (not isinstance(reasoning, str) or reasoning.strip()):
+        sections.append(f"reasoning:\n{pretty_json(reasoning)}")
+    sections.append(f"response:\n{_render_response(response)}")
     if extra:
         for key, value in extra.items():
             if isinstance(value, bool):
@@ -234,6 +235,7 @@ def format_llm_response(
     response: Any,
     model: str | None = None,
     trace_id: str | None = None,
+    failure: str | None = None,
 ) -> str:
     """主日志中的单次 LLM response 记录，只带定位信息，不重复 prompt/reasoning。"""
     header = f"llm response purpose={purpose.value} call_id={call_id}"
@@ -241,24 +243,16 @@ def format_llm_response(
         header += f" model={model}"
     if trace_id:
         header += f" trace_id={trace_id}"
-    rendered = "(empty)" if response == "" else pretty_json(response)
-    return f"{header}\nresponse:\n{rendered}"
-
-
-def _error_text(error: BaseException | str) -> str:
-    text = str(error).strip()
-    if text:
-        return text
-    if isinstance(error, BaseException):
-        return type(error).__name__
-    return "unknown error"
+    if failure:
+        header += f" error={failure}"
+    return f"{header}\nresponse:\n{_render_response(response)}"
 
 
 def format_llm_failure(
     *,
     purpose: LlmPurpose,
     call_id: str,
-    error: BaseException | str,
+    failure: str,
     model: str | None = None,
     trace_id: str | None = None,
 ) -> str:
@@ -267,7 +261,7 @@ def format_llm_failure(
         header += f" model={model}"
     if trace_id:
         header += f" trace_id={trace_id}"
-    return f"{header}\nerror: {_error_text(error)}"
+    return f"{header}\nerror: {failure}"
 
 
 def _safe_token(value: Any) -> str:
@@ -282,27 +276,62 @@ def _safe_style_batch(value: Any) -> str | int | None:
     return None
 
 
+_USAGE_COUNTS = frozenset({
+    "prompt_tokens", "completion_tokens", "total_tokens", "input_tokens", "output_tokens",
+    "prompt_cache_hit_tokens", "prompt_cache_miss_tokens", "cached_tokens", "reasoning_tokens",
+    "audio_tokens", "text_tokens", "image_tokens", "accepted_prediction_tokens", "rejected_prediction_tokens",
+})
+_USAGE_DETAILS = frozenset({
+    "prompt_tokens_details", "completion_tokens_details", "input_tokens_details", "output_tokens_details",
+})
+_STYLE_COUNTS = (
+    "http_status", "version", "progress", "changed", "habits", "chars", "tokens_est", "anchors",
+    "anchor_chars", "anchor_tokens_est", "personal_anchors", "personal_anchor_chars",
+    "personal_anchor_tokens_est", "prompt_tokens", "completion_tokens", "total_tokens",
+    "generation", "pending", "failed", "attempts", "queue_age_ms",
+)
+
+
 def _safe_usage(value: Any, *, depth: int = 0) -> dict[str, Any] | None:
     """只保留有限整数用量，避免把服务任意扩展字段带入日志。"""
     if not isinstance(value, dict) or depth > 2:
         return None
     result: dict[str, Any] = {}
     for key, item in value.items():
-        if not isinstance(key, str) or not _SAFE_TOKEN.fullmatch(key):
-            continue
-        if type(item) is int and item >= 0:
+        if key in _USAGE_COUNTS and type(item) is int and item >= 0:
             result[key] = item
-        elif isinstance(item, dict):
+        elif key in _USAGE_DETAILS and isinstance(item, dict):
             nested = _safe_usage(item, depth=depth + 1)
             if nested:
                 result[key] = nested
     return result or None
 
 
+def _llm_log_fields(extra: dict[str, Any] | None) -> dict[str, Any]:
+    """通用调用只取请求参数和用量。编号、用途、错误信息均由日志入口提供。"""
+    if not isinstance(extra, dict):
+        return {}
+    fields: dict[str, Any] = {}
+    for key, allowed in (("mode", ("generate", "warmup")), ("thinking", ("enabled", "disabled"))):
+        if isinstance(extra.get(key), str) and extra[key] in allowed:
+            fields[key] = extra[key]
+    for key in ("temperature", "read_timeout_sec", "elapsed_ms"):
+        value = extra.get(key)
+        if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+            fields[key] = value
+    budget = extra.get("max_tokens")
+    if type(budget) is int and budget >= 0:
+        fields["max_tokens"] = budget
+    usage = _safe_usage(extra.get("usage"))
+    if usage:
+        fields["usage"] = usage
+    return fields
+
+
 def _style_log_fields(extra: dict[str, Any] | None) -> dict[str, Any]:
     if not isinstance(extra, dict):
         return {}
-    result: dict[str, Any] = {}
+    result = _llm_log_fields(extra)
     for key in ("task", "thinking", "finish_reason", "status", "reason"):
         token = _safe_token(extra.get(key))
         if token:
@@ -313,24 +342,15 @@ def _style_log_fields(extra: dict[str, Any] | None) -> dict[str, Any]:
     batch = _safe_style_batch(extra.get("batch"))
     if batch is not None:
         result["batch"] = batch
-    for key in (
-        "max_tokens", "read_timeout_sec", "elapsed_ms", "http_status", "temperature",
-        "version", "progress", "changed", "habits", "chars", "tokens_est", "anchors",
-        "anchor_chars", "anchor_tokens_est", "personal_anchors", "personal_anchor_chars",
-        "personal_anchor_tokens_est", "prompt_tokens", "completion_tokens", "total_tokens",
-    ):
+    for key in _STYLE_COUNTS:
         value = extra.get(key)
-        if key.endswith("_sec") or key in {"elapsed_ms", "temperature"}:
-            if type(value) in (int, float) and math.isfinite(value) and value >= 0:
-                result[key] = round(float(value), 3)
-        elif type(value) is int and value >= 0:
+        if type(value) is int and value >= 0:
             result[key] = value
     evidence = extra.get("evidence")
     if isinstance(evidence, (list, tuple)):
         result["evidence"] = [item for item in evidence[:100] if type(item) is int]
-    usage = _safe_usage(extra.get("usage"))
+    usage = result.get("usage")
     if usage:
-        result["usage"] = usage
         for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
             if key in usage and key not in result:
                 result[key] = usage[key]
@@ -348,13 +368,12 @@ def _style_outcome(error: Any, fields: dict[str, Any]) -> tuple[str, str]:
     return status, reason
 
 
-def log_style_event(task: str, *, started: float | None = None, error=None, **metrics) -> None:
+def log_style_event(
+    task: str, *, started: float | None = None, ended: float | None = None, error=None, **metrics
+) -> None:
     """只接受内部枚举和数值。未知参数、异常消息、模型返回的私有字段都不格式化。"""
-    logger = logging.getLogger(_STYLE_STATS_LOGGER)
-    logger.propagate = False
-    if not logger.handlers:
-        logger.addHandler(logging.NullHandler())
-    now = time.time()
+    logger = _isolated_logger(_STYLE_STATS_LOGGER)
+    now = time.time() if ended is None else ended
     allowed = {"publish", "snapshot", "reset", "restore", "reconcile", "pause", "resume",
                "planner", "thought", "renderer", "style", "init", "upgrade", "feedback",
                "discover", "verify", "migration", "reject", "gap"}
@@ -362,27 +381,16 @@ def log_style_event(task: str, *, started: float | None = None, error=None, **me
     status, reason = _style_outcome(error, fields)
     if status not in {"ok", "error", "cancelled"}:
         status = "error" if error is not None else "ok"
-    if not reason and error is not None:
-        reason = type(error).__name__ if isinstance(error, Exception) else "unavailable"
-    row = dict(task=task if task in allowed else "unknown", start=started or now, end=now,
-               elapsed_ms=round((now - (started or now)) * 1000, 2), status=status)
-    if error is not None or reason:
-        row["reason"] = reason if _SAFE_TOKEN.fullmatch(reason) else "unavailable"
-    if fields.get("call_id"):
-        row["call_id"] = fields["call_id"]
-    for k in ("batch", "progress", "changed", "version", "generation", "habits", "chars", "tokens_est",
-              "anchors", "anchor_chars", "anchor_tokens_est", "personal_anchors", "personal_anchor_chars",
-              "personal_anchor_tokens_est", "prompt_tokens", "completion_tokens", "total_tokens",
-              "max_tokens", "thinking", "pending", "failed", "attempts", "queue_age_ms"):
-        if k == "thinking":
-            if fields.get(k) in ("enabled", "disabled", "unknown"):
-                row[k] = fields[k]
-        elif k == "batch":
-            batch = _safe_style_batch(metrics.get(k))
-            if batch is not None:
-                row[k] = batch
-        elif type(metrics.get(k)) is int:
-            row[k] = metrics[k]
+    start = now if started is None else started
+    row = dict(task=task if task in allowed else "unknown", start=start, end=now,
+               elapsed_ms=round(max(0, now - start) * 1000, 2), status=status)
+    if reason:
+        row["reason"] = reason
+    for key in ("call_id", "batch", "max_tokens", *_STYLE_COUNTS):
+        if key in fields:
+            row[key] = fields[key]
+    if fields.get("thinking") in ("enabled", "disabled", "unknown"):
+        row["thinking"] = fields["thinking"]
     if isinstance(metrics.get("evidence"), (list, tuple)):
         row["evidence"] = [n for n in metrics["evidence"] if type(n) is int]
     logger.info("%s", json.dumps(row, ensure_ascii=False, separators=(",", ":")))
@@ -420,13 +428,7 @@ def format_style_response(
             header += f" {key}={value}"
     if response is None:
         return header
-    if response == "":
-        rendered = "(empty)"
-    elif isinstance(response, str) and not response.strip():
-        rendered = json.dumps(response, ensure_ascii=False)
-    else:
-        rendered = pretty_json(response)
-    return f"{header}\nresponse:\n{rendered}"
+    return f"{header}\nresponse:\n{_render_response(response)}"
 
 
 def format_style_detail(
@@ -507,14 +509,13 @@ def log_style_input(task: str, block: str, anchors: str = "", version: int | Non
                     personal_anchors=0, personal_anchor_chars=0, personal_anchor_tokens_est=0)
 
 
-def _has_style_material(prompt: Any) -> bool:
-    if isinstance(prompt, str):
-        return HEADER in prompt or RULES in prompt
-    if isinstance(prompt, (tuple, list)):
-        return any(_has_style_material(part) for part in prompt)
-    if isinstance(prompt, dict):
-        return any(_has_style_material(prompt.get(key)) for key in ("messages", "content", "text"))
-    return False
+def _isolated_logger(name: str) -> logging.Logger:
+    """未配置文件时也不向 root、控制台或 lastResort 泄漏模型内容。"""
+    logger = logging.getLogger(name)
+    logger.propagate = False
+    if not logger.handlers:
+        logger.addHandler(logging.NullHandler())
+    return logger
 
 
 def _log_style_call(
@@ -532,16 +533,11 @@ def _log_style_call(
 ) -> str:
     trace_id = trace.trace_id if trace is not None else ""
     fields = _style_log_fields(extra)
+    if response is None and error is None:
+        fields.update(status="error", reason="missing_response")
+        error = "missing_response"
     status, reason = _style_outcome(error, fields)
-    failed_error = error
-    if (failed_error is not None or response is None) and not reason:
-        failed_error = failed_error or status
-        reason = _safe_token(str(failed_error)) or "error"
-    detail_logger = logging.getLogger(f"llm.{LlmPurpose.STYLE.value}")
-    if not detail_logger.handlers:
-        detail_logger.addHandler(logging.NullHandler())
-    detail_logger.setLevel(logging.INFO)
-    detail_logger.propagate = False
+    detail_logger = _isolated_logger(f"llm.{LlmPurpose.STYLE.value}")
     detail = format_style_detail(
         title=title or _LLM_TITLES[LlmPurpose.STYLE],
         prompt=prompt,
@@ -549,28 +545,24 @@ def _log_style_call(
         reasoning=reasoning,
         model=model,
         extra=fields,
-        error=failed_error,
+        error=error,
         call_id=call_id,
     )
-    if failed_error is None:
+    if error is None:
         detail_logger.info("%s", detail)
     else:
         detail_logger.error("%s", detail)
 
-    response_logger = logging.getLogger(_STYLE_RESPONSE_LOGGER)
-    if not response_logger.handlers:
-        response_logger.addHandler(logging.NullHandler())
-    response_logger.setLevel(logging.INFO)
-    response_logger.propagate = False
+    response_logger = _isolated_logger(_STYLE_RESPONSE_LOGGER)
     main_record = format_style_response(
         call_id=call_id,
         response=response,
         model=model,
         trace_id=trace_id,
         extra=fields,
-        error=failed_error,
+        error=error,
     )
-    if failed_error is None:
+    if error is None:
         response_logger.info("%s", main_record)
     else:
         response_logger.warning("%s", main_record)
@@ -584,7 +576,7 @@ def _log_style_call(
     log_style_event(
         LlmPurpose.STYLE.value,
         started=started,
-        error=failed_error,
+        error=error,
         **metrics,
     )
     return call_id
@@ -600,17 +592,20 @@ def log_llm_exchange(
     extra: dict[str, Any] | None = None,
     error: BaseException | str | None = None,
     title: str | None = None,
-    protected: bool = False,
+    style_stats: bool = False,
     started: float | None = None,
     call_id: str | None = None,
 ) -> str:
-    """Style 按实际用途记明细；其他带习惯材料的调用保留元数据隔离。"""
+    """按调用用途写明细和主日志；实际使用习惯的调用另计一次完成统计。"""
     if not isinstance(purpose, LlmPurpose):
         purpose = LlmPurpose(purpose)
+    if isinstance(prompt, dict):
+        prompt = prompt.get("messages")
     trace = current_trace()
+    call_id = call_id or uuid.uuid4().hex[:12]
     if purpose == LlmPurpose.STYLE:
         return _log_style_call(
-            call_id=call_id or uuid.uuid4().hex[:12],
+            call_id=call_id,
             prompt=prompt,
             response=response,
             reasoning=reasoning,
@@ -621,19 +616,15 @@ def log_llm_exchange(
             started=started,
             trace=trace,
         )
-    call_id = call_id or uuid.uuid4().hex[:12]
-    if protected or (trace and trace.protected) or _has_style_material(prompt):
-        usage = (extra or {}).get("usage")
-        metrics = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")} if isinstance(usage, dict) else {}
-        log_style_event(purpose.value, started=started, error=error, **metrics)
-        return call_id
+    ended = time.time()
     trace_id = trace.trace_id if trace is not None else ""
-    if isinstance(reasoning, str):
-        reasoning_text = reasoning.strip()
-    elif reasoning is None:
-        reasoning_text = ""
-    else:
-        reasoning_text = str(reasoning).strip()
+    failed = error is not None or response is None
+    fields = _llm_log_fields(extra)
+    if started is not None:
+        fields["elapsed_ms"] = round(max(0, ended - started) * 1000, 2)
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if type(status) is int and 100 <= status <= 599:
+        fields["http_status"] = status
 
     metadata: dict[str, Any] = {
         "call_id": call_id,
@@ -643,51 +634,37 @@ def log_llm_exchange(
         metadata["model"] = model
     if trace_id:
         metadata["trace_id"] = trace_id
-    if error is not None:
-        metadata["error"] = _error_text(error)
-    if extra:
-        metadata.update(extra)
+    failure = failure_code(error) if failed else None
+    if failure:
+        metadata["error"] = failure
+    metadata.update(fields)
 
     message = format_llm_exchange(
         title=title or _LLM_TITLES[purpose],
         prompt=redact_image_fields(prompt),
         response=response,
-        reasoning=reasoning_text or _NONE,
+        reasoning=reasoning if isinstance(reasoning, str) and reasoning.strip() else _NONE,
         extra=metadata,
     )
-    detail_logger = logging.getLogger(f"llm.{purpose.value}")
-    # 详细 prompt/reasoning 只属于分类文件；即使尚未 configure_logging 也不得漏到 root/lastResort。
-    if not detail_logger.handlers:
-        detail_logger.addHandler(logging.NullHandler())
-    detail_logger.setLevel(logging.INFO)
-    detail_logger.propagate = False
-    if error is None:
-        detail_logger.info("%s", message)
-    else:
-        detail_logger.error("%s", message)
+    detail_logger = _isolated_logger(f"llm.{purpose.value}")
+    detail_logger.log(logging.ERROR if failed else logging.INFO, "%s", message)
 
-    response_logger = logging.getLogger(_LLM_RESPONSE_LOGGER)
-    if response is not None:
-        response_logger.info(
-            "%s",
-            format_llm_response(
-                purpose=purpose,
-                call_id=call_id,
-                response=response,
-                model=model,
-                trace_id=trace_id,
-            ),
-        )
-    if error is not None:
-        response_logger.warning(
-            "%s",
-            format_llm_failure(
-                purpose=purpose,
-                call_id=call_id,
-                error=error,
-                model=model,
-                trace_id=trace_id,
-            ),
+    response_logger = _isolated_logger(_LLM_RESPONSE_LOGGER)
+    common = dict(purpose=purpose, call_id=call_id, model=model, trace_id=trace_id)
+    if response is None:
+        record = format_llm_failure(failure=failure or "missing_response", **common)
+    else:
+        record = format_llm_response(response=response, failure=failure, **common)
+    response_logger.log(logging.WARNING if failed else logging.INFO, "%s", record)
+
+    if style_stats and purpose in (LlmPurpose.PLANNER, LlmPurpose.THOUGHT, LlmPurpose.RENDERER):
+        if isinstance(error, asyncio.CancelledError):
+            fields.update(status="cancelled", reason="cancelled")
+        elif response is None and error is None:
+            fields.update(status="error", reason="missing_response")
+        log_style_event(
+            purpose.value, call_id=call_id, started=started, ended=ended, error=error,
+            **fields,
         )
     return call_id
 
@@ -699,8 +676,6 @@ def format_interactive_log(
 ) -> str:
     """Multi-line interactive information block for one chat_response."""
     trace = current_trace()
-    if trace and trace.protected:
-        return f"interactive information: trace={trace.trace_id} style=protected"
     if elapsed is None:
         started = trace.started_at if trace is not None else 0.0
         elapsed = (time.perf_counter() - started) if started else 0.0
@@ -748,14 +723,14 @@ def _is_target_file_handler(handler: logging.Handler, log_path: Path) -> bool:
 
 
 class _MainFileFilter(logging.Filter):
-    """常规日志遵守 logging.level；真正的 Style 返回始终进入主文件，不进控制台。"""
+    """模型返回始终写入主文件，常规日志遵守 logging.level。"""
 
     def __init__(self, level: int) -> None:
         super().__init__()
         self.level = level
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if record.name == _STYLE_RESPONSE_LOGGER:
+        if record.name in _RESPONSE_LOGGERS:
             return record.levelno >= logging.INFO
         return record.levelno >= self.level
 
@@ -823,6 +798,24 @@ def _configure_isolated_logger(
     target_handler.maxBytes = config.logging.max_bytes
     target_handler.backupCount = config.logging.backup_count
     return target_handler
+
+
+def _bind_response_loggers(main_handler: logging.Handler | None) -> None:
+    """两个响应 logger 共用 root 的文件处理器，保留评测脚本挂接的监听器。"""
+    root = logging.getLogger()
+    for name in _RESPONSE_LOGGERS:
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.INFO)
+        logger.propagate = False
+        for handler in list(logger.handlers):
+            if handler is not main_handler and isinstance(handler, RotatingFileHandler) and (
+                handler in root.handlers or getattr(handler, _MANAGED_HANDLER, False)
+            ):
+                logger.removeHandler(handler)
+        if main_handler is not None and main_handler not in logger.handlers:
+            logger.addHandler(main_handler)
+        elif not logger.handlers:
+            logger.addHandler(logging.NullHandler())
 
 
 def configure_logging(config: AppConfig | None = None) -> Path:
@@ -916,14 +909,7 @@ def configure_logging(config: AppConfig | None = None) -> Path:
             _STYLE_STATS_LOGGER, stats_path, config=cfg, formatter=formatter
         )
 
-        response_logger = logging.getLogger(_STYLE_RESPONSE_LOGGER)
-        response_logger.setLevel(logging.INFO)
-        response_logger.propagate = False
-        for handler in list(response_logger.handlers):
-            if handler is not main_handler:
-                response_logger.removeHandler(handler)
-        if main_handler not in response_logger.handlers:
-            response_logger.addHandler(main_handler)
+        _bind_response_loggers(main_handler)
 
         # Keep app pipeline logs visible even if uvicorn tweaks root handlers later.
         for name in _APP_LOGGERS:
@@ -938,6 +924,8 @@ def configure_style_stats_logging(config: AppConfig | None = None) -> Path:
     formatter = logging.Formatter(_LOG_FORMAT)
     stats_path = cfg.logging_dir_abs_path / _STYLE_STATS_FILE
     with _LOG_LOCK:
+        # 同进程从完整日志切换到隔离评测时，也要解除旧的主文件和明细绑定。
+        shutdown_logging()
         cfg.logging_dir_abs_path.mkdir(parents=True, exist_ok=True)
         _configure_isolated_logger(
             _STYLE_STATS_LOGGER, stats_path, config=cfg, formatter=formatter
@@ -949,20 +937,18 @@ def shutdown_logging() -> None:
     """刷新并关闭本模块托管的处理器。用于独立脚本、测试及受控重启。"""
     with _LOG_LOCK:
         root = logging.getLogger()
+        _bind_response_loggers(None)
         names = [
             root,
             *(logging.getLogger(f"llm.{purpose.value}") for purpose in LlmPurpose),
             logging.getLogger(_STYLE_STATS_LOGGER),
         ]
-        response_logger = logging.getLogger(_STYLE_RESPONSE_LOGGER)
-        names.append(response_logger)
         managed: list[logging.Handler] = []
         for logger in names:
             for handler in list(logger.handlers):
                 if getattr(handler, _MANAGED_HANDLER, False):
                     if handler not in managed:
                         managed.append(handler)
-                if logger is response_logger or getattr(handler, _MANAGED_HANDLER, False):
                     logger.removeHandler(handler)
             if logger is not root and not logger.handlers:
                 logger.addHandler(logging.NullHandler())
@@ -975,16 +961,6 @@ def shutdown_logging() -> None:
                 handler.close()
             except Exception:
                 pass
-        # 清除非托管但共享到 Style 返回 logger 的引用。
-        for handler in list(response_logger.handlers):
-            response_logger.removeHandler(handler)
-            if getattr(handler, _MANAGED_HANDLER, False):
-                try:
-                    handler.close()
-                except Exception:
-                    pass
-        if not response_logger.handlers:
-            response_logger.addHandler(logging.NullHandler())
 
 
 def style_logging_ready() -> bool:
