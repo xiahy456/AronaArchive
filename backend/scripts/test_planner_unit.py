@@ -350,7 +350,7 @@ def main() -> None:
     assert "patch" not in inspect.signature(PlannerClient.plan).parameters
     assert "patch" not in inspect.signature(select_planner_system).parameters
     legacy_marker = "LEGACY_STANCE_PATCH_MARKER_4C2A"
-    preference = "老师希望被叫小老师。"
+    preference = "老师希望被叫Sensei。"
     state_msg = build_planner_user_message(
         user_text="在吗",
         history=[],

@@ -265,7 +265,7 @@ def test_parse_ignores_legacy_patch() -> None:
             **base,
             "personal_patch": {
                 "op": "set",
-                "text": "老师希望被叫小老师。",
+                "text": "老师希望被叫Sensei。",
                 "evidence": ["老师：你好"],
             },
         },
@@ -365,7 +365,7 @@ def test_store_legacy_migration() -> None:
     evidence3 = "[2026-09-03 12:00:00 面对面交流] 老师：和你做朋友很开心。"
     legacy = {
         "committed_stage": STAGE_FRIEND,
-        "personal_patch": f"老师希望被叫小老师。{marker}",
+        "personal_patch": f"老师希望被叫Sensei。{marker}",
         "days": [
             {
                 "date": "2026-09-01",

@@ -1468,7 +1468,7 @@ def test_thought_state_layer_not_patch() -> None:
     assert "patch" not in inspect.signature(second_hop_system).parameters
     now = _now()
     legacy_marker = "LEGACY_STANCE_PATCH_MARKER_7D1F"
-    preference = "老师希望被叫小老师。"
+    preference = "老师希望被叫Sensei。"
     state = _hop_state(now, ThoughtLedger())
     state.stance = StanceState.from_dict(
         {
