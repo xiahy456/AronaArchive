@@ -18,6 +18,10 @@
 
 - 当前后端的 Renderer 和 Generator 模型都处于开发阶段，存在非常大的问题。做关于回复质量的测试时只能使用远端 LLM 而不能使用本地的 Renderer 和 Generator 模型。
 
+- 在设计提示词时，需检查这次模型调用中，模型能接收到的内容（拼接进提示词中的内容）都是什么。与本次模型调用无关的内容不需要在提示词中提及，以防止误导模型。
+
+- 所有模型调用都需要配合相关的日志存储：后端日志中写入返回的 response，LLM 调用日志中写入提示词、reasoning 与 resonse。
+
 ## 不要碰
 
 - 不要提交 `backend/config.yaml`、客户端 `Config/config.json`、API Key、腾讯云密钥、`server.token`。模板是 `config.example.yaml` 与 `config.example.json`。

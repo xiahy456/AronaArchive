@@ -1,6 +1,6 @@
 # 原始对话存储与阿洛娜个性化学习
 
-本文是各阶段实施计划的设计依据。各阶段可以单独编写计划、实现、验收和回退。**[第一阶段：对话记录迁移到 SQLite](01-dialogue-sqlite.md) 已正式签收。** 服务器上的旧对话由部署者另行停服迁移。**[第二阶段：习惯存储与提示词接入](02-prompt-integration.md) 已正式签收（附两项已知例外，见[签收结论](02-prompt-integration-remote.md#签收结论与例外)）**，见[离线记录](02-prompt-integration-offline.md)和[远端记录](02-prompt-integration-remote.md)。第三至第六阶段仍为目标设计，当前不会自动学习或回填。
+本文是各阶段实施计划的设计依据。各阶段可以单独编写计划、实现、验收和回退。**[第一阶段：对话记录迁移到 SQLite](01-dialogue-sqlite.md) 已正式签收。** 服务器上的旧对话由部署者另行停服迁移。**[第二阶段：习惯存储与提示词接入](02-prompt-integration.md) 已正式签收（附两项已知例外，见[签收结论](02-prompt-integration-remote.md#签收结论与例外)）**，见[离线记录](02-prompt-integration-offline.md)和[远端记录](02-prompt-integration-remote.md)。下一步是第 2.5 阶段，验收后再进入第三阶段。当前不会自动学习或回填。
 
 ## 希望看到的变化
 
@@ -18,6 +18,7 @@
 
 1. [对话记录迁移到 SQLite](01-dialogue-sqlite.md)：手动迁移与便携包交付、启动检查、`clear_session` 新语义、QQ 分段时序、使用方改造、备份和回退。
 2. [习惯存储与提示词接入](02-prompt-integration.md)：建立 Style 独立配置、专用日志与命令行维护入口。先用手写资料验证 Planner、思考和最终台词。
+   - **[第 2.5 阶段：Style 模型思考开关与调用日志](02.5-style-thinking-logging.md)**：新增默认开启的 `style.thinking`，验证独立远端调用、主日志响应和 `llm-style.log` 明细。
 3. [明确反馈的自动学习](03-explicit-feedback.md)：自动识别并发布长期要求，另提供手动迁移 Memory V2 旧语言偏好的工具。
 4. [长期观察、持续修订与滑动复核](04-long-term-learning.md)：首次历史回填、日常增量学习和方案 C，学习隐含偏好、共同语言和相处共识。
 5. [个性化语气锚定](05-tone-anchors.md)：自动核验并按场景逐步替换静态示例，支持撤销和回退。
@@ -40,7 +41,7 @@
 
 - 原始对话迁入独立的 `backend/data/memory/dialogue.db`。`conversation.keep_forever: true` 默认永久保存；设为 `false` 才按 `retention_days: 500` 保留最近指定天数。两种模式都取消按 2048 条裁剪。见[配置、边界与旧数据处理](01-dialogue-sqlite.md)。
 - `clear_session` 只重置当前可见的对话上下文。永久删除原始记录和重置个性化学习分别由独立维护命令明确确认。断开连接保留历史。新 QQ 对话按接收、成功发送的实际交错顺序留存，发送成功沿用现有传输层标准。
-- `style.enabled` 与 `style.backfill_enabled` 均默认 `true`。Style 的地址、凭据和模型由用户独立填写，不继承 Planner 或 Memory V2 配置。首版人工维护通过命令行完成，学习流程不依赖 Qt 管理界面。
+- `style.enabled` 与 `style.backfill_enabled` 均默认 `true`。第 2.5 阶段新增独立的 `style.thinking`，缺省为 `true`，显式 `false` 关闭思考。Style 的地址、凭据和模型由用户独立填写，不继承 Planner 或 Memory V2 配置。首版人工维护通过命令行完成，学习流程不依赖 Qt 管理界面。
 - **原始记录保留时间、学习观察范围、习惯有效期、模型上下文窗口各自独立。** 永久保存不扩大 Planner 的历史窗口。清理旧对话不自动撤销仍然有效的长期要求。
 - 习惯正文直接使用自然语言。结构化字段只管理条目身份、来源、版本、证据和生效状态。语境、例外和适用分寸写进正文，交给模型理解。正文写关系、态度与表达倾向，不写成“先 X，再 Y”的步骤指令或动作清单；实测表明步骤式写法会被模型当成待办清单，导致完成即收束，详见[习惯书写方式](02-prompt-integration.md#1-用什么描述习惯)。避免按词频、称呼次数或模型自报的分数机械决策。
 - 全部生效习惯以同一份正文常驻 Planner 和思考模型。首版不做每轮筛选、向量检索、按长度截断、两份不同摘要或临时偏好覆盖。语气示例单独供 Planner 使用。仅在实际测得文本增长或运行成本成为问题后，再讨论选择策略。

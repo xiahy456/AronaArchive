@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from contextlib import closing
 from datetime import timedelta
 from types import SimpleNamespace
@@ -38,14 +37,13 @@ from app.stance.stance_schema import STAGES, StanceState
 from app.style.service import StyleService
 from eval_dialogue_delivery import exercise
 from eval_style_pairs import config_for
+from app.logging_utils import configure_style_stats_logging, shutdown_logging
 from test_thought_unit import _talk_state
 
 
 async def main(root):
-    logger = logging.getLogger("llm.style")
-    logger.setLevel(logging.INFO)
-    logger.addHandler(logging.FileHandler(root / "style.log", encoding="utf8"))
     cfg = config_for(root)
+    configure_style_stats_logging(cfg)
     client = ThoughtClient(cfg.planner, thought=cfg.life.thought)
     assert client.enabled
     cases = (
@@ -142,4 +140,7 @@ async def main(root):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(directory()))
+    try:
+        asyncio.run(main(directory()))
+    finally:
+        shutdown_logging()

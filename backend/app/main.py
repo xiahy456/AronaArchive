@@ -39,7 +39,7 @@ from .life.impulse import expire_stale_care
 from .life.journal import LifeJournal
 from .life.thought import PendingTrigger, ThoughtLedger, ThoughtStore
 from .life.thought.loop import run_thought_loop
-from .logging_utils import configure_logging
+from .logging_utils import configure_logging, shutdown_logging
 from .model_loader import get_model_loader
 from .orchestrator import Orchestrator
 from .planner import PlannerClient
@@ -323,7 +323,7 @@ def _build_app(config, conversations, history_context):
 
     @asynccontextmanager
     async def services(app: FastAPI):
-        log_path = configure_logging()
+        log_path = configure_logging(config)
         logger.info("Starting AronaArchive backend")
         logger.info("Logging to %s", log_path)
         if config.model.enabled:
@@ -419,6 +419,7 @@ def _build_app(config, conversations, history_context):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
                 await state.cancel_impulses()
+                shutdown_logging()
 
     app = FastAPI(title="AronaArchive Backend", lifespan=lifespan)
 
@@ -453,15 +454,18 @@ def main() -> None:
     _configure_stdio_utf8()
     configure_logging()
     ssl_certfile, ssl_keyfile = _ssl_files(config)
-    uvicorn.run(
-        app,
-        host=config.server.host,
-        port=config.server.port,
-        reload=False,
-        log_level="info",
-        ssl_certfile=ssl_certfile,
-        ssl_keyfile=ssl_keyfile,
-    )
+    try:
+        uvicorn.run(
+            app,
+            host=config.server.host,
+            port=config.server.port,
+            reload=False,
+            log_level="info",
+            ssl_certfile=ssl_certfile,
+            ssl_keyfile=ssl_keyfile,
+        )
+    finally:
+        shutdown_logging()
 
 
 def _ssl_files(config: AppConfig) -> tuple[str | None, str | None]:

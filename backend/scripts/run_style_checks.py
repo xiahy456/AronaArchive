@@ -27,66 +27,83 @@ import time
 from pathlib import Path
 
 from run_dialogue_checks import OFFLINE, REMOTE, ROOT, fingerprint, run
+from style_learning_paths import STAGES, stage_location
 
-BASE = ROOT.parent / ".temp/style-learning/02"
-MODES = {
-    "baseline": ["test_style_baseline_unit.py"],
-    "offline": [
+
+def modes(stage: str) -> dict[str, list[str]]:
+    offline = [
         *OFFLINE,
         "test_renderer_disabled.py",
         *sorted(
             p.name
             for pattern in ("test_dialogue_*_unit.py", "test_style_*_unit.py")
             for p in (ROOT / "scripts").glob(pattern)
-            if p.name not in OFFLINE
+            if p.name not in OFFLINE and not (stage == "02" and p.name == "test_style_client_unit.py")
         ),
-    ],
-    "renderer": ["check_dialogue_renderer.py", "check_style_renderer.py"],
-    "portable": ["check_dialogue_portable.py"],
-    "remote": [*REMOTE, "eval_style_pairs.py", "eval_style_thought.py", "eval_style_replay.py"],
-    "blind": ["eval_style_blind.py"],
-}
+    ]
+    remote = [*REMOTE, "eval_style_pairs.py", "eval_style_thought.py", "eval_style_replay.py"]
+    if stage == "02.5":
+        remote.append("eval_style_thinking.py")
+    return {
+        "baseline": ["test_style_baseline_unit.py"],
+        "offline": offline,
+        "renderer": ["check_dialogue_renderer.py", "check_style_renderer.py"],
+        "portable": ["check_dialogue_portable.py"],
+        "remote": remote,
+        "blind": ["eval_style_blind.py"],
+    }
 
 
-def location(run_id, mode):
-    if not run_id.replace("-", "").replace("_", "").isalnum():
-        raise ValueError("非法编号")
-    path = BASE / run_id / mode
-    if path.resolve() != path:
-        raise ValueError("拒绝目录别名")
-    return path
+def location(run_id, mode, stage="02"):
+    return stage_location(run_id, mode, stage)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=MODES)
+    parser.add_argument("mode", choices=("baseline", "offline", "renderer", "portable", "remote", "blind"))
+    parser.add_argument("--stage", choices=STAGES, default="02")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--source-run-id", default="")
     parser.add_argument("--only", nargs="+")
     parser.add_argument("--holdout", action="store_true", help="仅生成角色一致性追加样本")
     args = parser.parse_args()
-    dest = location(args.run_id, args.mode)
-    scripts = args.only or MODES[args.mode]
+    modes_for_stage = modes(args.stage)
+    try:
+        dest = location(args.run_id, args.mode, args.stage)
+    except ValueError as exc:
+        parser.error(str(exc))
+    scripts = args.only or modes_for_stage[args.mode]
     if args.holdout:
         if args.mode != "remote" or args.only:
             parser.error("--holdout 仅与独立 remote 模式一起使用")
         scripts = ["eval_style_pairs.py"]
-    if set(scripts) - set(MODES[args.mode]):
+    if set(scripts) - set(modes_for_stage[args.mode]):
         parser.error("指定脚本不属于该模式")
     pairs = None
     if args.mode == "blind":
-        pairs = location(args.source_run_id, "remote") / "eval_style_pairs"
+        try:
+            pairs = location(args.source_run_id, "remote", args.stage) / "eval_style_pairs"
+        except ValueError as exc:
+            parser.error(str(exc))
         if not (pairs / "results.jsonl").exists():
             parser.error("缺少远端配对结果")
-    dest.mkdir(parents=True, exist_ok=False)
+    try:
+        dest.mkdir(parents=True, exist_ok=False)
+    except FileExistsError:
+        parser.error("运行编号目录已存在")
     before = fingerprint()
     version = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     report = [
-        f"# {args.mode} · {args.run_id}",
+        f"# {args.stage} · {args.mode} · {args.run_id}",
         f"{version}，Python {sys.version.split()[0]}，SQLite {sqlite3.sqlite_version}，{time.tzname}",
         f"启动前摘要：{before}",
     ]
     failed = False
+    arguments: tuple[str, ...] = ()
+    if args.holdout:
+        arguments = ("--holdout",)
+    elif args.mode == "blind" and args.stage == "02.5":
+        arguments = ("--scores-only",)
     for script in scripts:
         start = time.monotonic()
         code = run(
@@ -94,7 +111,8 @@ def main():
             dest / Path(script).stem,
             args.mode in {"remote", "blind"},
             pairs_dir=pairs,
-            arguments=("--holdout",) if args.holdout else (),
+            arguments=arguments,
+            extra_env={"ARONA_STYLE_STAGE": args.stage},
         )
         line = f"- python scripts/{script}：退出码 {code}，{time.monotonic() - start:.2f}s"
         print(line, flush=True)

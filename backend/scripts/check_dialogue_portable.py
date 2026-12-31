@@ -88,7 +88,10 @@ def build(dest):
     cfg = yaml.safe_load((build_dir / "config.yaml").read_text(encoding="utf-8-sig"))
     for key in ("server", "napcat", "planner", "memory_v2", "conversation", "style"):
         assert cfg[key] == template[key], key
-    assert cfg["style"] == dict(enabled=True, backfill_enabled=True, base_url="", api_key="", model="")
+    assert cfg["style"] == dict(
+        enabled=True, backfill_enabled=True, thinking=True, base_url="", api_key="", model=""
+    )
+    assert "thinking" in template["style"] and template["style"]["thinking"] is True
     pkg = dest / "解压 后端"
     archive = dest / "portable.zip"
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z:

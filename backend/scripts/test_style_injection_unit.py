@@ -44,6 +44,8 @@ from app.logging_utils import (
     format_interactive_log,
     log_llm_exchange,
     reset_trace,
+    shutdown_logging,
+    update_trace,
 )
 from app.planner.client import PlannerClient
 from app.planner.prompts import TurnContext, build_thought_motive_block
@@ -137,20 +139,48 @@ async def clients(root):
         thought = ThoughtClient(cfg.planner)
         assert await thought.complete(SNAP.block, system=RULES)
         assert len(seen) == 26
-    for _ in range(20):
+    # 先核对真实 Planner/思考收到习惯时：调用用途仍是原用途，不写 Style 请求明细或响应。
+    for file in (root / "logs").iterdir():
+        if not file.is_file():
+            continue
+        text = file.read_text(encoding="utf8")
+        assert all(marker not in text for marker in (*SENTINELS, RAW, PRIVATE, SECRET)), file
+    style_prompt = "STYLE_CALL_PROMPT_911"
+    style_reasoning = "STYLE_CALL_REASONING_912"
+    style_response = "STYLE_CALL_RESPONSE_913"
+    begin_trace(trace_id="style-injection-trace")
+    update_trace(protected=True)
+    for i in range(20):
         log_llm_exchange(
             LlmPurpose.STYLE,
-            prompt=RAW,
-            response=SNAP.block,
-            reasoning=PRIVATE,
-            model=SECRET,
-            extra={"headers": SECRET},
-            error=ValueError(RAW),
+            prompt=[{"role": "user", "content": style_prompt + f"_{i}"}],
+            response=style_response + f"_{i}",
+            reasoning=style_reasoning + f"_{i}",
+            model="style-log-model",
+            extra={"task": "injection_probe", "headers": SECRET, "authorization": SECRET, "status": "ok"},
         )
-    assert list((root / "logs").glob("style.log.*"))
-    for file in (root / "logs").iterdir():
+    reset_trace()
+    shutdown_logging()
+    logs = root / "logs"
+    assert list(logs.glob("style.log.*"))
+    assert list(logs.glob("llm-style.log.*"))
+    assert list(logs.glob("arona-backend.log.*"))
+    main_text = "\n".join(path.read_text(encoding="utf8") for path in sorted(logs.glob("arona-backend.log*")))
+    detail_text = "\n".join(path.read_text(encoding="utf8") for path in sorted(logs.glob("llm-style.log*")))
+    stats_text = "\n".join(path.read_text(encoding="utf8") for path in sorted(logs.glob("style.log*")))
+    assert all(marker not in main_text for marker in (style_prompt, style_reasoning, SECRET, *SENTINELS))
+    assert style_response in main_text
+    assert all(marker not in stats_text for marker in (style_prompt, style_reasoning, style_response, SECRET, *SENTINELS))
+    assert all(marker in detail_text for marker in (style_prompt, style_reasoning, style_response))
+    assert SECRET not in detail_text and all(marker not in detail_text for marker in (*SENTINELS, RAW, PRIVATE))
+    for file in logs.iterdir():
+        if file.name.startswith(("arona-backend.log", "llm-style.log", "style.log")):
+            continue
         text = file.read_text(encoding="utf8")
-        assert all(marker not in text for marker in (*SENTINELS, RAW, SECRET, PRIVATE)), file
+        assert all(
+            marker not in text
+            for marker in (style_prompt, style_reasoning, style_response, SECRET, *SENTINELS, RAW, PRIVATE)
+        ), file
 
 
 async def hops(root):

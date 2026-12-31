@@ -1,6 +1,6 @@
 # 第二阶段：习惯存储与提示词接入
 
-[上一阶段](01-dialogue-sqlite.md) · [总览](README.md) · [共用验收规范](testing.md) · [下一阶段](03-explicit-feedback.md)
+[上一阶段](01-dialogue-sqlite.md) · [总览](README.md) · [共用验收规范](testing.md) · [下一阶段：2.5](02.5-style-thinking-logging.md)
 
 实施记录：[维护说明](../../backend/README.md#style) · [离线与恢复演练](02-prompt-integration-offline.md) · [远端评测与待复核项](02-prompt-integration-remote.md)。回复质量仅评测远端 LLM，本地 Renderer 和 Generator 只保留运行记录。
 
@@ -77,6 +77,8 @@ style:
 重置个性化学习需单独确认。清除习惯、观察、锚定、版本、候选、缓存及待发布结果，保留防止重复学习的必要进度标记，记录重置时的原始对话库标识和最高已提交序号。首次回填、补跑、抽样与复核都要遵守该起点，过期任务不得重新发布。原始对话与 Memory V2 保留。`clear_session` 不触发此操作。
 
 ### Style 专用日志
+
+以下为第二阶段签收时的统计日志约定。后续 Style 模型的远端请求、主日志响应和 `llm-style.log` 明细按[第 2.5 阶段](02.5-style-thinking-logging.md)执行；`style.log` 继续只记录统计信息。
 
 在 [logging_utils.py](../../backend/app/logging_utils.py) 接入独立用途与轮转文件，建议为日志目录下的 `style.log`。记录任务类型、批次、起止时间、处理进度、证据 ID、变更数量、版本、耗时、token 用量及脱敏失败原因。分别统计习惯正文和锚定的条数、字符与输入增量。
 

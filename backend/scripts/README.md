@@ -25,7 +25,9 @@ conda activate shittim-chest   # 或你的后端环境
 
 多批次合并选择 40 组独立人工复核题可运行 `python scripts/build_style_review.py`。默认读取本阶段隔离评测结果并写入仓库 `.temp/style-learning/02/stage-review-final/`。只把 `review.md` 交给评阅者；同目录 `private/` 和 `stage-review.superseded/` 归档含来源与评分映射，留在本机。输出目录已存在时脚本会拒绝覆盖。揭盲使用 `python scripts/eval_style_blind.py --reveal <review.md>`。`python scripts/test_style_review_unit.py` 检查 40 组数量、场景覆盖和未填写评分拒绝揭盲。
 
-从 `backend/` 运行 `python scripts/run_style_checks.py offline --run-id verify02`，`baseline` 可单独比较空资料请求，`portable` 验证解压运行。`renderer` 只记录本地兼容性，回复质量评测仅使用远端 `remote` 与 `blind`。后两者使用本机 API，会产生费用，命令和结果说明见[离线记录](../../docs/style-learning/02-prompt-integration-offline.md)与[远端记录](../../docs/style-learning/02-prompt-integration-remote.md)。所有产物位于仓库 `.temp/style-learning/02/`。
+从 `backend/` 运行 `python scripts/run_style_checks.py offline --run-id verify02`，`baseline` 可单独比较空资料请求，`portable` 验证解压运行。`renderer` 只记录本地兼容性，回复质量评测仅使用远端 `remote` 与 `blind`。后两者使用本机 API，会产生费用，命令和结果说明见[离线记录](../../docs/style-learning/02-prompt-integration-offline.md)与[远端记录](../../docs/style-learning/02-prompt-integration-remote.md)。产物位于仓库 `.temp/style-learning/02/`。
+
+第 2.5 阶段命令加 `--stage 02.5`，产物改在 `.temp/style-learning/02.5/<运行编号>/`，旧命令默认仍为 `02`。离线包含新增配置、客户端、日志和注入测试；真实 Style 探针 `python scripts/run_style_checks.py remote --stage 02.5 --run-id probe025 --only eval_style_thinking.py` 仅用 `config.yaml` 的 `style` 连接，在内存切换思考，读取不含真实数据的固定正反例，并核对实际请求、返回及三份日志。该命令产生真实 API 费用。默认/显式开启思考读取超时为 240 秒，显式关闭为 60 秒。`blind` 在 02.5 仅输出模型自动评分，不生成人工评阅表；普通启动、维护命令与聊天回归不调用 Style API。
 
 `python scripts/eval_style_tone.py --run-id tone04` 是单独的 30 个恋人 Planner 语气对照（A 原提示词 / B 新提示词加无关习惯 / C 新提示词加对应习惯；无 Renderer、独立思考循环、记忆和知识库；开启 Planner 自身 thinking 并保留响应中的 `reasoning_content`）。需要先设置 `ARONA_CHECK_DIR` 指向本阶段隔离根目录；使用本机 `planner` 配置，不写真实日志，结果位于 `.temp/style-learning/02/tone-test/<编号>/results.json`；30 条完整对照与 reasoning 见[表达风格 ABC 对照](../../docs/style-learning/02-prompt-integration-tone-comparison.md)。
 

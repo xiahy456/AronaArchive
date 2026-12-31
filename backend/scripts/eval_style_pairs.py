@@ -22,7 +22,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import logging
 import random
 from collections import defaultdict
 from contextlib import ExitStack, closing
@@ -33,7 +32,7 @@ from unittest.mock import patch
 from style_fixtures import NOW, ROOT, cases, directory, seed, holdout
 from app.config import BACKEND_DIR, load_config
 from app.conversation import ConversationManager
-from app.logging_utils import reset_trace
+from app.logging_utils import configure_style_stats_logging, reset_trace, shutdown_logging
 from app.memory_v2 import MemoryV2
 from app.napcat import NapcatLink
 from app.orchestrator import Orchestrator
@@ -190,10 +189,8 @@ def rescore(root):
 
 
 async def main(root, *, extra=False):
-    # 对照组不需要保留任何响应日志，避免意外归档模型私有字段。
-    logger = logging.getLogger("llm.style")
-    logger.setLevel(logging.INFO)
-    logger.addHandler(logging.FileHandler(root / "style.log", encoding="utf8"))
+    # 对照组只保留 Style 运行统计，不启用完整明细，避免归档模型私有字段。
+    configure_style_stats_logging(config_for(root))
     rng = random.Random(20261231)
     jobs = []
     dataset = list(holdout() if extra else cases())
@@ -237,4 +234,7 @@ if __name__ == "__main__":
     if args.rescore:
         rescore(args.rescore)
     else:
-        asyncio.run(main(directory(), extra=args.holdout))
+        try:
+            asyncio.run(main(directory(), extra=args.holdout))
+        finally:
+            shutdown_logging()

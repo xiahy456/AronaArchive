@@ -29,6 +29,7 @@ from pathlib import Path
 import httpx
 
 from style_fixtures import ROOT, NOW, cases, directory, holdout
+from style_learning_paths import ensure_stage_path
 from app.config import BACKEND_DIR, load_config
 from app.stance.stance_schema import STAGES
 from eval_dialogue_blind import AXES, LABELS, parse_vote, decode
@@ -82,8 +83,7 @@ def _fields(text):
 
 
 def samples(source):
-    if not source.resolve().is_relative_to(ROOT.parent / ".temp/style-learning/02"):
-        raise ValueError("仅允许本阶段合成结果")
+    ensure_stage_path(source)
     dataset = json.loads((source / "cases.json").read_text(encoding="utf8"))
     extra = dataset == list(holdout())
     if not extra and dataset != list(cases()):
@@ -149,7 +149,7 @@ def scores(rows):
     }
 
 
-async def main(source, root):
+async def main(source, root, *, scores_only=False):
     assert BACKEND_DIR == ROOT and (ROOT / "config.yaml").is_file()
     api = load_config(ROOT / "config.yaml").planner
     assert api.enabled and api.api_key and not api.api_key.startswith("YOUR_")
@@ -203,6 +203,9 @@ async def main(source, root):
         raise RuntimeError("存在未成功的评分，不能签收")
     report = scores(rows)
     (root / "scores.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf8")
+    if scores_only:
+        print(len(rows), "组完成辅助评分；自动评分模式不生成人工评阅表")
+        return
     required, rest = [], []
     for row, (_, visible) in zip(rows, pairs, strict=True):
         risky = (
@@ -236,9 +239,7 @@ async def main(source, root):
 
 def reveal(review):
     """离线验证盲评条目与编号，按原来换序映射揭盲；不从未填写的行推断平局。"""
-    root = review.resolve().parent
-    if not root.is_relative_to(ROOT.parent / ".temp/style-learning/02"):
-        raise ValueError("只允许本阶段隔离目录")
+    root = ensure_stage_path(review.resolve().parent)
     private = root / "private"
     votes = {
         v["number"]: v for v in map(json.loads, (private / "votes.jsonl").read_text(encoding="utf8").splitlines())
@@ -296,8 +297,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--pairs-dir", type=Path)
     mode.add_argument("--reveal", type=Path, help="离线核验填写后的 review.md 并揭盲")
+    parser.add_argument("--scores-only", action="store_true", help="仅输出模型自动评分，不生成人工评阅材料")
     args = parser.parse_args()
     if args.reveal:
         print(json.dumps(reveal(args.reveal), ensure_ascii=False))
     else:
-        asyncio.run(main(args.pairs_dir, directory()))
+        asyncio.run(main(args.pairs_dir, directory(), scores_only=args.scores_only))

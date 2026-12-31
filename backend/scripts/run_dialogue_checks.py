@@ -64,7 +64,15 @@ def fingerprint():
     return digest.hexdigest()
 
 
-def run(script: str, dest: Path, remote: bool, *, pairs_dir: Path | None = None, arguments=()) -> int:
+def run(
+    script: str,
+    dest: Path,
+    remote: bool,
+    *,
+    pairs_dir: Path | None = None,
+    arguments=(),
+    extra_env: dict[str, str] | None = None,
+) -> int:
     dest.mkdir(parents=True, exist_ok=True)
     env = dict(
         os.environ,
@@ -79,6 +87,8 @@ def run(script: str, dest: Path, remote: bool, *, pairs_dir: Path | None = None,
         ANONYMIZED_TELEMETRY="False",
     )
     env.pop("ARONA_BACKEND_DIR", None)
+    if extra_env:
+        env.update(extra_env)
     cmd = [sys.executable, "-B", "-X", "utf8", "scripts/" + script, *arguments]
     if pairs_dir is not None:
         cmd.extend(["--pairs-dir", str(pairs_dir)])
@@ -108,14 +118,31 @@ sys.addaudithook(audit)
             """import httpx, json, pathlib, time
 original = httpx.AsyncClient.send
 async def record(self, request, *args, **kwargs):
-    payload = json.loads(request.content)
-    row = {k:payload.get(k) for k in ('model','temperature','max_tokens')}
+    row = {'model': None, 'temperature': None, 'max_tokens': None, 'thinking': None, 'read_timeout': None}
+    try:
+        payload = json.loads(request.content)
+        if isinstance(payload, dict):
+            row.update({k: payload.get(k) for k in ('model', 'temperature', 'max_tokens')})
+            thinking = payload.get('thinking')
+            if isinstance(thinking, dict) and isinstance(thinking.get('type'), str):
+                row['thinking'] = thinking['type']
+        timeout = request.extensions.get('timeout')
+        if isinstance(timeout, dict):
+            row['read_timeout'] = timeout.get('read')
+    except (ValueError, TypeError, AttributeError):
+        pass
     start = time.monotonic()
     try:
         response = await original(self, request, *args, **kwargs)
         row['status'] = response.status_code
         if response.is_success and response.is_stream_consumed:
-            row['usage'] = response.json().get('usage')
+            try:
+                body = response.json()
+                usage = body.get('usage') if isinstance(body, dict) else None
+                if isinstance(usage, dict):
+                    row['usage'] = {k: v for k, v in usage.items() if type(v) is int and v >= 0}
+            except (ValueError, TypeError, AttributeError):
+                pass
         return response
     except Exception as exc:
         row['error'] = type(exc).__name__

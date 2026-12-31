@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""仅供第二阶段隔离测试的虚构样本。"""
+"""仅供 Style 学习隔离测试的虚构样本。"""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app.style.schema import Change, ChangeSet
 from app.style.store import StyleStore
+from style_learning_paths import ensure_stage_path
 
 NOW = datetime(2026, 12, 31, 16, 30)
 HABITS = (
@@ -39,10 +40,10 @@ HABITS = (
 
 
 def directory():
-    path = Path(os.environ["ARONA_CHECK_DIR"]).resolve()
-    if not path.is_relative_to(ROOT.parent / ".temp/style-learning/02"):
+    value = os.environ.get("ARONA_CHECK_DIR")
+    if not value:
         raise ValueError("请使用 run_style_checks.py 的隔离目录")
-    return path
+    return ensure_stage_path(value)
 
 
 def seed(history, contents=HABITS):

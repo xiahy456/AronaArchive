@@ -52,10 +52,18 @@ def main():
         cfg.style == AppConfig().style
         and cfg.style.enabled
         and cfg.style.backfill_enabled
+        and cfg.style.thinking
         and not cfg.style.api_ready
     )
     assert cfg.style_abs_path.is_relative_to(root) and not cfg.model.enabled
-    for raw in ({"enabled": "false"}, {"backfill_enabled": 1}):
+    for raw in (
+        {"enabled": "false"},
+        {"backfill_enabled": 1},
+        {"thinking": "false"},
+        {"thinking": 0},
+        {"thinking": 1},
+        {"thinking": None},
+    ):
         try:
             StyleConfig(**raw)
         except ValueError:
@@ -65,6 +73,21 @@ def main():
     for address in ("missing", "http://[", "https://your_endpoint", "ftp://test", "https://example.invalid"):
         assert "base_url" in StyleConfig(base_url=address).missing
     assert not StyleConfig(base_url="http://style.test", api_key="YOUR_STYLE_KEY", model="style").api_ready
+    connected = dict(base_url="http://style.test", api_key="style-key", model="style-model")
+    for enabled in (False, True):
+        for backfill in (False, True):
+            for thinking in (False, True):
+                item = StyleConfig(
+                    **connected, enabled=enabled, backfill_enabled=backfill, thinking=thinking
+                )
+                assert item.missing == ()
+                assert item.api_ready is enabled
+                assert item.enabled is enabled and item.backfill_enabled is backfill and item.thinking is thinking
+    assert StyleConfig().thinking is True
+    assert StyleConfig(**connected).thinking is True
+    assert "thinking" not in StyleConfig(**connected, thinking=False).missing
+    assert StyleConfig(**connected, backfill_enabled=False).api_ready
+    assert not StyleConfig(**connected, enabled=False, thinking=True).api_ready
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -85,8 +108,21 @@ def main():
     )
     cfg = load_config()
     assert cfg.style.missing == ("base_url", "api_key", "model")
+    assert cfg.style.thinking is True
     assert cfg.planner.model == "planner" and cfg.memory_v2.extractor.model == "memory"
-    cfg.style = StyleConfig(**connection("style"), backfill_enabled=False)
+    explicit = json.loads(config.read_text(encoding="utf8"))
+    explicit["planner"]["thinking"] = True
+    explicit["style"] = dict(**connection("style"), thinking=False, backfill_enabled=False)
+    config.write_text(json.dumps(explicit), encoding="utf8")
+    loaded = load_config()
+    assert loaded.style.thinking is False and loaded.style.backfill_enabled is False
+    assert loaded.style.api_ready and loaded.planner.thinking is True
+    assert loaded.memory_v2.extractor.model == "memory"
+    assert "SENSITIVE" not in repr(loaded.style)
+    config.write_text(json.dumps(dict(server=dict(port=port), planner=connection("planner"), memory_v2=dict(extractor=connection("memory")))), encoding="utf8")
+    cfg = load_config()
+    assert cfg.style.thinking is True
+    cfg.style = StyleConfig(**connection("style"), backfill_enabled=False, thinking=False)
     assert cfg.style.api_ready and "SENSITIVE" not in repr(cfg.style)
     with closing(ConversationManager(persist_path=cfg.dialogue_abs_path)) as h:
         h.append("s", "user", "保留对话")

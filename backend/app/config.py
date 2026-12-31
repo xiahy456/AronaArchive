@@ -276,6 +276,7 @@ class MemoryV2Config(BaseModel):
 class StyleConfig(BaseModel):
     enabled: bool = Field(default=True, strict=True)
     backfill_enabled: bool = Field(default=True, strict=True)
+    thinking: bool = Field(default=True, strict=True)
     base_url: str = ""
     api_key: str = Field(default="", repr=False, exclude=True)
     model: str = ""

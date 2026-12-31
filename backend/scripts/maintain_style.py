@@ -83,6 +83,7 @@ def main(argv=None):
     path, dialogue = cfg.style_abs_path, cfg.dialogue_abs_path
     print(
         f"Style：{path}，enabled={cfg.style.enabled}，backfill_enabled={cfg.style.backfill_enabled}，"
+        f"thinking={cfg.style.thinking}，"
         f"api_ready={cfg.style.api_ready}，未就绪字段={cfg.style.missing}"
     )
     apply = getattr(args, "apply", False)

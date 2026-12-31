@@ -168,6 +168,8 @@ memory_v2:
 style:
   enabled: true
   backfill_enabled: true
+  # 默认开启思考；显式 false 才关闭。仅控制独立 Style API 远端请求，重启生效。
+  thinking: true
   base_url: ""
   api_key: ""
   model: ""

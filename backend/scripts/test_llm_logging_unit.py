@@ -23,6 +23,7 @@ Run from backend/:
 
 from __future__ import annotations
 
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import sys
@@ -41,7 +42,11 @@ from app.logging_utils import (  # noqa: E402
     configure_logging,
     log_llm_exchange,
     reset_trace,
+    shutdown_logging,
+    style_logging_ready,
+    update_trace,
 )
+from app.style.inject import HEADER, RULES  # noqa: E402
 from extract_interactive_drafts import (  # noqa: E402
     extract_llm_records,
     extract_records,
@@ -59,8 +64,17 @@ def _fail(message: str) -> None:
     raise AssertionError(message)
 
 
+def _loggers():
+    return [
+        logging.getLogger(),
+        *(logging.getLogger(f"llm.{p.value}") for p in LlmPurpose),
+        logging.getLogger("style.stats"),
+        logging.getLogger("app.llm.response.style"),
+    ]
+
+
 def _flush_logs() -> None:
-    loggers = [logging.getLogger(), *(logging.getLogger(f"llm.{p.value}") for p in LlmPurpose)]
+    loggers = _loggers()
     for logger in loggers:
         for handler in list(logger.handlers):
             try:
@@ -102,10 +116,9 @@ def test_detail_file_map() -> None:
     names = [LLM_DETAIL_FILES[purpose] for purpose in LlmPurpose]
     if len(names) != len(set(names)):
         _fail(f"detail filenames must be unique: {names}")
+    assert LLM_DETAIL_FILES[LlmPurpose.STYLE] == "llm-style.log"
+    assert "style.log" not in LLM_DETAIL_FILES.values()
     for purpose, filename in LLM_DETAIL_FILES.items():
-        if purpose == LlmPurpose.STYLE:
-            assert filename == "style.log"
-            continue
         if not filename.startswith("llm-") or not filename.endswith(".log"):
             _fail(f"unexpected detail filename for {purpose}: {filename}")
     print("  ok")
@@ -114,12 +127,7 @@ def test_detail_file_map() -> None:
 def test_routes_and_extracts() -> None:
     print("== main response log / per-purpose details / trace extraction ==")
     original_get_config = logging_mod.get_config
-    root = logging.getLogger()
-    root_snapshot = _snapshot_logger(root)
-    detail_snapshots = {
-        purpose: _snapshot_logger(logging.getLogger(f"llm.{purpose.value}"))
-        for purpose in LlmPurpose
-    }
+    logger_snapshots = [(logger, _snapshot_logger(logger)) for logger in _loggers()]
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             log_dir = Path(tmp) / "logs"
@@ -135,6 +143,20 @@ def test_routes_and_extracts() -> None:
             logging_mod.get_config = lambda: cfg  # type: ignore[assignment]
             configure_logging()
             configure_logging()
+            assert style_logging_ready()
+            main_handler = next(
+                h for h in logging.getLogger().handlers if isinstance(h, RotatingFileHandler)
+            )
+            response_logger = logging.getLogger("app.llm.response.style")
+            assert not response_logger.propagate
+            assert main_handler in response_logger.handlers
+            stats_logger = logging.getLogger("style.stats")
+            assert not stats_logger.propagate
+            assert [
+                Path(h.baseFilename).resolve()
+                for h in stats_logger.handlers
+                if isinstance(h, RotatingFileHandler)
+            ] == [(log_dir / "style.log").resolve()]
             for filename in LLM_DETAIL_FILES.values():
                 if not (log_dir / filename).is_file():
                     _fail(f"missing detail log file: {filename}")
@@ -206,16 +228,131 @@ def test_routes_and_extracts() -> None:
                 model="summary-test",
             )
             reset_trace()
-            secret = "STYLE_PRIVATE_SENTINEL"
-            for purpose in (LlmPurpose.STYLE, LlmPurpose.PLANNER, LlmPurpose.THOUGHT):
-                prompt = [{"role": "user", "content": [{"type": "text", "text": "【与老师相处时形成的习惯】\n- " + secret}]}]
-                log_llm_exchange(purpose, prompt=prompt, response=secret, reasoning=secret,
-                                 error=RuntimeError(secret), extra={"authorization": secret, "batch": 87,
-                                                                    "usage": {"prompt_tokens": 56}})
-                assert secret in prompt[0]["content"][0]["text"]
+            secret = "CREDENTIAL_SENTINEL_811"
+            style_prompt = "STYLE_PROMPT_SENTINEL_812"
+            style_reasoning = "STYLE_REASONING_SENTINEL_813"
+            style_response = "STYLE_RESPONSE_SENTINEL_814"
+            fail_prompt = "STYLE_FAIL_PROMPT_SENTINEL_815"
+            nonstyle_prompt = "NONSTYLE_HABIT_SENTINEL_816"
+            nonstyle_response = "NONSTYLE_RESPONSE_SENTINEL_817"
+            nonstyle_reasoning = "NONSTYLE_REASONING_SENTINEL_818"
+            begin_trace(trace_id="style-trace")
+            update_trace(protected=True)
+            style_call_id = log_llm_exchange(
+                LlmPurpose.STYLE,
+                prompt=[
+                    {"role": "system", "content": RULES},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": style_prompt + "\n" + HEADER},
+                            {"type": "image_url", "image_url": {"url": RAW_IMAGE}},
+                        ],
+                    },
+                ],
+                response=style_response,
+                reasoning=style_reasoning,
+                model="style-test",
+                extra={
+                    "task": "extract_address",
+                    "authorization": secret,
+                    "headers": secret,
+                    "batch": 87,
+                    "thinking": "enabled",
+                    "max_tokens": 8192,
+                    "read_timeout_sec": 240.0,
+                    "usage": {"prompt_tokens": 56},
+                    "status": "ok",
+                },
+            )
+            fail_call_id = log_llm_exchange(
+                LlmPurpose.STYLE,
+                prompt=[{"role": "user", "content": fail_prompt}],
+                response=None,
+                reasoning=None,
+                model="style-test",
+                extra={
+                    "task": "extract_address",
+                    "authorization": secret,
+                    "batch": 88,
+                    "status": "error",
+                    "reason": "synthetic_failure",
+                    "http_status": 401,
+                    "usage": {"prompt_tokens": 7, "evil": secret},
+                },
+                error=RuntimeError(secret),
+            )
+            reset_trace()
+            for purpose in (LlmPurpose.PLANNER, LlmPurpose.THOUGHT):
+                log_llm_exchange(
+                    purpose,
+                    prompt=[{"role": "user", "content": HEADER + "\n- " + nonstyle_prompt}],
+                    response=nonstyle_response,
+                    reasoning=nonstyle_reasoning,
+                    error=RuntimeError(secret),
+                    extra={"authorization": secret, "usage": {"prompt_tokens": 56}},
+                )
             _flush_logs()
-            assert all(secret not in file.read_text(encoding="utf8") for file in log_dir.glob("*.log*"))
-            assert '"batch":87' in (log_dir / "style.log").read_text(encoding="utf8")
+            main_text = (log_dir / "main.log").read_text(encoding="utf-8")
+            detail_text = (log_dir / "llm-style.log").read_text(encoding="utf-8")
+            stats_text = (log_dir / "style.log").read_text(encoding="utf-8")
+            assert main_text.count(f"purpose=style call_id={style_call_id}") == 1
+            assert main_text.count(f"purpose=style call_id={fail_call_id}") == 1
+            assert f"trace_id=style-trace" in main_text
+            assert style_response in main_text
+            assert f"llm call failed purpose=style call_id={fail_call_id}" in main_text
+            assert "reason=synthetic_failure" in main_text and "http_status=401" in main_text
+            assert style_response not in stats_text
+            assert style_reasoning not in main_text and style_reasoning not in stats_text
+            assert style_prompt not in main_text and style_prompt not in stats_text
+            assert fail_prompt not in main_text and fail_prompt not in stats_text
+            assert style_prompt in detail_text and fail_prompt in detail_text
+            assert style_reasoning in detail_text
+            assert style_response in detail_text
+            assert "[redacted data_url" in detail_text
+            assert RAW_IMAGE not in detail_text and RAW_IMAGE not in main_text and RAW_IMAGE not in stats_text
+            assert f"call_id: {style_call_id}" in detail_text and f"call_id: {fail_call_id}" in detail_text
+            assert "reasoning: (none)" in detail_text
+            assert "reason: synthetic_failure" in detail_text
+            stats_rows = [
+                json.loads(line[line.index("{"):])
+                for line in stats_text.splitlines()
+                if "{" in line
+            ]
+            sent_events = [row for row in stats_rows if row.get("call_id") in {style_call_id, fail_call_id}]
+            assert len(sent_events) == 2
+            assert {row["call_id"]: row["status"] for row in sent_events} == {
+                style_call_id: "ok",
+                fail_call_id: "error",
+            }
+            assert any(row.get("batch") == 87 and row.get("prompt_tokens") == 56 for row in sent_events)
+            assert next(row for row in sent_events if row["call_id"] == fail_call_id)["reason"] == "synthetic_failure"
+            assert '"batch":87' in stats_text
+            for marker in (secret, style_prompt, style_reasoning, style_response, fail_prompt):
+                assert marker not in stats_text, marker
+            for marker in (secret, style_prompt, style_reasoning, fail_prompt):
+                assert marker not in main_text, marker
+            for file in log_dir.glob("*.log*"):
+                if file.name in {"main.log", "llm-style.log", "style.log"}:
+                    continue
+                text = file.read_text(encoding="utf8")
+                for marker in (
+                    secret,
+                    style_prompt,
+                    style_reasoning,
+                    style_response,
+                    fail_prompt,
+                    nonstyle_prompt,
+                    nonstyle_response,
+                    nonstyle_reasoning,
+                ):
+                    assert marker not in text, (file.name, marker)
+            for marker in (secret, nonstyle_prompt, nonstyle_response, nonstyle_reasoning):
+                assert marker not in main_text, marker
+                assert marker not in detail_text, marker
+                assert marker not in stats_text, marker
+            assert "http_status: 401" in detail_text
+            assert "RuntimeError" not in detail_text and "RuntimeError" not in main_text
 
             main_text = (log_dir / "main.log").read_text(encoding="utf-8")
             planner_text = (log_dir / "llm-planner.log").read_text(encoding="utf-8")
@@ -371,11 +508,122 @@ def test_routes_and_extracts() -> None:
             if "旧草稿" not in out_text or "老师好。" not in out_text or "老师好呀。" not in out_text:
                 _fail(f"extract CLI output missing records:\n{out_text}")
     finally:
+        shutdown_logging()
         logging_mod.get_config = original_get_config  # type: ignore[assignment]
-        _restore_logger(root, root_snapshot)
-        for purpose, snapshot in detail_snapshots.items():
-            _restore_logger(logging.getLogger(f"llm.{purpose.value}"), snapshot)
+        for logger, snapshot in logger_snapshots:
+            _restore_logger(logger, snapshot)
         reset_trace()
+    print("  ok")
+
+
+def test_rotation_reopen_and_levels() -> None:
+    print("== style rotation / duplicate init / warning level / path conflict ==")
+    original_get_config = logging_mod.get_config
+    logger_snapshots = [(logger, _snapshot_logger(logger)) for logger in _loggers()]
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            log_dir = Path(tmp) / "logs"
+            cfg = AppConfig(
+                logging=LoggingConfig(
+                    dir=str(log_dir),
+                    filename="main.log",
+                    level="WARNING",
+                    max_bytes=700,
+                    backup_count=30,
+                )
+            )
+            logging_mod.get_config = lambda: cfg  # type: ignore[assignment]
+            configure_logging(cfg)
+            configure_logging(cfg)
+            response_logger = logging.getLogger("app.llm.response.style")
+            assert response_logger.propagate is False
+            assert not any(
+                isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
+                for handler in response_logger.handlers
+            )
+            ids = []
+            for i in range(25):
+                call_id = log_llm_exchange(
+                    LlmPurpose.STYLE,
+                    prompt=[{"role": "user", "content": f"轮转提示词_{i}_" + "甲" * 260}],
+                    response=f"轮转响应_{i}_" + "乙" * 260,
+                    reasoning=f"轮转推理_{i}_" + "丙" * 180,
+                    model="style-rotate",
+                    extra={"task": "rotate", "batch": i, "status": "ok", "usage": {"prompt_tokens": i}},
+                )
+                ids.append((call_id, i))
+            shutdown_logging()
+            for prefix in ("main.log", "llm-style.log", "style.log"):
+                files = sorted(log_dir.glob(prefix + "*"))
+                assert len(files) >= 2, (prefix, files)
+                assert any(path.name == prefix + ".1" for path in files)
+            main_all = "\n".join(
+                path.read_text(encoding="utf8") for path in sorted(log_dir.glob("main.log*"))
+            )
+            detail_all = "\n".join(
+                path.read_text(encoding="utf8") for path in sorted(log_dir.glob("llm-style.log*"))
+            )
+            stats_all = [
+                json.loads(line[line.index("{"):])
+                for path in sorted(log_dir.glob("style.log*"))
+                for line in path.read_text(encoding="utf8").splitlines()
+                if "{" in line
+            ]
+            for call_id, i in ids:
+                assert main_all.count(f"purpose=style call_id={call_id}") == 1
+                assert detail_all.count(f"call_id: {call_id}") == 1
+                assert stats_all.count(next(row for row in stats_all if row.get("call_id") == call_id)) == 1
+                assert f"轮转响应_{i}_" in main_all
+                assert f"轮转提示词_{i}_" in detail_all
+            assert len([row for row in stats_all if str(row.get("task")) == "style"]) == 25
+
+            configure_logging(cfg)
+            configure_logging(cfg)
+            reopened_id = log_llm_exchange(
+                LlmPurpose.STYLE,
+                prompt=[{"role": "user", "content": "重开后提示词"}],
+                response="重开后响应",
+                reasoning=None,
+                model="style-rotate",
+                extra={"task": "rotate", "batch": 999, "status": "ok"},
+            )
+            shutdown_logging()
+            main_all = "\n".join(
+                path.read_text(encoding="utf8") for path in sorted(log_dir.glob("main.log*"))
+            )
+            detail_all = "\n".join(
+                path.read_text(encoding="utf8") for path in sorted(log_dir.glob("llm-style.log*"))
+            )
+            stats_all = [
+                json.loads(line[line.index("{"):])
+                for path in sorted(log_dir.glob("style.log*"))
+                for line in path.read_text(encoding="utf8").splitlines()
+                if "{" in line
+            ]
+            assert main_all.count(f"purpose=style call_id={reopened_id}") == 1, (
+                reopened_id,
+                [path.name for path in log_dir.glob("main.log*")],
+                main_all[-1500:],
+            )
+            assert detail_all.count(f"call_id: {reopened_id}") == 1
+            assert [row.get("call_id") for row in stats_all if row.get("call_id") == reopened_id] == [reopened_id]
+            assert "重开后响应" in main_all and "reasoning: (none)" in detail_all
+
+            conflict_dir = Path(tmp) / "conflict"
+            conflict = AppConfig(
+                logging=LoggingConfig(dir=str(conflict_dir), filename="llm-style.log")
+            )
+            try:
+                configure_logging(conflict)
+            except ValueError:
+                pass
+            else:
+                _fail("main/detail log path conflict must be rejected")
+    finally:
+        shutdown_logging()
+        logging_mod.get_config = original_get_config  # type: ignore[assignment]
+        for logger, snapshot in logger_snapshots:
+            _restore_logger(logger, snapshot)
     print("  ok")
 
 
@@ -383,6 +631,7 @@ def main() -> None:
     try:
         test_detail_file_map()
         test_routes_and_extracts()
+        test_rotation_reopen_and_levels()
     finally:
         reset_trace()
     print("ALL PASS")

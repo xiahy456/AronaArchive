@@ -38,10 +38,12 @@ PowerShell，逐步执行，确认每步退出码为 0 再继续。旧文件在�
 --------
 1. 编辑 config.yaml，把 planner.api_key 与 memory_v2.extractor.api_key
    中的 YOUR_DEEPSEEK_API_KEY 换成你的 DeepSeek Key。
-   style.enabled 与 style.backfill_enabled 默认开启。当前只使用手写习惯，生效正文
-   会传给 Planner 和思考模型。style.base_url、style.api_key、style.model 独立填写，
-   默认留空，缺少配置仍可聊天。本版不自动学习，不调用 Style API。后续学习将向
-   该服务发送必要的对话片段，只学习新消息请在首次运行前关闭 backfill_enabled。
+   style.enabled、style.backfill_enabled 与 style.thinking 默认开启。当前只使用手写
+   习惯，生效正文会传给 Planner 和思考模型。style.base_url、style.api_key、style.model
+   独立填写，默认留空，缺少配置仍可聊天。本版不自动学习或回填，启动、聊天及维护命令
+   都不调用 Style API。后续学习将向该服务发送必要的对话片段；只学习新消息请在首次
+   运行前关闭 backfill_enabled。style.thinking 只控制独立 Style 请求，显式填写 false
+   才关闭思考，需重启生效。日志可能含私人对话、模型返回和推理，详见 README.md。
 2. 放置嵌入模型（若 zip 已包含 bge-small-zh-v1.5 可跳过）：
 
      models/bge-small-zh-v1.5/

@@ -1,6 +1,6 @@
-# 六个阶段共用的测试与验收规范
+# 个性化学习各阶段共用的测试与验收规范
 
-[方案总览](README.md) · [第一阶段](01-dialogue-sqlite.md) · [第二阶段](02-prompt-integration.md) · [第三阶段](03-explicit-feedback.md) · [第四阶段](04-long-term-learning.md) · [第五阶段](05-tone-anchors.md) · [第六阶段](06-evaluation.md)
+[方案总览](README.md) · [第一阶段](01-dialogue-sqlite.md) · [第二阶段](02-prompt-integration.md) · [第 2.5 阶段](02.5-style-thinking-logging.md) · [第三阶段](03-explicit-feedback.md) · [第四阶段](04-long-term-learning.md) · [第五阶段](05-tone-anchors.md) · [第六阶段](06-evaluation.md)
 
 **执行时点：每个阶段结束，进入下一阶段之前。** 以下要求适用于将来的实现与验收。每个阶段都要补足专项测试，分别执行离线和远端测试并提交两份结果。文中的脚本需先完成隔离改造，所列命令不代表已执行。
 
@@ -59,7 +59,7 @@ python scripts/test_lover_message_eval_unit.py
 
 ### 远端实测与对照
 
-- 独立运行拆分出的四组思考与主动开口用例，确认调用真实思考模型和 Planner。各阶段再覆盖实际改动的链路；第三阶段起检查 Style 独立请求与自动发布结果，第四阶段加入回填和周期任务，第五阶段加入锚定学习，第六阶段汇总时序回放。
+- 独立运行拆分出的四组思考与主动开口用例，确认调用真实思考模型和 Planner。第 2.5 阶段起使用独立 Style API，验证 `style.thinking` 默认开启与显式关闭两种请求，按 `call_id` 核对主日志的 response、`llm-style.log` 的 prompt、服务提供的 reasoning 和 response，以及 `style.log` 的统计隔离。第三阶段加入自动发布，第四阶段加入回填和周期任务，第五阶段加入锚定学习，第六阶段汇总时序回放。
 - [eval_memory_v2.py](../../backend/scripts/eval_memory_v2.py) 中有注入模拟完成函数的场景，这部分计入离线结果。可以复用场景和断言，另外使用真实客户端测试提取、状态、扫描与调度。
 - [eval_lover_message.py](../../backend/scripts/eval_lover_message.py) 提供单 Planner、QQ、固定关系的评测与裁判流程。当前脚本会复制数据目录，且使用 `dialogue.json` 沙箱路径。第一阶段先适配到隔离的合成数据、SQLite 路径和仓库 `.temp/`，再用于远端回归。不能只指定输出目录就认为输入已隔离。
 - [eval_crisis_response.py](../../backend/scripts/eval_crisis_response.py) 提供危机回应样本与真实裁判流程。保留原基线并补充带习惯、例外和主动沉默偏好的对照。检查评测脚本是否走到生产的提示词组装路径，固定关系和空状态的评测无法代替完整端到端回放。
