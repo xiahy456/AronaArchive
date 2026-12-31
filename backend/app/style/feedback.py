@@ -466,7 +466,7 @@ def validate_verify(parsed: Any, *, change_count: int) -> dict[str, Any]:
         if obj["code"] != "ok" or len(summaries) != int(change_count):
             raise ProposalError("verify_shape")
     else:
-        if summaries:
+        if obj["code"] == "ok" or summaries:
             raise ProposalError("verify_shape")
     return obj
 
@@ -480,7 +480,7 @@ def validate_split(parsed: Any, value: str) -> list[dict[str, str]]:
     for raw in obj["fragments"]:
         item = _keys(raw, {"quote", "meaning"}, "split")
         quote, meaning = item["quote"], item["meaning"]
-        if not isinstance(quote, str) or not quote or not isinstance(meaning, str):
+        if not isinstance(quote, str) or not quote or not isinstance(meaning, str) or not meaning.strip():
             raise ProposalError("split")
         if value.count(quote) != 1:
             raise ProposalError("split")
@@ -493,14 +493,31 @@ def validate_split(parsed: Any, value: str) -> list[dict[str, str]]:
     return sorted(result, key=lambda x: value.index(x["quote"]))
 
 
-def validate_match(parsed: Any, material: dict[str, Any]) -> list[dict[str, Any]]:
+def validate_match(
+    parsed: Any,
+    material: dict[str, Any],
+    *,
+    fragment_count: int | None = None,
+) -> list[dict[str, Any]]:
     obj = _keys(parsed, {"matches"})
     if not isinstance(obj["matches"], list):
         raise ProposalError("match")
     target_keys = {(int(t["seq"]), int(t["revision"])) for t in material["targets"]}
+    fields = {"relation", "seq", "revision", "part", "quote", "context"}
+    if fragment_count is not None:
+        fields.add("fragment_index")
     result = []
     for raw in obj["matches"]:
-        item = _keys(raw, {"relation", "seq", "revision", "part", "quote", "context"}, "match")
+        item = _keys(raw, fields, "match")
+        fragment_index = None
+        if fragment_count is not None:
+            if (
+                not _is_int(item["fragment_index"])
+                or item["fragment_index"] < 0
+                or item["fragment_index"] >= int(fragment_count)
+            ):
+                raise ProposalError("match")
+            fragment_index = int(item["fragment_index"])
         if item["relation"] not in {"support", "narrow", "correct", "cancel", "uncertain"}:
             raise ProposalError("match")
         if not _is_int(item["seq"]) or not _is_int(item["revision"]):
@@ -522,18 +539,36 @@ def validate_match(parsed: Any, material: dict[str, Any]) -> list[dict[str, Any]
                 raise ProposalError("match")
             locate_quote(crow, ctx["part"], ctx["quote"])
             contexts.append(ctx)
-        result.append(
-            {
-                "relation": item["relation"],
-                "seq": int(item["seq"]),
-                "revision": int(item["revision"]),
-                "part": item["part"],
-                "quote": item["quote"],
-                "start_offset": start,
-                "end_offset": end,
-                "part_index": part_index,
-                "message_id": message_id,
-                "context": contexts,
-            }
-        )
+        entry = {
+            "relation": item["relation"],
+            "seq": int(item["seq"]),
+            "revision": int(item["revision"]),
+            "part": item["part"],
+            "quote": item["quote"],
+            "start_offset": start,
+            "end_offset": end,
+            "part_index": part_index,
+            "message_id": message_id,
+            "context": contexts,
+        }
+        if fragment_index is not None:
+            entry["fragment_index"] = fragment_index
+        result.append(entry)
     return result
+
+
+def validate_reuse(parsed: Any, habits: list[dict[str, Any]]) -> int | None:
+    obj = _keys(parsed, {"target_id"})
+    target = obj["target_id"]
+    if target is None:
+        return None
+    if not _is_int(target):
+        raise ProposalError("reuse")
+    allowed = {
+        int(h["id"])
+        for h in habits
+        if h.get("status") == "active" and h.get("content")
+    }
+    if target not in allowed:
+        raise ProposalError("reuse")
+    return int(target)

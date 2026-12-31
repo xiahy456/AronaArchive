@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import sys
 from contextlib import ExitStack
 from pathlib import Path
@@ -40,8 +41,10 @@ from app.style.migration import (
     apply_import,
     build_preview,
     cleanup_batch,
+    load_preview_for_import,
     restore_backup,
     resume_batch,
+    save_preview_record,
     verify_batch,
 )
 
@@ -85,6 +88,10 @@ def _print_preview(data):
     print(json.dumps(data, ensure_ascii=False, indent=2))
 
 
+def _progress(message):
+    print(message, file=sys.stderr, flush=True)
+
+
 def main(argv=None):
     args = arguments(argv)
     try:
@@ -97,6 +104,8 @@ def main(argv=None):
     if remote:
         try:
             configure_logging()
+            # 每页/每步的调用由 Style 统计日志记录，控制台只展示完整预览结果。
+            logging.getLogger("httpx").setLevel(logging.WARNING)
             logging_on = True
         except Exception:
             print("日志初始化失败，禁止发送 Style 请求")
@@ -115,8 +124,12 @@ def main(argv=None):
                         from_seq=args.from_seq,
                         allow_remote=remote,
                         client=client,
+                        progress=_progress if remote else None,
                     )
                 )
+                if remote:
+                    saved = save_preview_record(cfg.style_abs_path, preview)
+                    _progress(f"预览记录已保存：{saved}")
                 _print_preview(preview)
             return 0
         if op == "import":
@@ -126,25 +139,19 @@ def main(argv=None):
                     print("导入需要先用相同选项完成授权预览", file=sys.stderr)
                     return 2
                 if flag == "--allow-remote" and not args.allow_remote:
-                    print("导入需要 --allow-remote 对当前范围重新核验", file=sys.stderr)
+                    print("导入需要 --allow-remote 确认已执行授权预览", file=sys.stderr)
                     return 2
             with _locks(cfg, need_stopped=True):
                 preview = asyncio.run(
-                    build_preview(
+                    load_preview_for_import(
                         style_path=cfg.style_abs_path,
                         dialogue_path=cfg.dialogue_abs_path,
                         memory_path=cfg.memory_db_abs_path,
                         keys=args.key,
                         from_seq=max(0, int(args.from_seq)),
-                        allow_remote=True,
-                        client=StyleClient(cfg.style),
+                        preview_id=args.preview,
                     )
                 )
-                if preview["preview_id"] != args.preview:
-                    print("预览号与当前核对结果不一致，资料或模型建议已变化。", file=sys.stderr)
-                    print("请重新运行 preview --allow-remote 并核对新的预览号：", file=sys.stderr)
-                    _print_preview(preview)
-                    return 3
                 _print_preview(preview)
                 if input(f"输入 IMPORT {preview['preview_id']} 确认备份并导入：").strip() != f"IMPORT {preview['preview_id']}":
                     print("已取消，未写入任何资料")

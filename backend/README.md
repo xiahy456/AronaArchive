@@ -807,7 +807,7 @@ python scripts/maintain_style.py resume --apply
 
 **单独重置**：停服，先运行 `python scripts/maintain_style.py reset` 预览，再加 `--apply`，核对目标并输入 `RESET <库号> <最高提交号>`。重置清除本库全部习惯、修订、证据和决定，保留绑定、重置时间、代次与最高已提交号。旧任务和该起点以前的证据不能重新发布。原始对话、Memory V2、已送达台词和外部备份不受影响。请另行处置备份。
 
-**自动学习与状态**：`maintain_style.py status` 的 `feedback` 显示实时起点、已发现/连续完成位置、待处理、失败、候选、最老等待和最近受控错误；`show <ID> --evidence` 同时列出真实来源与精确片段链接。后台处理按原始消息 ID 和版本登记，失败任务退避重试，同一证据不会重复计证；`pause` 停止新学习但保留注入与手工维护，`resume` 重新排队可重试任务。撤回、永久删除和到期清理先使依赖失效，再从剩余证据复核；`clear_session` 只重置可见上下文，不清学习进度。`reset` 清除本库习惯、证据、任务、候选和迁移批次，保留防重复学习起点。
+**自动学习与状态**：`maintain_style.py status` 的 `feedback` 显示实时起点、已发现/连续完成位置、待处理、失败、候选、最老等待和最近受控错误；`show <ID> --evidence` 同时列出真实来源与精确片段链接。后台处理按原始消息 ID 和版本登记，失败任务退避重试，同一证据不会重复计证；`pause` 停止新学习但保留注入与手工维护，`resume` 重新排队可重试任务。撤回、永久删除和到期清理先使依赖失效，再从剩余证据复核；`clear_session` 只重置可见上下文，不清学习进度。`reset` 清除本库习惯、证据、任务、候选和迁移批次，保留防重复学习起点。明确反馈提议及旧状态迁移的拆分、匹配和提议任务输出预算为 16384；Style 正文必须写阿洛娜一侧的长期表达方式或相处做法，不能复述「老师喜欢……」的 Memory V2 状态。
 
 **手动迁移旧语言偏好**：`backend/scripts/migrate_style_preferences.py` 仅由用户手动运行，启动和自动学习不会调用。先停服。默认纯本地只读预览列出选定状态与路径（不写任何业务库）；核对后显式授权远端核验，再导入并单独确认清理：
 
@@ -819,7 +819,7 @@ python scripts/migrate_style_preferences.py verify --batch <批次号>
 python scripts/migrate_style_preferences.py cleanup --batch <批次号>
 ```
 
-`--key` 可重复；`<起始序号>` 是对授权核对的原始对话起点。完整预览只用 `style` 配置，先展示将发送的状态键、原文范围和日志位置。`import` 会重新核验并要求输入 `IMPORT <预览号>`，先停服备份 `style.db`、`memory.db`、`style-owner.json` 到 `data/memory/style-migration-backups/<批次>/`，仅在 Style 中写入可由老师原话支持的条目；候选、证据不足、已有较新纠正或条目变化时保留旧状态。`cleanup` 另行输入 `CLEAN <批次号>`，只删除已成功接管并核验的精确片段，保留混合状态中的生活事实；纯表达行按 Memory V2 原有停用语义保留旧 value 文本。中断后用 `resume --batch <批次>` 续做，或用 `restore --backup <备份目录>` 并在确认后定向恢复旧状态；已有后续写入时拒绝覆盖。退出码：0 完成，1 取消，2 参数/配置错误，3 库或预览冲突，4 Style 远端失败，5 备份/写入/恢复异常。完整说明见[后端脚本说明](scripts/README.md)和[第三阶段验收记录](../docs/style-learning/03-explicit-feedback-offline.md)。
+`--key` 可重复；`<起始序号>` 是对授权核对的原始对话起点。完整预览只用 `style` 配置，先展示将发送的状态键、原文范围和日志位置；远端匹配会先拆分选中状态的全部表达片段，再按对话页一次性批量匹配，已有生效习惯的接管判断每个片段也只请求一次，控制台不刷逐请求 HTTP 日志；单个片段的提议或核验模型结果不可用时仅降级为该片段候选并保留旧状态，传输或服务错误仍中止整次预览。远端预览会把完整结果保存到 `data/memory/style-migration-previews/<预览号>.json`；`import` 读取该记录并核对当前对话撤回/变更、Memory 状态、Style 版本、范围和路径未变后，展示同一份预览并要求输入 `IMPORT <预览号>`，不再重新调用模型；预览记录缺失、被篡改或资料变化时要求重新预览。导入先停服备份 `style.db`、`memory.db`、`style-owner.json` 到 `data/memory/style-migration-backups/<批次>/`，仅在 Style 中写入可由老师原话支持的条目；候选、证据不足、已有较新纠正或条目变化时保留旧状态。导入批次号由预览号确定，同一预览中断后重新执行 `import` 会复用备份、跳过已记录条目并继续未完成条目，不会重复发布；`cleanup` 另行输入 `CLEAN <批次号>`，只删除已成功接管并核验的精确片段，保留混合状态中的生活事实；纯表达行按 Memory V2 原有停用语义保留旧 value 文本。清理中断后用 `resume --batch <批次>` 续做，或用 `restore --backup <备份目录>` 并在确认后定向恢复旧状态；已有后续写入时拒绝覆盖。退出码：0 完成，1 取消，2 参数/配置错误，3 库或预览冲突，4 Style 远端失败，5 备份/写入/恢复异常。完整说明见[后端脚本说明](scripts/README.md)和[第三阶段验收记录](../docs/style-learning/03-explicit-feedback-offline.md)。
 
 **备份与回退**：停服后对对话、Memory V2 与 Style SQLite 库做一致备份，连同 `style-owner.json` 和配置妥善保管；未完成检查点时保留 WAL 等旁文件。只停用功能可设 `style.enabled: false` 并重启，保留资料和未处理任务，再次启用后继续补处理（显式关闭期间不补学）。程序回退到第 2.5 阶段会拒绝 v2 Style 库：无后续写入时可恢复已验真的 v1 配套备份，否则禁用 Style 后回退程序并保留 v2 原件；不要用旧备份覆盖当前对话、较早重置或已清理的 Memory V2 状态。再次升级先核对身份、重置起点和离线期间的删除记录，勿用旧备份同时覆盖绑定和数据库，否则无法从旧副本推断后来的重置。
 

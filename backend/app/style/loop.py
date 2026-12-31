@@ -26,7 +26,7 @@ import time
 from typing import Any
 
 from ..logging_utils import log_style_event
-from .client import StyleCallStatus, StyleClient
+from .client import STYLE_EXTRACT_MAX_TOKENS, StyleCallStatus, StyleClient
 from .feedback import (
     ProposalError,
     build_feedback_material,
@@ -173,7 +173,7 @@ class StyleLearner:
                 task="explicit_feedback",
                 system=system,
                 user=user,
-                max_tokens=4096,
+                max_tokens=STYLE_EXTRACT_MAX_TOKENS,
                 batch=batch_id,
                 validate=lambda parsed: validate_proposal(parsed, material),
             )

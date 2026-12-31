@@ -35,6 +35,7 @@ from ..config import StyleConfig
 from ..logging_utils import LlmPurpose, log_llm_exchange, style_logging_ready
 
 THINKING_MIN_TOKENS = 8192
+STYLE_EXTRACT_MAX_TOKENS = 16384
 THINKING_READ_TIMEOUT_SEC = 240.0
 DIRECT_READ_TIMEOUT_SEC = 60.0
 CONNECT_TIMEOUT_SEC = 10.0
