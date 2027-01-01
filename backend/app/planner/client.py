@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 import httpx
@@ -30,8 +31,8 @@ import httpx
 from ..config import PlannerConfig
 from ..image_input import ImagePayload, redact_image_fields
 from ..logging_utils import LlmPurpose, log_llm_exchange, log_style_input, update_trace
-from ..stance.overlay_loader import anchor_text
 from ..style.inject import failure_code
+from ..style.schema import AnchorSnapshot
 from .prompts import (
     TurnContext,
     build_planner_user_message,
@@ -102,6 +103,8 @@ class PlannerClient:
         stage: str = "",
         turn_context: TurnContext | None = None,
         style_managed: bool | None = None,
+        style_version: int | None = None,
+        anchors: AnchorSnapshot = AnchorSnapshot(),
     ) -> IntentCard | None:
         if not self.enabled:
             logger.info("planner skipped reason=disabled_or_no_key")
@@ -121,6 +124,7 @@ class PlannerClient:
             memory_block=memory_block,
             state_block=state_block,
             style_block=style_block,
+            anchor_block=anchors.block,
             summary_block=summary_block,
             life_block=life_block,
             day_block=day_block,
@@ -147,10 +151,10 @@ class PlannerClient:
         from ..stance.stance_schema import DEFAULT_STAGE
 
         has_style = bool(style_block.strip())
-        if has_style:
-            log_style_input("planner", style_block, anchor_text(stage or DEFAULT_STAGE))
+        has_anchors = bool(anchors.examples)
         system_prompt = select_planner_system(
             has_style=has_style,
+            has_anchors=has_anchors,
             style_managed=style_managed,
             renderer_enabled=self.renderer_enabled,
             stage=stage or DEFAULT_STAGE,
@@ -186,6 +190,9 @@ class PlannerClient:
             "thinking": payload["thinking"]["type"],
         }
         started = time.time()
+        call_id = uuid.uuid4().hex[:12]
+        log_style_input("planner", style_block, version=style_version, anchor_snapshot=anchors,
+                        call_id=call_id, stage=stage or DEFAULT_STAGE)
         try:
             async with httpx.AsyncClient(timeout=self.config.timeout_sec) as client:
                 resp = await client.post(url, headers=headers, json=payload)
@@ -198,7 +205,8 @@ class PlannerClient:
             log_llm_exchange(
                 LlmPurpose.PLANNER,
                 started=started,
-                style_stats=has_style,
+                style_stats=has_style or has_anchors,
+                call_id=call_id,
                 prompt=payload["messages"],
                 model=model,
                 error=exc,
@@ -212,7 +220,8 @@ class PlannerClient:
         log_llm_exchange(
             LlmPurpose.PLANNER,
             started=started,
-            style_stats=has_style,
+            style_stats=has_style or has_anchors,
+            call_id=call_id,
             prompt=payload["messages"],
             response=content,
             reasoning=reasoning or None,

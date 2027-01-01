@@ -24,7 +24,7 @@ import logging
 import os
 import sys
 import time
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from datetime import datetime
 
 from fastapi import FastAPI, WebSocket
@@ -327,7 +327,12 @@ def _build_app(config, conversations, history_context):
         log_path = configure_logging(config)
         logger.info("Starting AronaArchive backend")
         logger.info("Logging to %s", log_path)
-        await style.start()
+        if config.stance.enabled:
+            try:
+                await review_day(state)
+            except Exception:
+                logger.exception("stance startup catch-up failed")
+        await style.initialize_anchors(state.stance.committed_stage if stance_store.trusted else "")
         if config.model.enabled:
             model.load(config)
             await asyncio.to_thread(model.warmup)
@@ -342,85 +347,58 @@ def _build_app(config, conversations, history_context):
                 logger.warning("%s", exc)
             except Exception:
                 logger.exception("Knowledge warmup failed; RAG will retry on first use")
-        if extractor is not None:
-            await extractor.start()
-        scan_task = None
-        if memory_v2 is not None:
-            if not memory_v2.extractor.has_api():
-                logger.warning(
-                    "memory_v2 extract, state update, and commitment scan disabled: no API key"
-                )
-            await memory_v2.extractor.start()
-            await memory_v2.state_updater.start()
-            scan_task = asyncio.create_task(memory_v2.scanner.run())
-            logger.info("memory_v2 commitment scan started")
-        _enqueue_stale_summary(state)
-        life_task = None
-        thought_task = None
-        stance_task = None
-        if life is not None:
-            life_task = asyncio.create_task(run_life_loop(state))
-            logger.info("life loop started")
-            if config.life.thought.enabled:
-                thought_task = asyncio.create_task(run_thought_loop(state))
-                logger.info("thought loop started")
-        if config.stance.enabled:
+
+        async def stop_task(task, stop=None):
+            if stop is not None:
+                stop()
+            task.cancel()
             try:
-                await review_day(state)
-            except Exception:
-                logger.exception("stance startup catch-up failed")
-            stance_task = asyncio.create_task(run_stance_loop(state))
-            logger.info("stance loop started")
-        app.state.arona = state  # type: ignore[attr-defined]
-        try:
-            yield
-        finally:
-            if scan_task is not None:
-                memory_v2.scanner.stop()
-                scan_task.cancel()
-                try:
-                    await scan_task
-                except asyncio.CancelledError:
-                    pass
-            if life_task is not None:
-                life_task.cancel()
-                try:
-                    await life_task
-                except asyncio.CancelledError:
-                    pass
-            if thought_task is not None:
-                thought_task.cancel()
-                try:
-                    await thought_task
-                except asyncio.CancelledError:
-                    pass
-            if stance_task is not None:
-                stance_task.cancel()
-                try:
-                    await stance_task
-                except asyncio.CancelledError:
-                    pass
-            await style.stop()
+                await task
+            except asyncio.CancelledError:
+                pass
+
+        async with AsyncExitStack() as running:
+            running.push_async_callback(style.stop)
+            await style.start()
             if extractor is not None:
-                await extractor.stop()
+                running.push_async_callback(extractor.stop)
+                await extractor.start()
             if memory_v2 is not None:
-                await memory_v2.state_updater.stop()
-                await memory_v2.extractor.stop()
-            logger.info("AronaArchive backend stopped")
+                if not memory_v2.extractor.has_api():
+                    logger.warning("memory_v2 extract, state update, and commitment scan disabled: no API key")
+                running.push_async_callback(memory_v2.extractor.stop)
+                await memory_v2.extractor.start()
+                running.push_async_callback(memory_v2.state_updater.stop)
+                await memory_v2.state_updater.start()
+                running.push_async_callback(stop_task, asyncio.create_task(memory_v2.scanner.run()), memory_v2.scanner.stop)
+                logger.info("memory_v2 commitment scan started")
+            _enqueue_stale_summary(state)
+            if life is not None:
+                running.push_async_callback(stop_task, asyncio.create_task(run_life_loop(state)))
+                logger.info("life loop started")
+                if config.life.thought.enabled:
+                    running.push_async_callback(stop_task, asyncio.create_task(run_thought_loop(state)))
+                    logger.info("thought loop started")
+            if config.stance.enabled:
+                running.push_async_callback(stop_task, asyncio.create_task(run_stance_loop(state)))
+                logger.info("stance loop started")
+            app.state.arona = state  # type: ignore[attr-defined]
+            yield
+        logger.info("AronaArchive backend stopped")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         with history_context:
-            task = asyncio.create_task(retention_loop(conversations, config.conversation))
             try:
                 async with services(app):
+                    task = asyncio.create_task(retention_loop(conversations, config.conversation))
                     try:
                         yield
                     finally:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
                         await state.qq_inbox.close()
             finally:
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
                 await state.cancel_impulses()
                 shutdown_logging()
 

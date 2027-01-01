@@ -685,9 +685,18 @@ def test_live_thought_speech() -> None:
 
 
 if __name__ == "__main__":
+    from app.config import get_config
+    from app.logging_utils import configure_logging, shutdown_logging
+
     OUTPUT.mkdir(parents=True, exist_ok=True)
     tempfile.tempdir = str(OUTPUT)
-    test_live_inner_model()
-    test_live_secure_play()
-    test_live_dialogue_scenes()
-    test_live_thought_speech()
+    config = get_config().model_copy(deep=True)
+    config.logging.dir = str((OUTPUT / "logs").resolve())
+    configure_logging(config)
+    try:
+        test_live_inner_model()
+        test_live_secure_play()
+        test_live_dialogue_scenes()
+        test_live_thought_speech()
+    finally:
+        shutdown_logging()

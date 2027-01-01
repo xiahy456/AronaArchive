@@ -246,8 +246,7 @@ class FullSurvivorClient:
                 "examined": [row["id"] for row in payload["topics"]],
                 "matches": [{
                     "topic": topic, "relation": "support", "explicit": False,
-                    "seq": target["seq"], "revision": target["revision"],
-                    "part": None, "quote": row["text"], "context": [],
+                    "ref": row["ref"], "quote": row["text"], "context": [],
                 }],
             }
         elif task == "style_revise":

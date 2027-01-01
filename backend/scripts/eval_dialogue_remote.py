@@ -37,6 +37,7 @@ from app.conversation import ConversationManager
 from app.life.thought.loop import thought_tick_once
 from app.life.thought.client import ThoughtClient
 from app.life.thought.schema import parse_inner
+from app.logging_utils import configure_logging, shutdown_logging
 from app.memory_v2 import MemoryV2
 from app.planner.client import PlannerClient
 from app.planner.prompts import TurnContext, build_thought_motive_block
@@ -101,6 +102,7 @@ async def run(output, metrics):
     assert BACKEND_DIR == ROOT and (ROOT / "config.yaml").is_file()
     config = load_config(ROOT / "config.yaml").model_copy(deep=True)
     config.logging.dir = str(output / "logs")
+    configure_logging(config)
     config.memory_v2.storage.db_path = str(output / "memory.db")
     config.memory_v2.storage.events_fts = str(output / "fts")
     config.memory_v2.storage.chroma_path = str(output / "chroma")
@@ -225,6 +227,7 @@ if __name__ == "__main__":
             asyncio.run(run(root, metrics))
         assert len(metrics["requests"]) >= 15
     finally:
+        shutdown_logging()
         (root / "metrics.json").write_text(
             json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8"
         )

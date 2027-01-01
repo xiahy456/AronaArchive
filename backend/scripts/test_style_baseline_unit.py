@@ -31,6 +31,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "1a34ee901b6f0686f5956d2b5f27645238c47d42"
+ANCHOR_BASE = "8b742899372a24c239c92b3d5ffcc24526ed14dc"
 
 # 允许沿用未发草稿是已确认的 Planner 行为调整。只更新预期中的对应措辞，
 # 保留对完整样本的逐字比较，包括已发送内容不得重复的约束。
@@ -126,35 +127,52 @@ def capture(styled=False):
 def main():
     sys.path.insert(0, str(ROOT))
     from style_fixtures import directory
+    from style_learning_paths import selected_stage
 
     dest = directory()
-    data = subprocess.check_output(["git", "archive", "--format=zip", BASE, "backend/app"], cwd=ROOT.parent)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        z.extractall(dest)
-    baseline = json.loads(
-        subprocess.check_output(
-            [sys.executable, "-B", __file__, str(dest / "backend")],
-            cwd=dest,
-            env=dict(os.environ, PYTHONUTF8="1"),
-            encoding="utf8",
-        )
-    )
+
+    def frozen_prompts(reference, target):
+        data = subprocess.check_output(["git", "archive", "--format=zip", reference, "backend/app"], cwd=ROOT.parent)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            archive.extractall(target)
+        return json.loads(subprocess.check_output(
+            [sys.executable, "-B", __file__, str(target / "backend")], cwd=target,
+            env=dict(os.environ, PYTHONUTF8="1"), encoding="utf8",
+        ))
+
+    baseline = frozen_prompts(ANCHOR_BASE, dest)
+    if selected_stage() != "05":
+        # 历史回归检查旧版之间的既定差异；当前工作区另和第五阶段实施基线比较。
+        historical = frozen_prompts(BASE, dest / "historical")
+        for case, replacements in APPROVED_BASELINE_CHANGES.items():
+            for old, new in replacements:
+                assert historical[case].count(old) == 1, (case, old)
+                historical[case] = historical[case].replace(old, new, 1)
+            assert historical[case] == baseline[case], case
     empty = capture()
     styled = capture(True)
     assert baseline.keys() == empty.keys() == styled.keys()
     expected = baseline.copy()
-    for case, replacements in APPROVED_BASELINE_CHANGES.items():
-        for old, new in replacements:
-            assert expected[case].count(old) == 1, (case, old)
-            expected[case] = expected[case].replace(old, new, 1)
+    approved_anchors = 0
+    for name, value in expected.items():
+        # 第五阶段只批准移除静态例句区段与相应口吻引用。
+        marker = "## 语气锚定（仅供语气参考，不是对话模板，不要套用）\n"
+        if marker in value:
+            prefix, _, tail = value.partition(marker)
+            _, separator, rest = tail.partition("\n\n## 边界\n")
+            assert separator
+            expected[name] = (prefix + "## 边界\n" + rest).replace(
+                "符合上面的口吻与语气示例，含本轮全部意思。", "含本轮全部意思。结合此刻的语境，参考当前关系的口吻。",
+            )
+            approved_anchors += 1
     unexpected = [case for case in expected if expected[case] != empty[case]]
     assert not unexpected, unexpected
     changes = []
     for key, text in empty.items():
         changes.extend(difflib.unified_diff(text.splitlines(), styled[key].splitlines(), key, key, lineterm=""))
     (dest / "prompts.diff").write_text("\n".join(changes), encoding="utf8")
-    print(f"{len(baseline) - len(APPROVED_BASELINE_CHANGES)} 组空资料消息与冻结基线逐字一致；"
-          f"{'、'.join(APPROVED_BASELINE_CHANGES)}样本只含已确认的措辞变更。")
+    print(f"冻结基线 {ANCHOR_BASE}，共 {len(baseline)} 个提示词；"
+          f"{approved_anchors} 个 Planner 系统提示词仅移除静态例句与相关引用。")
 
 
 if __name__ == "__main__":

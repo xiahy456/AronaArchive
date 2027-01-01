@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterator
@@ -39,15 +40,13 @@ logger = logging.getLogger(__name__)
 
 _MIN_TOKENS = 1024
 _THINKING_MIN_TOKENS = 8192
-_style_stats = ContextVar("thought_style_stats", default=False)
+_style_stats: ContextVar[tuple[StyleSnapshot, int, str] | None] = ContextVar("thought_style_stats", default=None)
 
 
 @contextmanager
-def thought_style_stats(snapshot: StyleSnapshot) -> Iterator[None]:
-    """只在本跳调用期间传递统计归属，兼容转调客户端的评测回调。"""
-    if snapshot.block:
-        log_style_input("thought", snapshot.block, version=snapshot.version)
-    token = _style_stats.set(bool(snapshot.block))
+def thought_style_stats(snapshot: StyleSnapshot, *, hop: int, stage: str) -> Iterator[None]:
+    """由真正发送该跳的客户端记录输入，模拟回调不算模型调用。"""
+    token = _style_stats.set((snapshot, hop, stage))
     try:
         yield
     finally:
@@ -110,6 +109,12 @@ class ThoughtClient:
             "max_tokens": payload["max_tokens"],
             "thinking": payload["thinking"]["type"],
         }
+        style = _style_stats.get()
+        call_id = uuid.uuid4().hex[:12]
+        if style is not None:
+            snapshot, hop, stage = style
+            log_style_input("thought", snapshot.block, version=snapshot.version,
+                            call_id=call_id, hop=hop, stage=stage)
         started = time.time()
         try:
             async with httpx.AsyncClient(timeout=self._timeout_sec()) as client:
@@ -123,7 +128,8 @@ class ThoughtClient:
             log_llm_exchange(
                 LlmPurpose.THOUGHT,
                 started=started,
-                style_stats=_style_stats.get(),
+                style_stats=style is not None and bool(style[0].block),
+                call_id=call_id,
                 prompt=payload["messages"],
                 model=payload["model"],
                 error=exc,
@@ -137,7 +143,8 @@ class ThoughtClient:
         log_llm_exchange(
             LlmPurpose.THOUGHT,
             started=started,
-            style_stats=_style_stats.get(),
+            style_stats=style is not None and bool(style[0].block),
+            call_id=call_id,
             prompt=payload["messages"],
             response=content,
             reasoning=reasoning or None,

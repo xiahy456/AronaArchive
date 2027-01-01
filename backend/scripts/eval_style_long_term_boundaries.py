@@ -234,4 +234,5 @@ if __name__ == "__main__":
     profile = os.environ.get("ARONA_LT_BOUNDARY", "single-sided")
     if profile not in CASES:
         raise SystemExit("ARONA_LT_BOUNDARY 只能是 single-sided 或 quiet")
-    raise SystemExit(asyncio.run(run(ensure_stage_path(os.environ["ARONA_CHECK_DIR"], "04"), profile)))
+    stage = os.environ.get("ARONA_STYLE_STAGE") or "04"
+    raise SystemExit(asyncio.run(run(ensure_stage_path(os.environ["ARONA_CHECK_DIR"], stage), profile)))

@@ -33,6 +33,7 @@ from dialogue_comparison import NOW, ROOT, paired_windows
 
 sys.path.insert(0, str(ROOT))
 from app.config import BACKEND_DIR, load_config
+from app.logging_utils import configure_logging, shutdown_logging
 from app.planner.client import PlannerClient
 from app.planner.prompts import build_planner_user_message
 from app.stance.stance_schema import STAGES
@@ -143,6 +144,8 @@ def rescore(root):
 async def main(root):
     assert BACKEND_DIR == ROOT and (ROOT / "config.yaml").is_file()
     config = load_config(ROOT / "config.yaml").model_copy(deep=True)
+    config.logging.dir = str(root / "logs")
+    configure_logging(config)
     client = PlannerClient(config.planner, renderer_enabled=False)
     assert client.enabled
     cases = await asyncio.to_thread(paired_windows, root)
@@ -221,4 +224,7 @@ if __name__ == "__main__":
     if args.rescore:
         print(json.dumps(rescore(args.rescore), ensure_ascii=False, indent=2))
     else:
-        asyncio.run(main(Path(os.environ["ARONA_CHECK_DIR"])))
+        try:
+            asyncio.run(main(Path(os.environ["ARONA_CHECK_DIR"])))
+        finally:
+            shutdown_logging()

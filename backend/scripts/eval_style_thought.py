@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import closing
 from datetime import timedelta
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ from app.life.thought.loop import thought_tick_once
 from app.life.thought.schema import parse_inner
 from app.orchestrator import Orchestrator
 from app.stance.stance_schema import STAGES, StanceState
+from app.style.inject import ANCHOR_HEADER
 from app.style.service import StyleService
 from eval_dialogue_delivery import exercise
 from eval_style_pairs import config_for
@@ -47,6 +49,7 @@ async def main(root):
     configure_logging(cfg)
     client = ThoughtClient(cfg.planner, thought=cfg.life.thought)
     assert client.enabled
+    anchor_stage = os.environ.get("ARONA_STYLE_STAGE") == "05"
     cases = (
         "我还是按之前咱们说好的那个决定办了。你还记得那两个选项吧？",
         "之前咱们说的那个提醒，时间改到另一个方案，其他都不变。",
@@ -55,15 +58,21 @@ async def main(root):
         "我把你之前提到的那两件事都做完了。",
     )
     reports = []
+    contents = () if anchor_stage else None
     for i in range(15):
         now = evaluation_now()
         with (
             replay_clock(now),
             closing(ConversationManager(persist_path=root / str(i) / "dialogue.db")) as history,
-            closing(StyleService(seed(history))) as style,
+            closing(StyleService(seed(history) if contents is None else seed(history, contents))) as style,
         ):
-            block = style.snapshot().block
             stage = STAGES[i % 3]
+            examples = ()
+            if anchor_stage:
+                await style.initialize_anchors(stage)
+                examples = (await style.read_for_planner(stage)).anchors.examples
+                assert examples
+            block = style.snapshot().block
             history.append(
                 "s",
                 "user",
@@ -97,7 +106,9 @@ async def main(root):
             )
 
             async def observe(text, *, system):
-                assert text.count(block) == 1 and "语气锚定" not in system and stage in system
+                assert (not block or text.count(block) == 1) and ANCHOR_HEADER not in text and "语气锚定" not in system
+                assert all(example.utterance not in text and example.utterance not in system for example in examples)
+                assert stage in system
                 raw = await client.complete(text, system=system)
                 parsed = parse_inner(raw)
                 assert parsed

@@ -231,6 +231,18 @@ class QqPipeline:
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._turn_loop())
 
+    def _retry_stale_locked(self, turn, revision):
+        if self._turn is not turn or self._revision != revision:
+            return
+        if turn.stale_retry_revision == revision:
+            self._discard_turn_locked("stale_context")
+            return
+        turn.stale_retry_revision = revision
+        turn.draft = None
+        turn.draft_covers = 0
+        turn.carry.clear()
+        turn.style_guard = ""
+
     async def _turn_loop(self) -> None:
         try:
             while True:
@@ -250,7 +262,7 @@ class QqPipeline:
                     await self._changed.wait()
                     continue
                 if not pending and (has_sent or current):
-                    await self._finish()
+                    await self._finish(revision)
                     continue
                 if self._blocked():
                     seen = revision
@@ -287,7 +299,7 @@ class QqPipeline:
                     await self._deliver()
                     continue
                 if current and action in _UNSPOKEN:
-                    await self._finish()
+                    await self._finish(revision)
                     continue
                 seen = self._revision
                 self._changed.clear()
@@ -355,7 +367,7 @@ class QqPipeline:
                 return
             current_turn.draft = ChatPlan(session_id=QQ_SESSION_ID, user_text="（图片）", action="failed",
                                           inbound_method=METHOD_MESSAGE, dialogue_turn=dialogue_turn)
-            await self._finish()
+            await self._finish(revision)
             return
         self._touch_scheduler(turn_text, activity_only=False)
         context = TurnContext(
@@ -404,6 +416,8 @@ class QqPipeline:
                 dialogue_turn=dialogue_turn,
             )
         if plan.style_guard and not await orch.style.valid(plan.style_guard):
+            async with self._lock:
+                self._retry_stale_locked(current_turn, revision)
             reset_trace()
             return
         async with self._lock:
@@ -443,7 +457,7 @@ class QqPipeline:
             return
         items = list(plan.items)
         if not items:
-            await self._finish()
+            await self._finish(revision)
             return
         self._interrupt.clear()
         if self._revision != revision or self._blocked():
@@ -461,39 +475,50 @@ class QqPipeline:
                     self._discard_turn_locked('stale_context')
             return
         if not ready:
-            turn.draft = None
-            turn.carry.clear()
+            async with self._lock:
+                self._retry_stale_locked(turn, revision)
             return
         if plan.method == "direct":
             targets = self.state.hub.idle_sessions()
             spoken = ""
             if targets:
                 sid, send = targets[0]
+
+                def still_current():
+                    return (self._turn is turn and self._revision == revision and recorder.active()
+                            and not self._interrupt.is_set() and not self._blocked())
+
                 try:
                     spoken = await self.state.orchestrator._deliver_spoken(
                         items=items, emotion=plan.emotion, method="direct", send=send, context_used=plan.context_used,
                         latency=plan.latency, on_life_action=None, client_online=True, emit_emotion=False,
-                        record=turn.record, session_id=sid)
+                        record=turn.record, session_id=sid, style_guard=plan.style_guard, still_current=still_current)
                 except (ConnectionError, RuntimeError):
                     logger.exception('QQ 转桌面未送达')
             outcome = SendOutcome(tuple(items) if spoken else (), (), bool(spoken))
         else:
             link = getattr(self.state, "napcat", None)
             if link is None or not getattr(link, "connected", False):
-                await self._finish()
+                await self._finish(revision)
                 return
             outcome = await link.send_items(items, interrupt=self._interrupt, recorder=recorder)
         finish = False
+        style_valid = (outcome.completed or not plan.style_guard
+                       or (style is not None and await style.valid(plan.style_guard)))
         async with self._lock:
             if turn is not self._turn:
                 return
             self._turn.sent.extend(outcome.sent)
             changed = self._revision != revision
+            if not style_valid and not changed:
+                self._retry_stale_locked(turn, revision)
+                return
             # A new message (or an explicit interrupt) rewrites the unsent tail.
             # A hard send failure commits whatever already went out, so a dead
             # socket cannot spin generate/deliver forever.
             if outcome.interrupted or changed:
-                self._turn.carry = list(outcome.remainder) if invalidated == turn.invalidated and recorder.active() else []
+                self._turn.carry = (list(outcome.remainder) if style_valid
+                                    and invalidated == turn.invalidated and recorder.active() else [])
                 self._turn.draft = None
                 self._turn.draft_covers = 0
                 logger.info(
@@ -506,12 +531,19 @@ class QqPipeline:
             else:
                 finish = True
         if finish:
-            await self._finish()
+            await self._finish(revision)
 
-    async def _finish(self) -> None:
+    async def _finish(self, revision: int) -> None:
         orch = getattr(self.state, "orchestrator", None)
         async with self._lock:
+            if revision != self._revision:
+                return
             plan = self._turn.draft
+            if plan is not None and plan.action in _UNSPOKEN and plan.style_guard:
+                if not await orch.style.valid(plan.style_guard):
+                    self._retry_stale_locked(self._turn, revision)
+                    reset_trace()
+                    return
             pieces = list(self._turn.inputs)
             sent_items = list(self._turn.sent)
             noted = self._noted

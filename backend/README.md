@@ -183,7 +183,7 @@ python scripts/eval_crisis_response.py          # 20 条普通 Planner 危机回
 [`scripts/eval_lover_message.py`](scripts/eval_lover_message.py) 读取 [`eval/lover_message_cases.json`](eval/lover_message_cases.json) 的 30 条独立单轮用户输入（日常、工作、亲密、危机边缘），并固定以下条件：
 
 - 只调用普通 Planner 一次，`renderer_enabled=false`，不加载也不运行 Renderer；不会因危机表达重新规划。Planner 硬失败（返回 None，如网络错误、非法 JSON、缺 draft）时每个逻辑调用最多尝试 3 次并在结果中记录 `planner.attempts`；评审模型从不重试。
-- 固定 `stage="恋人"`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md)；关系阶段只提供口吻、性格与语气锚定，称呼和语言偏好沿用 memory_v2 状态层的【老师当前情况】。不读取或回写当前 stance/dialogue/relationship/life 状态。
+- 固定 `stage="恋人"`，使用 [`app/stance/overlays/lover.md`](app/stance/overlays/lover.md) 的口吻和性格；评测未加载个性化锚定，称呼和语言偏好沿用 memory_v2 状态层的【老师当前情况】。不读取或回写当前 stance/dialogue/relationship/life 状态。
 - 通道固定为 `message`（QQ）：`teacher_method="message"`，桌面端不在线、QQ 可用，出站同样解析为 message。
 - 历史固定为空；每条输入独立检索隔离沙箱内的 Memory V2 与知识库，背景状态块来自沙箱的常驻状态。
 - 表情包按后端对话日志形式记录为 `（表情包：description）`，例如 `（表情包：抱抱）`。
@@ -775,7 +775,11 @@ python scripts/migrate_memory_v2.py --restore data/memory_v1_backup_20261031T014
 
 `config.yaml` 中 `style.enabled`、`style.backfill_enabled` 和 `style.thinking` 默认均为 `true`。`enabled` 控制注入和自动学习，显式关闭后保留资料并跳过关闭期间的明确反馈；`backfill_enabled` 控制第四阶段首次历史观察范围，第三阶段明确反馈提取仍学习新消息。首次启用默认会把已有私人对话中仍可用的必要片段发送到独立 Style 服务；只想从新消息开始时，必须在首次运行前关闭 `backfill_enabled`，关闭后不会因再次打开而解封旧范围。第三阶段已接入提交后的异步明确反馈学习；第四阶段增加独立的首次回填、每日观察、周期进度和来源引用，观察结果先保存为结构化证据，不直接修改生效习惯。普通聊天不等待远端学习请求。缺字段或使用占位值时启动提示字段名，保留已有快照，待处理输入不会记作成功；普通聊天正常。`api_ready` 只表示本地配置检查结果，不代表已验证服务或凭据，也不检查 `thinking`。
 
-首次正式启动会初始化 Style v5 库；旧 v1 至 v4 库先做一致性备份再升级。v4 保留各周期独立的观察分段；v5 补上长期修订的删除依赖，清除已失效候选的正文，并核对升级前已经消费的删除。旧版没有记录每条习惯具体引用了哪段语境，迁入时按该次修订可见的来源保守关联；删除其中一段时，相关旧习惯可能需要一并重审。新发布按每条变更实际引用的来源登记。实时纠正优先于积压的历史反馈，二者独立记录进度。显式关闭后重新启用的区间不补学，普通停机、失败和暂停留下缺口并继续补处理。
+首次正式启动会初始化 Style v6 库；旧 v1 至 v5 库先验真并备份数据库及其绑定文件，再原子升级。v5 既有习惯、候选、清理和学习进度保留；v6 新增独立锚定版本与首次使用记录。实时纠正优先于积压反馈，显式关闭期间不补学，普通停机和暂停留下的任务可续做。
+
+第六阶段的长期评测使用独立合成资料，入口见[时间线与检查点对照](../docs/style-learning/06-evaluation.md#第六阶段执行入口)。Planner 输入统计记录实际关系 `stage`；Thought 输入统计用同一 `call_id` 关联当前调用的 `hop` 和完成日志。用量差从对应的远端请求取得，`style.log` 的字符估算单列。
+
+长期观察、归纳、查源、修订、独立核验与撤回重审默认使用 32,768 个输出 token。思考和最终 JSON 共用这份预算。
 
 `style.thinking` 只控制未来独立 Style API 请求是否开启思考，必须是 YAML 布尔值（`true` 或 `false`）；字符串 `"false"`、数字和 `null` 会导致配置校验失败，省略该键按 `true` 处理。开启时请求带 `thinking: {type: enabled}`，`max_tokens` 至少为 8192，读取超时为 240 秒；关闭时请求带 `disabled`，保留任务原预算，读取超时为 60 秒。不影响 Planner、思考模型或 Memory V2 的设置。修改 YAML 后重启生效。
 
@@ -811,6 +815,28 @@ python scripts/maintain_style.py resume --apply
 
 **自动学习与状态**：`maintain_style.py status` 的 `feedback` 显示实时起点、已发现/连续完成位置、待处理、失败、候选、最老等待和最近受控错误；`learning` 显示首次范围、回填/观察/周/月/归纳/查源/修订进度、周期状态、结构化观察和失败任务数量。`jobs --failed` 查看长期失败任务，`retry <任务号> --apply` 只重新排队该任务；`show <ID> --evidence` 同时列出 Style 直接证据、长期来源和精确片段链接。后台处理按原始消息 ID、版本和代次登记，失败任务退避重试，同一证据不会重复计证；`pause` 停止新学习但保留注入与手工维护，`resume` 重新排队可重试的实时和长期任务。撤回、永久删除和到期清理先使依赖失效，再从剩余证据登记定向重审；没有幸存原文时保持停用，不恢复旧对象。`clear_session` 只重置可见上下文，不清学习进度。`reset` 清除本库习惯、证据、观察、长期任务、候选和迁移批次，保留防重复学习起点。明确反馈提议及旧状态迁移的拆分、匹配和提议任务输出预算为 16384；Style 正文必须写阿洛娜一侧的长期表达方式或相处做法，不能复述「老师喜欢……」的 Memory V2 状态。
 
+**语气锚定**：后端首次启用时只从已提交关系的 Markdown 导入一次，等启动补审结束后在本地完成，无需 Style API。`status` 的 `anchors` 显示首次结果、锚定发布号、可用数及任务数，不消费首次机会。第一次 `anchors list` 即使返回空，也会将资料标记为已使用。以后 Planner 从版本库读取适用关系的已核验例句，Thought 两跳仍只收到完整习惯。换关系、改 Markdown、清空和重置均不会再次导入。缺少 Style API 时，仍可使用已确认兼容的本地示例。
+
+可靠反馈、跨期复盘或新的已确认习惯可触发后台整理。独立 Style API 会收到实际需要核对的对话引文、当前习惯、关系底色及新旧例句；使用 `thinking` 的现有设置。Planner 只收到当前兼容例句的场景和台词，每轮没有额外筛选调用。`style.log` 按来源统计实际注入，含正文的模型用途日志仍按私密资料保管。撤回、永久删除和到期使相关锚定及未发草稿失效；`clear_session` 保留已发布资料。
+
+第五阶段 Style v6 已于 2027-01-02 正式签收。首次导入、清空和恢复的验证见[离线记录](../docs/style-learning/05-tone-anchors-offline.md)；真实使用中需继续观察的效果和已知限制见[签收记录](../docs/style-learning/05-tone-anchors-remote.md#正式签收与长期跟踪)。
+
+```powershell
+python scripts/maintain_style.py anchors list --all
+python scripts/maintain_style.py anchors show 7 --evidence
+python scripts/maintain_style.py anchors diff 2 3
+python scripts/maintain_style.py anchors jobs --failed
+python scripts/maintain_style.py anchors retry 8 --apply
+python scripts/maintain_style.py anchors add --file example.json --base-version 3
+python scripts/maintain_style.py anchors edit 7 --revision 2 --file example.json --base-version 3 --apply
+python scripts/maintain_style.py anchors disable 7 --revision 3 --base-version 4 --reason manual --apply
+python scripts/maintain_style.py anchors delete 7 --revision 3 --base-version 5 --reason manual
+python scripts/maintain_style.py anchors clear --base-version 5 --reason manual
+python scripts/maintain_style.py anchors restore 2 --base-version 5 --reason manual
+```
+
+锚定的 `--base-version` 是锚定发布号。示例文件格式为 `{"scene":"老师独自解决了久拖的难题，来分享好消息","utterance":"过啦！这回总算肯听话了！","stages":["挚友"],"reason":"人工维护"}`。新增、编辑提交后等待自动核验。停用立即撤下该条；删除清理正文及依赖它的修订；清空保留首次使用标记和清空边界，之后可从新证据继续学习。删除、清空和回退加 `--apply` 时还须输入确认短语。回退只会新建一个仍可用的发布版本。全库 `reset` 也清除锚定正文、历史和任务，仍保留首次使用记录。
+
 **手动迁移旧语言偏好**：`backend/scripts/migrate_style_preferences.py` 仅由用户手动运行，启动和自动学习不会调用。先停服。默认纯本地只读预览列出选定状态与路径（不写任何业务库）；核对后显式授权远端核验，再导入并单独确认清理：
 
 ```powershell
@@ -823,7 +849,7 @@ python scripts/migrate_style_preferences.py cleanup --batch <批次号>
 
 `--key` 可重复；`<起始序号>` 是对授权核对的原始对话起点。完整预览只用 `style` 配置，先展示将发送的状态键、原文范围和日志位置；远端匹配会先拆分选中状态的全部表达片段，再按对话页一次性批量匹配，已有生效习惯的接管判断每个片段也只请求一次，控制台不刷逐请求 HTTP 日志；单个片段的提议或核验模型结果不可用时仅降级为该片段候选并保留旧状态，传输或服务错误仍中止整次预览。远端预览会把完整结果保存到 `data/memory/style-migration-previews/<预览号>.json`；`import` 读取该记录并核对当前对话撤回/变更、Memory 状态、Style 版本、范围和路径未变后，展示同一份预览并要求输入 `IMPORT <预览号>`，不再重新调用模型；预览记录缺失、被篡改或资料变化时要求重新预览。导入先停服备份 `style.db`、`memory.db`、`style-owner.json` 到 `data/memory/style-migration-backups/<批次>/`，仅在 Style 中写入可由老师原话支持的条目；候选、证据不足、已有较新纠正或条目变化时保留旧状态。导入批次号由预览号确定，同一预览中断后重新执行 `import` 会复用备份、跳过已记录条目并继续未完成条目，不会重复发布；`cleanup` 另行输入 `CLEAN <批次号>`，只删除已成功接管并核验的精确片段，保留混合状态中的生活事实；纯表达行按 Memory V2 原有停用语义保留旧 value 文本。清理中断后用 `resume --batch <批次>` 续做，或用 `restore --backup <备份目录>` 并在确认后定向恢复旧状态；已有后续写入时拒绝覆盖。退出码：0 完成，1 取消，2 参数/配置错误，3 库或预览冲突，4 Style 远端失败，5 备份/写入/恢复异常。完整说明见[后端脚本说明](scripts/README.md)和[第三阶段验收记录](../docs/style-learning/03-explicit-feedback-offline.md)。
 
-**备份与回退**：停服后对对话、Memory V2 与 Style SQLite 库做一致备份，连同 `style-owner.json` 和配置妥善保管；未完成检查点时保留 WAL 等旁文件。只停用功能可设 `style.enabled: false` 并重启，保留资料和未处理任务，再次启用后继续补处理（显式关闭期间不补学）。旧程序会拒绝 v5 Style 库。仅在没有后续写入、且恢复不会复活已清理材料时，可恢复旧程序所支持的、已验真的配套备份；否则禁用 Style 后回退程序并保留当前库。不要用旧备份覆盖当前对话、较早重置或已清理的 Memory V2 状态。再次升级先核对身份、重置起点、长期学习范围和离线期间的删除记录，勿用旧备份同时覆盖绑定和数据库，否则无法从旧副本推断后来的重置。
+**备份与回退**：停服后对对话、Memory V2 与 Style SQLite 库做一致备份，连同 `style-owner.json`、关系与配置妥善保管；未完成检查点时保留 WAL 等旁文件。恢复前先比对现有 `anchor_floor`、库身份、重置起点和对话变更游标。数据库及绑定若同时被旧备份覆盖，旧副本无法证明之后的清空、删除或重置；没有可信的最新记录时不要恢复。旧程序拒绝 v6，且旧 Planner 仍会加载静态例句。需要止损时可在兼容 v6 的版本设 `style.enabled: false` 后重启；再次启用仍遵守已使用状态和关闭区间。用户保留的外部备份及既有模型明细日志须单独处置。
 
 ### `planner`
 
@@ -1025,7 +1051,7 @@ python scripts/migrate_style_preferences.py cleanup --batch <批次号>
 - 阿洛娜侧记忆：`data/memory/arona.json`
 - 主动调度：`data/memory/proactive.json`
 - 知识向量库：`data/knowledge/chroma/`（由 ingest 生成）
-- 表达习惯：`data/memory/style.db`、`data/memory/style-owner.json`；`data/memory/style-backups/` 保存 v1 自动升级前的备份，`data/memory/style-migration-backups/<批次>/` 保存手动迁移备份（两处均可能含私人资料，不随包分发）。
+- 表达习惯与语气锚定：`data/memory/style.db`、`data/memory/style-owner.json`；`data/memory/style-backups/` 保存自动升级前的备份，`data/memory/style-migration-backups/<批次>/` 保存手动迁移备份（两处均可能含私人资料，不随包分发）。
 - 习惯统计：`logs/style.log` 只记任务、批次、版本、证据序号、注入规模、调用编号、耗时、用量、状态和受控原因等白名单字段。注入前的条数和字符数与调用完成后的用量是两条统计；按 `call_id` 核对完成事件。仅有输入统计不能证明请求已到达服务。`tokens_est`、`anchor_tokens_est` 按约 1.6 字符/token 估算。这里不写习惯正文、对话、推理、模型响应、凭据或原始异常。
 - 运行日志：`logs/arona-backend.log` 按 `purpose`、`call_id` 和可用的 `trace_id` 记录模型返回或受控失败，即使 `logging.level` 为 `WARNING` 也保留。空字符串标记为 `(empty)`，无响应的失败记为 `llm call failed`。模型响应在业务解析之前记录；核对最终台词时另看 `interactive information` 的 `request / response / elapsed`、完成日志和实际发送结果。普通运行与交互日志按配置级别输出到主文件和控制台。
 - 核对习惯注入：在 `logs/llm-planner.log` 找到该次调用的 `prompt`，查看 `user` 消息中的 `【与老师相处时形成的习惯】` 和完整正文（带图时看文本部分）。未注入、用户引用同名标题、同轮后续调用也按各自用途记录。`logs/llm-thought.log` 每跳单独记录；`logs/llm-renderer.log` 逐句改写只含对应模板与草稿，单模型回落才可能带习惯全文。各明细保留实际消息、服务返回的 `reasoning_content`（缺失记 `(none)`）、`response` 和 `call_id`，可与主文件配对。历史缺失的明细无法补录。

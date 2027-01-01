@@ -20,14 +20,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 from ..logging_utils import log_style_event
-from .schema import EMPTY, StyleSnapshot
+from ..stance.stance_schema import STAGES
+from .schema import EMPTY, PlannerSnapshot, StyleSnapshot
 from .store import StyleStore
 
 logger = logging.getLogger(__name__)
@@ -47,6 +50,10 @@ class StyleService:
         self.closed = False
         self.learner = None
         self.long_term = None
+        self.anchor_worker = None
+        self.anchors_ready = False
+        self.stage = ""
+        self.stage_epoch = 0
 
     @classmethod
     def open(cls, config, history, *, auto_create=False):
@@ -55,18 +62,17 @@ class StyleService:
             logger.warning("Style 独立 API 未就绪：%s；保留已有资料，待处理不记作成功", ", ".join(settings.missing))
         path = config.style_abs_path
         owner = path.with_name("style-owner.json")
+        parameters = dict(account=config.napcat.user_qq_id, db_id=history.db_id)
         try:
             if not path.exists() and not owner.exists():
                 if not auto_create:
                     return cls(enabled=settings.enabled, settings=settings)
-                store = StyleStore(
-                    path, config.dialogue_abs_path, account=config.napcat.user_qq_id,
-                    db_id=history.db_id, create=True,
-                )
+                try:
+                    store = StyleStore(path, config.dialogue_abs_path, create=True, **parameters)
+                except FileExistsError:
+                    store = cls._open_existing(path, config.dialogue_abs_path, parameters)
             else:
-                store = StyleStore(
-                    path, config.dialogue_abs_path, account=config.napcat.user_qq_id, db_id=history.db_id
-                )
+                store = cls._open_existing(path, config.dialogue_abs_path, parameters)
         except ERRORS as exc:
             logger.warning("Style 资料不可用，保留原库并停用注入：%s", type(exc).__name__)
             return cls(enabled=False, settings=settings)
@@ -85,6 +91,18 @@ class StyleService:
         service.snapshot()
         return service
 
+    @staticmethod
+    def _open_existing(path, dialogue, parameters):
+        # 并发建库时等候另一进程完成绑定；绝不覆盖半成品。
+        for _ in range(4):
+            try:
+                return StyleStore(path, dialogue, **parameters)
+            except (FileNotFoundError, json.JSONDecodeError):
+                if not path.is_file():
+                    raise
+                time.sleep(0.05)
+        return StyleStore(path, dialogue, **parameters)
+
     async def start(self):
         """在日志就绪后显式启动独立后台学习。旧测试构造不调用此入口。"""
         if self.learner is not None or self.store is None or self.history is None or self.settings is None:
@@ -101,6 +119,11 @@ class StyleService:
 
             self.long_term = StyleLongTermWorker(self.store, self.history, self.settings)
             await self.long_term.start()
+            if self.anchors_ready:
+                from .anchor_loop import AnchorWorker
+
+                self.anchor_worker = AnchorWorker(self.store, self.history, self.settings)
+                self.anchor_worker.start()
             self.learner.wake()
         except BaseException:
             await self.stop()
@@ -109,6 +132,9 @@ class StyleService:
     async def stop(self):
         if self.history is not None:
             self.history.on_dialogue_commit = None
+        if self.anchor_worker is not None:
+            await self.anchor_worker.stop()
+            self.anchor_worker = None
         if self.learner is not None:
             await self.learner.stop()
             self.learner = None
@@ -121,6 +147,8 @@ class StyleService:
             self.learner.wake()
         if self.long_term is not None:
             self.long_term.wake()
+        if self.anchor_worker is not None:
+            self.anchor_worker.wake()
 
     def close(self):
         if self.worker:
@@ -179,10 +207,72 @@ class StyleService:
     async def read(self):
         return await asyncio.to_thread(self.snapshot) if self.store else EMPTY
 
+    def set_stage(self, stage):
+        if stage != self.stage:
+            self.stage = stage
+            self.stage_epoch += 1
+            if self.anchor_worker:
+                self.anchor_worker.wake()
+
+    async def initialize_anchors(self, stage):
+        self.anchors_ready = False
+        if not self.store or not self.enabled:
+            return
+        from ..stance.overlay_loader import read_seed_anchors
+
+        self.set_stage(stage)
+        started = time.time()
+        try:
+            if stage not in STAGES:
+                raise ValueError("缺少可信的已提交关系")
+            result = await asyncio.to_thread(self.store.initialize_anchors, stage, read_seed_anchors)
+            if result is None:
+                log_style_event("anchor_init", started=started, outcome="already_used", stage=stage)
+            else:
+                version, count = result
+                log_style_event("anchor_init", started=started, outcome="seeded", stage=stage,
+                                anchor_version=version, anchors=count)
+            self.anchors_ready = True
+            self.notify_learning()
+        except ERRORS as exc:
+            log_style_event("anchor_init", started=started, error=exc, stage=stage)
+            logger.warning("语气锚定未就绪，本次启动仅使用习惯：%s", type(exc).__name__)
+
+    def _planner_snapshot(self, stage):
+        if not self.store.reconcile(pages=1):
+            self.notify()
+            return PlannerSnapshot()
+        return self.store.planner_snapshot(stage)
+
+    async def read_for_planner(self, stage):
+        if not self.anchors_ready or not self.enabled or not self.store:
+            return PlannerSnapshot(await self.read())
+        if stage != self.stage:
+            return PlannerSnapshot(await self.read())
+        epoch = self.stage_epoch
+        try:
+            result = await asyncio.to_thread(self._planner_snapshot, stage)
+            if epoch != self.stage_epoch:
+                return PlannerSnapshot(result.habits)
+            if result.anchors.guard:
+                return replace(result, stage_epoch=epoch)
+            return result
+        except ERRORS as exc:
+            log_style_event("anchor_snapshot", error=exc)
+            return PlannerSnapshot(await self.read())
+
     async def valid(self, guard):
         if not guard:
             return True
         try:
+            if guard.startswith("anchors:"):
+                guard, _, epoch = guard.rpartition(":")
+                if epoch != str(self.stage_epoch):
+                    return False
+                if not (self.enabled and self.anchors_ready and self.store):
+                    return False
+                current = await asyncio.to_thread(self.store.valid, guard)
+                return current and self.enabled and self.anchors_ready and epoch == str(self.stage_epoch)
             return bool(self.enabled and self.store and await asyncio.to_thread(self.store.valid, guard))
         except ERRORS as exc:
             logger.warning("Style 无法确认在途版本有效：%s", type(exc).__name__)

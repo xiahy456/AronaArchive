@@ -54,7 +54,7 @@ def test_upgrade(root):
     history, path = make_old_store(root / "upgrade", V1_SCHEMA)
     try:
         with closing(StyleStore(path, history.persist_path)) as store:
-            assert store.db.execute("PRAGMA user_version").fetchone()[0] == VERSION == 5
+            assert store.db.execute("PRAGMA user_version").fetchone()[0] == VERSION == 6
             tables = {
                 row[0] for row in store.db.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'"

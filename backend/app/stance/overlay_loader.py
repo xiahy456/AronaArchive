@@ -25,53 +25,71 @@ from pathlib import Path
 from .stance_schema import DEFAULT_STAGE, STAGE_FILES, normalize_stage
 
 _OVERLAY_DIR = Path(__file__).resolve().parent / "overlays"
-_REQUIRED = ("口吻", "性格", "语气锚定（仅供语气参考，不是对话模板，不要套用）")
+_REQUIRED = ("口吻", "性格")
+_ANCHORS = "语气锚定（仅供语气参考，不是对话模板，不要套用）"
 
 
 @lru_cache(maxsize=8)
 def load_overlay_sections(stage: str) -> dict[str, str]:
-    """Return the three stage sections for a committed stage."""
+    """读取关系底色；不解析或缓存例句。"""
     key = normalize_stage(stage)
     filename = STAGE_FILES[key]
     path = _OVERLAY_DIR / filename
     text = path.read_text(encoding="utf-8")
-    sections = _parse_sections(text)
-    missing = [name for name in _REQUIRED if name not in sections]
+    sections = _parse_sections(text, _REQUIRED)
+    missing = [name for name in _REQUIRED if not sections.get(name, "").strip()]
     if missing:
         raise ValueError(f"overlay {filename} missing sections: {', '.join(missing)}")
-    return {name: sections[name] for name in _REQUIRED}
+    return {name: sections[name].strip() for name in _REQUIRED}
 
 
-def format_overlay_block(stage: str, *, include_anchors: bool = True) -> str:
+def format_overlay_block(stage: str) -> str:
     sections = load_overlay_sections(stage)
-    names = _REQUIRED if include_anchors else ("口吻", "性格")
-    parts = [f"## {name}\n{sections[name].rstrip()}" for name in names]
+    parts = [f"## {name}\n{sections[name]}" for name in _REQUIRED]
     return "\n\n".join(parts).rstrip() + "\n"
 
 
-def anchor_text(stage: str) -> str:
-    return load_overlay_sections(stage)[_REQUIRED[2]]
+def read_seed_anchors(stage: str) -> tuple[tuple[str, str], ...]:
+    """只由首次导入调用；空区段是一个合法结果。"""
+    if stage not in STAGE_FILES:
+        raise ValueError("首次导入缺少可信的关系阶段")
+    text = (_OVERLAY_DIR / STAGE_FILES[stage]).read_text(encoding="utf-8")
+    sections = _parse_sections(text, (_ANCHORS,))
+    if _ANCHORS not in sections:
+        raise ValueError("缺少语气锚定区段")
+    rows = []
+    for number, line in enumerate(sections[_ANCHORS].split("\n"), 1):
+        if not line.strip():
+            continue
+        scene, separator, utterance = line.partition(" → 「")
+        if not (separator and scene.startswith("- ") and utterance.endswith("」")):
+            raise ValueError(f"语气锚定区段第 {number} 行格式错误")
+        rows.append((scene[2:], utterance[:-1]))
+    return tuple(rows)
 
 
 def clear_overlay_cache() -> None:
     load_overlay_sections.cache_clear()
 
 
-def _parse_sections(text: str) -> dict[str, str]:
+def _parse_sections(text: str, wanted: tuple[str, ...]) -> dict[str, str]:
     sections: dict[str, str] = {}
     current = ""
     lines: list[str] = []
-    for raw in text.splitlines():
+    for raw in text.split("\n"):
         if raw.startswith("## "):
             if current:
-                sections[current] = "\n".join(lines).strip()
-            current = raw[3:].strip()
+                sections[current] = "\n".join(lines)
+            name = raw[3:].strip()
+            if name in sections:
+                raise ValueError("关系文档区段重复")
+            current = name if name in wanted else ""
             lines = []
             continue
-        if current:
+        if current and not (current in _REQUIRED and raw.startswith("- ") and " → 「" in raw):
             lines.append(raw)
     if current:
-        sections[current] = "\n".join(lines).strip()
+        sections[current] = "\n".join(lines)
     return sections
 
 

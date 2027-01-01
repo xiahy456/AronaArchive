@@ -50,9 +50,10 @@ def main():
     assert '{"examined":[],"scenes":[],"observations":[]}' in LONG_TERM_OBSERVE_SYSTEM
     assert "kind=object 只能指向同一 epoch 内、反馈之前、order_known=true 的 speaker=阿洛娜台词" in LONG_TERM_CHECK_SOURCES_SYSTEM
     assert "speaker=老师 的行只能标为 kind=context" in LONG_TERM_CHECK_SOURCES_SYSTEM
-    for system in (LONG_TERM_OBSERVE_SYSTEM, LONG_TERM_CHECK_SOURCES_SYSTEM):
-        assert "parts=[] 时必须填 null" in system
-        assert "part_no 是轮内收发序号，不能作为引用的 part" in system
+    assert "parts=[] 时必须填 null" in LONG_TERM_OBSERVE_SYSTEM
+    assert "part_no 是轮内收发序号，不能作为引用的 part" in LONG_TERM_OBSERVE_SYSTEM
+    assert "有多段时分别看 parts 中各段的 ref" in LONG_TERM_CHECK_SOURCES_SYSTEM
+    assert "引用中不输出 seq、revision 或 part" in LONG_TERM_CHECK_SOURCES_SYSTEM
     observed = json.loads(long_term_observe_user(
         targets=[{"seq": 1, "revision": 1}],
         messages=[{"seq": 1, "speaker": "老师", "text": "称呼"}],

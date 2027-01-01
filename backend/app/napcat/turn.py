@@ -47,6 +47,7 @@ class QqTurn:
     invalidated: int = 0
     draft_version: int = 0
     style_guard: str = ""
+    stale_retry_revision: int = -1
 
     def pending(self) -> bool:
         return any((piece.text or "").strip() or piece.images for piece in self.inputs)

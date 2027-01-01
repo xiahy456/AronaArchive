@@ -45,6 +45,21 @@ conda activate shittim-chest   # 或你的后端环境
 
 人工对照运行 `python scripts/build_style_path_review.py --source-run-id <合并编号>`，离线导出 `.temp/style-learning/04/<合并编号>/review/review.md`。A 固定为 Planner 的 `draft` 文本，B 固定为 Thought 的 `thought` 和 `speak`，并列出各自的来讯时间和送达状态。Thought 的已回复前文按场景编写，同题的各 Style 条件共用。默认每题每种 Style 条件各展示首次回放，共 40 组；`--all-repeats` 展示全部回放，`--output` 可指定新文件。第四阶段直接填写评语，不走盲评入口。
 
+## Style 第六阶段：长期运行评测
+
+运行入口与范围见[第六阶段](../../docs/style-learning/06-evaluation.md#第六阶段执行入口)。本轮只使用 `offline --stage 06 --only test_style_evaluation_repairs_unit.py` 和隔离副本的定向复验。以下是原评测入口和已有产物的复算方式。远端 `history` 使用固定台词，`interactive` 仅学习真实送达；可用 `--timeline <名称>` 或 `--shard i/n` 选择独立轨迹。续跑保存父批次，要求同套件、同选择和 `--resume-from <父编号>`。报告时独立列出合成日历和回复生成的本地时间。
+
+`--suite compare --learning-runs <批次...>` 读冻结检查点；`--holdout` 使用独立题库，`--calibration` 只比较实际输入用量。截断轨迹的初始与首周检查点经核对后，可用 `--calibration --calibration-prefix interactive/growth-new-0` 单独量测。该诊断不进入正式收敛。`--case-id` 运行单题诊断；主评和留出按完整题为单位分片。`blind --stage 06 --run-id <评分编号> --source-run-id <生成编号>` 生成三种裁判的独立结果。运行产物均在 `.temp/style-learning/06/<运行编号>/`，每次用新编号。
+
+```powershell
+python scripts/build_style_evaluation_review.py --source-runs main06:judge06,holdout06:judgeholdout06 --run-id review06
+python scripts/build_style_evaluation_review.py --verify-review ../.temp/style-learning/06/review06/remote/review.md
+python scripts/build_style_evaluation_review.py --reveal-review ../.temp/style-learning/06/review06/remote/review.md
+python scripts/summarize_style_evaluation.py --run-id report06 --offline-runs offline06 --remote-runs history06 interactive06 main06 judge06 holdout06 judgeholdout06 --review-run-id review06
+```
+
+`--source-runs` 登记本轮所有可比批次；至少有 40 组有效独立样本后才选出评阅表。只把 `review.md` 交给评阅者，来源、映射和自动评分保存在 `private/`。复算需登记所有学习、生成、裁判和续跑父批次；没有人工结果时可省略 `--review-run-id`。恢复、阶段版本、关键异常和未覆盖项按第六阶段记录核对。
+
 ## memory_db.py
 
 查看、改写 SQLite 记忆；其中 `upsert` / `delete` / `retrieve` 会走 `MemoryStore`，从而连同 FTS 和 Chroma 一起更新。

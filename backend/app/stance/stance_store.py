@@ -23,7 +23,7 @@ import json
 import logging
 from pathlib import Path
 
-from .stance_schema import StanceState
+from .stance_schema import STAGES, StanceState
 
 logger = logging.getLogger(__name__)
 
@@ -31,16 +31,21 @@ logger = logging.getLogger(__name__)
 class StanceStore:
     def __init__(self, path: Path) -> None:
         self.path = path
+        self.trusted: bool | None = None
 
     def load(self) -> StanceState:
-        if not self.path.is_file():
-            return StanceState()
+        self.trusted = False
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            state = StanceState.from_dict(raw)
+        except FileNotFoundError:
+            self.trusted = True
+            return StanceState()
+        except (OSError, ValueError, TypeError):
             logger.exception("stance load failed path=%s", self.path)
             return StanceState()
-        return StanceState.from_dict(raw)
+        self.trusted = isinstance(raw, dict) and raw.get("committed_stage") in STAGES
+        return state
 
     def save(self, state: StanceState) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,3 +55,4 @@ class StanceStore:
             encoding="utf-8",
         )
         tmp.replace(self.path)
+        self.trusted = True

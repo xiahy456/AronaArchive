@@ -288,6 +288,8 @@ _STYLE_COUNTS = (
     "http_status", "version", "progress", "changed", "habits", "chars", "tokens_est", "anchors",
     "anchor_chars", "anchor_tokens_est", "personal_anchors", "personal_anchor_chars",
     "personal_anchor_tokens_est", "prompt_tokens", "completion_tokens", "total_tokens",
+    "anchor_version", "seed_anchors", "seed_anchor_chars", "seed_anchor_tokens_est",
+    "manual_anchors", "manual_anchor_chars", "manual_anchor_tokens_est", "anchor_overhead_chars",
     "generation", "pending", "failed", "attempts", "queue_age_ms",
 )
 
@@ -376,7 +378,7 @@ def log_style_event(
     now = time.time() if ended is None else ended
     allowed = {"publish", "snapshot", "reset", "restore", "reconcile", "pause", "resume",
                "planner", "thought", "renderer", "style", "init", "upgrade", "feedback",
-               "discover", "verify", "migration", "reject", "gap"}
+               "discover", "verify", "migration", "reject", "gap", "anchor_init", "anchor_snapshot", "anchor_job"}
     fields = _style_log_fields(metrics)
     status, reason = _style_outcome(error, fields)
     if status not in {"ok", "error", "cancelled"}:
@@ -386,6 +388,14 @@ def log_style_event(
                elapsed_ms=round(max(0, now - start) * 1000, 2), status=status)
     if reason:
         row["reason"] = reason
+    if task in {"anchor_init", "planner", "thought"}:
+        if metrics.get("stage") in ("朋友", "挚友", "恋人"):
+            row["stage"] = metrics["stage"]
+    if task == "thought" and type(metrics.get("hop")) is int and metrics["hop"] in (1, 2):
+        row["hop"] = metrics["hop"]
+    if task == "anchor_init":
+        if metrics.get("outcome") in ("seeded", "already_used"):
+            row["outcome"] = metrics["outcome"]
     for key in ("call_id", "batch", "max_tokens", *_STYLE_COUNTS):
         if key in fields:
             row[key] = fields[key]
@@ -501,12 +511,29 @@ def format_style_detail(
 
 
 
-def log_style_input(task: str, block: str, anchors: str = "", version: int | None = None):
-    # 与 prompt 的中文预算换算保持一致；服务商的整次用量单独记录。
-    log_style_event(task, version=version, habits=block.count("\n- "), chars=len(block),
-                    tokens_est=round(len(block) / 1.6), anchors=anchors.count("- "),
-                    anchor_chars=len(anchors), anchor_tokens_est=round(len(anchors) / 1.6),
-                    personal_anchors=0, personal_anchor_chars=0, personal_anchor_tokens_est=0)
+def log_style_input(task: str, block: str, *, version: int | None = None,
+                    anchor_snapshot=None, call_id: str | None = None, hop: int | None = None,
+                    stage: str = ""):
+    """按实际注入行统计输入规模，不记录正文。"""
+    examples = anchor_snapshot.examples if anchor_snapshot else ()
+    groups = {"seed": [], "manual": [], "personal": []}
+    for example in examples:
+        group = {"stance_seed": "seed", "manual": "manual"}.get(example.origin, "personal")
+        groups[group].append(len(example.line))
+    metrics = {}
+    for group, lengths in groups.items():
+        chars = sum(lengths)
+        metrics.update({f"{group}_anchors": len(lengths), f"{group}_anchor_chars": chars,
+                        f"{group}_anchor_tokens_est": round(chars / 1.6)})
+    anchor_chars = len(anchor_snapshot.block) if anchor_snapshot else 0
+    if anchor_chars:
+        anchor_chars += 2  # 与下一资料段之间的换行
+    log_style_event(task, version=version, call_id=call_id, hop=hop, stage=stage,
+                    habits=block.count("\n- "), chars=len(block),
+                    tokens_est=round(len(block) / 1.6), anchors=len(examples), anchor_chars=anchor_chars,
+                    anchor_tokens_est=round(anchor_chars / 1.6),
+                    anchor_version=anchor_snapshot.version if anchor_snapshot else None,
+                    anchor_overhead_chars=anchor_chars - sum(sum(lengths) for lengths in groups.values()), **metrics)
 
 
 def _isolated_logger(name: str) -> logging.Logger:

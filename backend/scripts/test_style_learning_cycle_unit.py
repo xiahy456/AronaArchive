@@ -86,11 +86,12 @@ class CycleClient:
         elif task == "style_check_sources":
             topic = payload["topics"][0]["id"]
             target = payload["targets"][0]
+            message = next(row for row in payload["messages"] if row["seq"] == target["seq"])
             value = {
                 "examined": [item["id"] for item in payload["topics"]],
                 "matches": [{
                     "topic": topic, "relation": "support", "explicit": True,
-                    "seq": target["seq"], "revision": target["revision"], "part": 1,
+                    "ref": next(part["ref"] for part in message["parts"] if part["text"] == "以后叫我老师吧"),
                     "quote": "以后叫我老师吧", "context": [],
                 }],
             }
@@ -168,7 +169,7 @@ async def run_cycle(root):
                 "style_observe", "style_induce", "style_check_sources",
                 "style_revise", "style_revision_verify",
             ]
-            assert client.budgets["style_revision_verify"] == client.budgets["style_revise"] == 16384
+            assert set(client.budgets.values()) == {32_768}
         finally:
             store.close()
     finally:

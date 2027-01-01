@@ -920,14 +920,15 @@ async def run_timelines(root: Path, config, style_cfg, learned):
 
 async def run(root: Path) -> int:
     summary = {"phase": "03", "status": "blocked", "mode": "real_api_comparison"}
+    extraction_only = os.environ.get("ARONA_STYLE_STAGE") == "05"
     if BACKEND_DIR != ROOT or not (ROOT / "config.yaml").is_file():
         summary["reason"] = "未找到源码后端的 backend/config.yaml"
         return 2
     cfg = load_config(ROOT / "config.yaml")
-    if not cfg.style.enabled or cfg.style.missing or not cfg.planner.enabled:
+    if not cfg.style.api_ready or not (extraction_only or cfg.planner.enabled):
         summary["reason"] = "Style 或 Planner 配置未就绪"
         return 2
-    if cfg.style.model != "deepseek-flash" or cfg.planner.model != "deepseek-flash":
+    if not extraction_only and (cfg.style.model != "deepseek-flash" or cfg.planner.model != "deepseek-flash"):
         summary["reason"] = "本阶段预设模型为 deepseek-flash"
         summary["style_model"] = cfg.style.model
         summary["planner_model"] = cfg.planner.model
@@ -938,6 +939,13 @@ async def run(root: Path) -> int:
     started = time.time()
     try:
         extraction = await run_extraction(root, cfg.style)
+        if extraction_only:
+            passed = extraction["cases"] > 0 and extraction["correct"] == extraction["cases"]
+            summary.update(status="ok" if passed else "failed", mode="extraction_regression", extraction=extraction,
+                           style_model=cfg.style.model, style_thinking=cfg.style.thinking)
+            (root / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf8")
+            print(json.dumps(extraction, ensure_ascii=False))
+            return int(not passed)
         learned = {}
         for topic in TOPICS:
             learned[topic["key"]] = await learn_topic(root, cfg.style, topic)

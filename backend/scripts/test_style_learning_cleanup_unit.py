@@ -43,7 +43,7 @@ from app.style.client import StyleCallResult, StyleCallStatus
 from app.style.long_term import observe_period_paged, review_recalled_job, revise_period
 from app.style.long_term_loop import StyleLongTermWorker
 from app.style.loop import StyleLearner
-from app.style.schema import Change, ChangeSet, EvidenceRef
+from app.style.schema import V4_SCHEMA, Change, ChangeSet, EvidenceRef
 from app.style.service import StyleService
 from app.style.store import Conflict, StyleStore
 from test_memory_v2_states_unit import _memory
@@ -71,7 +71,8 @@ class QuotedContextClient(CycleClient):
             finding["content"] += MARKER
             finding["context"] = [ref["id"] for ref in p["refs"] if ref["seq"] == 1]
         elif task == "style_check_sources":
-            result.value["matches"][0]["context"] = [dict(seq=1, revision=1, part=None, quote=MARKER, kind="object")]
+            message = next(row for row in p["messages"] if row["seq"] == 1)
+            result.value["matches"][0]["context"] = [dict(ref=message["ref"], quote=MARKER, kind="object")]
         elif task == "style_revise":
             item = result.value["changes"][0]
             item["content"] = f"老师问好时，阿洛娜用「{MARKER}」轻轻应声。"
@@ -105,7 +106,24 @@ def maintenance(root, spec, *, crash=False, answer=""):
     else:
         command = [sys.executable, "-B", "scripts/maintain_dialogue.py"]
     return subprocess.run([*command, "delete", *spec], input=answer, encoding="utf8", capture_output=True,
-                          cwd=ROOT, env=dict(os.environ, ARONA_BACKEND_DIR=str(root)), timeout=25)
+                           cwd=ROOT, env=dict(os.environ, ARONA_BACKEND_DIR=str(root)), timeout=25)
+
+
+def use_legacy_schema(data):
+    path = data / "style.db"
+    target = data / "v4-fixture.db"
+    with closing(sqlite3.connect(target)) as db:
+        db.executescript(V4_SCHEMA)
+        db.execute("ATTACH DATABASE ? AS source", (str(path),))
+        tables = db.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchall()
+        for (table,) in tables:
+            db.execute(f'INSERT INTO main."{table}" SELECT * FROM source."{table}"')
+        db.commit()
+    target.replace(path)
+    owner = data / "style-owner.json"
+    binding = json.loads(owner.read_text(encoding="utf8"))
+    binding.pop("anchor_floor")
+    owner.write_text(json.dumps(binding), encoding="utf8")
 
 
 async def front_end_requests(root, history, service):
@@ -179,9 +197,9 @@ class Cleanup(unittest.IsolatedAsyncioTestCase):
             # context 链接到习惯修订。此夹具不依赖某台开发机的旧验收产物。
             with closing(sqlite3.connect(data / "style.db")) as db:
                 db.execute("DELETE FROM learning_refs WHERE object_type='habit'")
-                if legacy == "before":
-                    db.execute("PRAGMA user_version=4")
                 db.commit()
+            if legacy == "before":
+                use_legacy_schema(data)
         spec = ["--all"] if all_rows else ["--before", NOW.astimezone().isoformat()]
         count = 2 if all_rows else 1
         preview = maintenance(root, spec)
@@ -208,8 +226,8 @@ class Cleanup(unittest.IsolatedAsyncioTestCase):
                 db.execute("""INSERT INTO feedback_candidates(generation,job_id,kind,use_summary,evidence,status,created)
                               VALUES(1,1,'unresolved',?,?,'candidate',0)""",
                            (MARKER, json.dumps([dict(seq=1, revision=1, part=None)])))
-                db.execute("PRAGMA user_version=4")
                 db.commit()
+            use_legacy_schema(data)
 
         with (closing(ConversationManager(persist_path=data / "dialogue.db")) as history,
               closing(StyleService(StyleStore(data / "style.db", history.persist_path))) as service):

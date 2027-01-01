@@ -214,9 +214,12 @@ async def exercise(config, path, report):
 
 
 async def main(root):
+    from app.logging_utils import configure_logging
+
     assert BACKEND_DIR == ROOT and (ROOT / "config.yaml").is_file()
     cfg = load_config(ROOT / "config.yaml").model_copy(deep=True)
     cfg.logging.dir = str(root / "logs")
+    configure_logging(cfg)
     cfg.model.enabled = cfg.life.enabled = cfg.life.thought.enabled = False
     cfg.knowledge.enabled = cfg.computer_use.enabled = False
     cfg.server.token = ""
@@ -238,4 +241,9 @@ async def main(root):
 
 
 if __name__ == "__main__":
-    asyncio.run(main(Path(os.environ["ARONA_CHECK_DIR"])))
+    from app.logging_utils import shutdown_logging
+
+    try:
+        asyncio.run(main(Path(os.environ["ARONA_CHECK_DIR"])))
+    finally:
+        shutdown_logging()

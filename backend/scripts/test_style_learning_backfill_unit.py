@@ -76,13 +76,13 @@ class HistoricalClient:
             assert max(row["seq"] for row in p["messages"]) == 2048
             topic = p["topics"][0]["id"]
             value = {"examined": [topic], "matches": [{"topic": topic, "relation": "support", "explicit": False,
-                     "seq": 1, "revision": 1, "part": None, "quote": OLD, "context": []}]}
+                     "ref": p["messages"][0]["ref"], "quote": OLD, "context": []}]}
         elif task == "style_revise":
             assert p["subjects"] == [{"id": 1, "revision": 2}] and p["habits"][0]["content"] == NEW
             assert any(item["through_seq"] == 2049 and item["op"] == "update" for item in p["decisions"])
             self.saw_decision = True
             # 第一遍故意提出用旧来源覆盖新要求；即使固定核验器错误放行，
-            # 发布事务也必须拒绝。重新取材后，第二遍给合法的无变化结果。
+            # 同一套发布保护在独立核验前就必须拒绝。第二遍给合法的无变化结果。
             changes = [] if self.proposed else [{
                 "op": "update", "target_id": 1, "merged_ids": [], "content": OLD,
                 "support": [p["refs"][0]["id"]], "counter": [], "context": [], "retain": [], "reason_code": "clarify",
@@ -162,7 +162,7 @@ async def exercise(root, *, interrupt):
         except Conflict as exc:
             assert "更新的明确老师输入" in str(exc)
         else:
-            raise AssertionError("旧批次覆盖新纠正未被事务拒绝")
+            raise AssertionError("旧批次覆盖新纠正未被发布保护拒绝")
         assert store.snapshot().contents == (NEW,) and store.learning_scope()["backfill_state"] == "pending"
         assert not await learning.run_once() and store.learning_scope()["backfill_state"] == "pending"
         [job] = store.learning_jobs(failed_only=True)

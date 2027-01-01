@@ -87,6 +87,11 @@ def run(
         ANONYMIZED_TELEMETRY="False",
     )
     env.pop("ARONA_BACKEND_DIR", None)
+    evaluation = (extra_env or {}).get("ARONA_STYLE_STAGE") == "06"
+    if evaluation:
+        for key in tuple(env):
+            if key.startswith(("ARONA_LT_", "ARONA_ANCHOR_")) or key == "ARONA_STYLE_LEGACY_NOW":
+                env.pop(key)
     if extra_env:
         env.update(extra_env)
     cmd = [sys.executable, "-B", "-X", "utf8", "scripts/" + script, *arguments]
@@ -106,7 +111,7 @@ def audit(event, args):
             pathlib.Path(__file__).with_name("network-attempt").touch()
             raise RuntimeError("offline test attempted external connection")
 sys.addaudithook(audit)
-""",
+             """,
             encoding="utf-8",
         )
         env["PYTHONPATH"] = os.pathsep.join((str(dest), str(ROOT)))
@@ -156,11 +161,73 @@ httpx.AsyncClient.send = record
             encoding="utf-8",
         )
         env["PYTHONPATH"] = os.pathsep.join((str(dest), str(ROOT)))
+        if evaluation:
+            # 专项另按实际用途校验设置。共用脚本也不允许请求配置外的地址。
+            with (dest / "sitecustomize.py").open("a", encoding="utf8") as hook:
+                hook.write(
+                    """
+import hashlib, logging, os, socket, sys
+from app.config import load_config
+config_path = pathlib.Path.cwd() / 'config.yaml'
+template_path = config_path.with_name('config.example.yaml')
+def config_hashes():
+    return [hashlib.sha256(path.read_bytes()).digest() for path in (config_path, template_path) if path.is_file()]
+def allowed_services(cfg):
+    segments = (cfg.planner, cfg.style, cfg.memory_v2.extractor)
+    return {(url.scheme, url.host.lower(), url.port, url.path) for item in segments if item.base_url
+            for url in [httpx.URL(item.base_url.rstrip('/') + '/chat/completions')]
+            if url.scheme in ('http', 'https') and url.host and not url.userinfo and not url.query and not url.fragment}
+try:
+    before = config_hashes()
+    permitted = allowed_services(load_config(config_path)) if config_path.is_file() else set()
+except (ValueError, OSError, httpx.InvalidURL):
+    before, permitted = [], set()
+addresses = set()
+hosts = {endpoint[1] for endpoint in permitted}
+ports = {endpoint[2] or (443 if endpoint[0] == 'https' else 80) for endpoint in permitted}
+def hostname(host):
+    return host.decode('ascii').lower() if isinstance(host, bytes) else host.lower() if isinstance(host, str) else host
+getaddrinfo = socket.getaddrinfo
+def lookup(host, *args, **kwargs):
+    rows = getaddrinfo(host, *args, **kwargs)
+    if hostname(host) in hosts:
+        addresses.update(row[4][0] for row in rows)
+    return rows
+socket.getaddrinfo = lookup
+def audit(event, args):
+    local = {None, 'localhost', '::1', '127.0.0.1', '0.0.0.0', '::'}
+    if event == 'socket.getaddrinfo':
+        ok = hostname(args[0]) in local | hosts
+    elif event == 'socket.connect' and isinstance(args[1], tuple):
+        host = hostname(args[1][0])
+        ok = host in local or (host in addresses | hosts and args[1][1] in ports)
+    else:
+        return
+    if not ok:
+        pathlib.Path(__file__).with_name('network-attempt').touch()
+        raise RuntimeError('拒绝访问评测配置之外的服务')
+sys.addaudithook(audit)
+logging.getLogger('httpx').setLevel(logging.WARNING)
+for key in tuple(os.environ):
+    if key.upper() in ('HTTP_PROXY','HTTPS_PROXY','ALL_PROXY'):
+        os.environ.pop(key)
+async def checked(client, request, *args, **kwargs):
+    url = request.url
+    if len(before) != 2 or config_hashes() != before:
+        pathlib.Path(__file__).with_name('configuration-changed').touch()
+        raise RuntimeError('远端评测配置已变化')
+    if (url.scheme, url.host, url.port, url.path) not in permitted or url.query:
+        pathlib.Path(__file__).with_name('network-attempt').touch()
+        raise RuntimeError('拒绝访问评测配置之外的服务')
+    return await record(client, request, *args, **kwargs)
+httpx.AsyncClient.send = checked
+"""
+                )
     with (dest / "console.txt").open("wb") as out:
         result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=out, stderr=subprocess.STDOUT)
-    return result.returncode or int(
-        (dest / "network-attempt").exists() or remote and not (dest / "requests.jsonl").exists()
-    )
+    if (dest / "network-attempt").exists() or (dest / "configuration-changed").exists():
+        return 1
+    return result.returncode or int(remote and not (dest / "requests.jsonl").exists())
 
 
 def main():

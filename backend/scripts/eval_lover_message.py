@@ -598,7 +598,7 @@ def build_judge_user_payload(case: EvalCase, planned: PlannedReply, ctx: Retriev
     reply_display = reply if reply else "（空回复：本轮没有发出任何文字或表情包）"
     condition = (
         "情感 state 为亲密（lover.md，恋人阶段）；"
-        "关系阶段只提供口吻、性格与语气锚定，称呼与语言偏好由记忆状态层的【老师当前情况】提供；"
+        "关系阶段提供口吻、性格与关系边界，本次未提供语气锚定；称呼与语言偏好沿用本次给出的【老师当前情况】；"
         "本轮实际 Planner system 使用 lover 人设资料。"
     )
     return (

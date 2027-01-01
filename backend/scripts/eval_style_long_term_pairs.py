@@ -214,5 +214,5 @@ async def run(root: Path) -> int:
 
 
 if __name__ == "__main__":
-    root = ensure_stage_path(os.environ["ARONA_CHECK_DIR"], "04")
+    root = ensure_stage_path(os.environ["ARONA_CHECK_DIR"], os.environ.get("ARONA_STYLE_STAGE") or "04")
     raise SystemExit(asyncio.run(run(root)))

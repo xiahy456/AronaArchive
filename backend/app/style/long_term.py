@@ -28,6 +28,7 @@ import hashlib
 import json
 import random
 from collections import defaultdict
+from dataclasses import replace
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
@@ -47,6 +48,12 @@ from .prompts import (
 )
 from .schema import Change, ChangeSet, EvidenceRef
 from .store import Conflict
+
+
+LONG_TERM_MAX_TOKENS = 32_768
+INDUCTION_PROMPT_VERSION = "induce-v2"
+SOURCE_PROMPT_VERSION = "sources-v4"
+REVISION_PROMPT_VERSION = "revise-v5"
 
 
 class LongTermError(ValueError):
@@ -121,22 +128,58 @@ def _row_order_known(row: dict[str, Any]) -> bool:
     return False
 
 
+def _source_id(seq: int, part: int | None, *, segmented: bool) -> str:
+    if part is None and segmented:
+        return f"{seq}:whole"  # 旧库可能已有合并行引用，始终与真实分段区分。
+    # 整行和第一段采用该行的同一个编号，避免再让模型在两套编号间换算。
+    return f"{seq}:{part}" if part else str(seq)
+
+
+def _reference_messages(rows, *, refs=None):
+    """查源给每个可引用文本编号；修订只标注已经登记的来源。"""
+    messages = build_dialogue_material(rows)
+    for message in messages:
+        message.pop("part_no")
+        parts = message.pop("parts")
+        sources = [dict(text=piece["text"], ref=_source_id(message["seq"], piece["part"], segmented=True))
+                   for piece in parts]
+        whole = _source_id(message["seq"], None, segmented=bool(parts))
+        if not parts or (refs is not None and whole in refs):
+            sources.insert(0, dict(text=message["text"], ref=whole))
+        del message["text"]
+        if refs is not None:
+            for source in sources:
+                if source["ref"] not in refs:
+                    del source["ref"]
+        if len(sources) == 1:
+            message.update(sources[0])
+        else:
+            message["parts"] = sources
+    return messages
+
+
+def _source_quote(sources, ref_id, quote):
+    if not isinstance(ref_id, str) or ref_id not in sources:
+        raise LongTermError("source_ref_missing")
+    row, part = sources[ref_id]
+    try:
+        start, end, part_index, message_id = locate_quote(row, part, quote)
+    except ProposalError as exc:
+        raise LongTermError(exc.code) from exc
+    return row, dict(seq=row["seq"], revision=row["revision"], part=part, quote=quote,
+                     start_offset=start, end_offset=end, part_index=part_index, message_id=message_id)
+
+
 def _validate_source_context(
     value: object,
-    rows: dict[tuple[int, int], dict[str, Any]],
+    sources: dict[str, tuple[dict[str, Any], int | None]],
     *,
     target_row: dict[str, Any],
 ):
-    item = _strict_dict(value, {"seq", "revision", "part", "quote", "kind"}, "source_context")
-    if type(item["seq"]) is not int or type(item["revision"]) is not int:
-        raise LongTermError("source_context_id")
-    row = rows.get((item["seq"], item["revision"]))
-    if row is None or item["kind"] not in {"context", "object"}:
-        raise LongTermError("source_context_missing")
-    try:
-        start, end, part_index, message_id = locate_quote(row, item["part"], item["quote"])
-    except ProposalError as exc:
-        raise LongTermError(exc.code) from exc
+    item = _strict_dict(value, {"ref", "quote", "kind"}, "source_context")
+    if item["kind"] not in {"context", "object"}:
+        raise LongTermError("source_context_kind")
+    row, location = _source_quote(sources, item["ref"], item["quote"])
     if item["kind"] == "object":
         if row.get("role") != "assistant":
             raise LongTermError("source_context_role")
@@ -149,7 +192,7 @@ def _validate_source_context(
             raise LongTermError("source_context_order")
     if item["kind"] == "context" and row.get("role") not in {"user", "assistant"}:
         raise LongTermError("source_context_role")
-    return dict(item, start_offset=start, end_offset=end, part_index=part_index, message_id=message_id)
+    return dict(location, kind=item["kind"])
 
 
 def validate_source_result(parsed: Any, *, topic_ids: list[str], targets: list[dict[str, Any]],
@@ -158,35 +201,34 @@ def validate_source_result(parsed: Any, *, topic_ids: list[str], targets: list[d
     if obj["examined"] != topic_ids or not isinstance(obj["matches"], list):
         raise LongTermError("source_examined")
     target_keys = {(int(row["seq"]), int(row["revision"])) for row in targets}
-    row_map = {(int(row["seq"]), int(row["revision"])): row for row in rows}
+    sources = {
+        _source_id(row["seq"], part, segmented=part is not None): (row, part)
+        for row in rows for part in ([piece["part"] for piece in row.get("parts", [])] or [None])
+    }
     matches = []
     for raw in obj["matches"]:
         item = _strict_dict(
-            raw, {"topic", "relation", "explicit", "seq", "revision", "part", "quote", "context"},
+            raw, {"topic", "relation", "explicit", "ref", "quote", "context"},
             "source_match_shape",
         )
         if (
             item["topic"] not in topic_ids
             or item["relation"] not in {"support", "counter", "narrow", "correct", "cancel", "uncertain"}
             or type(item["explicit"]) is not bool
-            or type(item["seq"]) is not int or type(item["revision"]) is not int
-            or (item["seq"], item["revision"]) not in target_keys
             or not isinstance(item["context"], list)
         ):
             raise LongTermError("source_match_shape")
-        row = row_map[(item["seq"], item["revision"])]
+        row, location = _source_quote(sources, item["ref"], item["quote"])
+        if (row["seq"], row["revision"]) not in target_keys:
+            raise LongTermError("source_match_target")
         if row.get("role") != "user":
             raise LongTermError("source_match_role")
-        try:
-            start, end, part_index, message_id = locate_quote(row, item["part"], item["quote"])
-        except ProposalError as exc:
-            raise LongTermError(exc.code) from exc
         context = [
-            _validate_source_context(context, row_map, target_row=row)
+            _validate_source_context(context, sources, target_row=row)
             for context in item["context"]
         ]
-        matches.append(dict(item, start_offset=start, end_offset=end,
-                            part_index=part_index, message_id=message_id, context=context))
+        matches.append(dict(location, topic=item["topic"], relation=item["relation"],
+                            explicit=item["explicit"], context=context))
     return {"examined": list(topic_ids), "matches": matches}
 
 
@@ -199,16 +241,20 @@ def validate_revision_result(parsed: Any, *, base_version: int, subjects: list[d
         raise LongTermError("revise_shape")
     expected_subjects = [(int(item["id"]), int(item["revision"])) for item in subjects]
     reviews = []
+    seen_reviews = set()
     for raw in obj["reviews"]:
         item = _strict_dict(raw, {"id", "revision", "result", "refs"}, "review_shape")
         key = (item["id"], item["revision"]) if type(item["id"]) is int and type(item["revision"]) is int else None
         if key not in expected_subjects or item["result"] not in {
             "keep", "no_opportunity", "insufficient", "revise", "merge", "disable"
-        } or not isinstance(item["refs"], list) or any(ref not in ref_ids for ref in item["refs"]):
+        } or key in seen_reviews:
             raise LongTermError("review_shape")
+        if not isinstance(item["refs"], list) or any(not isinstance(ref, str) or ref not in ref_ids for ref in item["refs"]):
+            raise LongTermError("review_refs")
+        seen_reviews.add(key)
         reviews.append({"id": int(item["id"]), "revision": int(item["revision"]),
                         "result": item["result"], "refs": list(item["refs"])})
-    if len({(item["id"], item["revision"]) for item in reviews}) != len(expected_subjects):
+    if len(seen_reviews) != len(expected_subjects):
         raise LongTermError("review_missing")
     changes = []
     touched = set()
@@ -234,11 +280,11 @@ def validate_revision_result(parsed: Any, *, base_version: int, subjects: list[d
         if (op == "merge") != bool(merged) or len(set(merged)) != len(merged):
             raise LongTermError("revision_merge")
         keys = ([target] if target is not None else []) + merged
-        if any(value in touched for value in keys):
+        if len(set(keys)) != len(keys) or any(value in touched for value in keys):
             raise LongTermError("revision_duplicate")
         touched.update(keys)
         for key in ("support", "counter", "context"):
-            if not isinstance(item[key], list) or any(ref not in ref_ids for ref in item[key]):
+            if not isinstance(item[key], list) or any(not isinstance(ref, str) or ref not in ref_ids for ref in item[key]):
                 raise LongTermError("revision_refs")
         if op != "disable" and (not isinstance(item["content"], str) or not item["content"].strip()):
             raise LongTermError("revision_content")
@@ -251,14 +297,15 @@ def validate_revision_result(parsed: Any, *, base_version: int, subjects: list[d
         if item["reason_code"] not in {"new", "clarify", "exception", "duplicate", "misattributed", "contradicted", "survivor"}:
             raise LongTermError("revision_reason")
         retain = []
-        if not isinstance(item["retain"], list):
+        if not isinstance(item["retain"], list) or (op == "disable" and item["retain"]):
             raise LongTermError("revision_retain")
         for retained in item["retain"]:
             retained = _strict_dict(retained, {"id", "revision", "refs"}, "revision_retain")
             if (
-                type(retained["id"]) is not int or retained["id"] not in habit_ids
-                or type(retained["revision"]) is not int or not isinstance(retained["refs"], list)
-                or any(ref not in ref_ids for ref in retained["refs"])
+                type(retained["id"]) is not int or type(retained["revision"]) is not int
+                or (retained["id"], retained["revision"]) not in expected_subjects
+                or not isinstance(retained["refs"], list)
+                or any(not isinstance(ref, str) or ref not in ref_ids for ref in retained["refs"])
             ):
                 raise LongTermError("revision_retain")
             retain.append({"id": retained["id"], "revision": retained["revision"], "refs": list(retained["refs"])})
@@ -274,16 +321,17 @@ def validate_revision_result(parsed: Any, *, base_version: int, subjects: list[d
     for raw in obj["links"]:
         item = _strict_dict(raw, {"id", "revision", "support", "counter", "context"}, "revision_link")
         if (
-            type(item["id"]) is not int or item["id"] not in habit_ids
-            or type(item["revision"]) is not int
-            or any(not isinstance(item[key], list) or any(ref not in ref_ids for ref in item[key])
+            type(item["id"]) is not int or type(item["revision"]) is not int
+            or (item["id"], item["revision"]) not in expected_subjects or item["id"] in touched
+            or any(not isinstance(item[key], list)
+                   or any(not isinstance(ref, str) or ref not in ref_ids for ref in item[key])
                    for key in ("support", "counter", "context"))
         ):
             raise LongTermError("revision_link")
         links.append({"id": item["id"], "revision": item["revision"],
                       "support": list(item["support"]), "counter": list(item["counter"]),
                       "context": list(item["context"])})
-    if any(ref not in ref_ids for ref in obj["explicit_refs"]):
+    if any(not isinstance(ref, str) or ref not in ref_ids for ref in obj["explicit_refs"]):
         raise LongTermError("revision_explicit_refs")
     return {"base_version": int(base_version), "reviews": reviews, "changes": changes,
             "links": links, "explicit_refs": list(obj["explicit_refs"])}
@@ -526,7 +574,7 @@ def _window_info(rows: list[dict[str, Any]], start: float | None, end: float | N
 
 def _source_bundle(store, history, *, object_ids=(), object_types=("observation", "finding"),
                    min_seq: int, high: int, excluded_ranges=()):
-    """将长期对象的行级来源压缩为本次请求的短引用编号。
+    """将长期对象的行级来源映射为对应消息旁的引用编号。
 
     引用编号只在一次请求内有效；数据库中仍只保存 seq/revision/part，避免把原文
     或模型响应写入 Style 库。
@@ -555,7 +603,8 @@ def _source_bundle(store, history, *, object_ids=(), object_types=("observation"
         kind = purpose.removeprefix("explicit_")
         if kind not in {"support", "counter", "object", "context"}:
             kind = "context"
-        ref_id = ref_ids.setdefault(key, f"r{len(ref_ids) + 1}")
+        part = None if key[2] < 0 else key[2]
+        ref_id = ref_ids.setdefault(key, _source_id(key[0], part, segmented=bool(row["parts"])))
         previous = ref_catalog.get(ref_id)
         priority = {"context": 0, "object": 1, "support": 2, "counter": 3}
         if previous and (bool(previous.get("explicit")), priority[previous["kind"]]) >= (explicit, priority[kind]):
@@ -565,7 +614,6 @@ def _source_bundle(store, history, *, object_ids=(), object_types=("observation"
         day = None
         if row.get("occurred_at") is not None:
             day = datetime.fromtimestamp(float(row["occurred_at"])).date().isoformat()
-        part = None if key[2] < 0 else key[2]
         entry = {
             "id": ref_id,
             "seq": key[0],
@@ -586,10 +634,10 @@ def _source_bundle(store, history, *, object_ids=(), object_types=("observation"
             entry["explicit"] = True
         ref_catalog[ref_id] = entry
     return {
-        "refs": sorted(ref_catalog.values(), key=lambda item: int(item["id"][1:])),
+        "refs": sorted(ref_catalog.values(), key=lambda item: (item["seq"], item["part_index"])),
         "ref_catalog": ref_catalog,
         "key_to_id": ref_ids,
-        "messages": build_dialogue_material(source_rows),
+        "messages": _reference_messages(source_rows, refs=ref_catalog),
         "raw_rows": source_rows,
     }
 
@@ -627,6 +675,21 @@ def _object_ref_ids(item: dict[str, Any], bundle: dict[str, Any]) -> list[str]:
     return result
 
 
+def _decision_limit(floor, requires_explicit):
+    return {"through_seq": floor, "requires_explicit": requires_explicit}
+
+
+def _prompt_refs(bundle, limits=None):
+    refs = []
+    for source in bundle["refs"]:
+        ref = {key: value for key, value in source.items()
+               if key not in {"start_offset", "end_offset", "part", "part_index", "message_id"}}
+        if limits is not None and source["seq"] in limits and source["speaker"] == "老师":
+            ref["decision_limit"] = _decision_limit(*limits[source["seq"]])
+        refs.append(ref)
+    return refs
+
+
 def _evidence_from_ref(db_id, ref, source_rows, *, opposing=False) -> EvidenceRef:
     seq, revision = int(ref["seq"]), int(ref["revision"])
     message_id = ""
@@ -641,14 +704,9 @@ def _evidence_from_ref(db_id, ref, source_rows, *, opposing=False) -> EvidenceRe
     return EvidenceRef(db_id, seq, revision, message_id, opposing=opposing)
 
 
-def _register_ref(bundle: dict[str, Any], row: dict[str, Any], *, part, kind: str,
-                  for_seq=None, quote: str) -> str:
-    """校验模型返回的短引文，并登记为本次任务的真实来源。"""
-    try:
-        start, end, part_index, message_id = locate_quote(row, part, quote)
-    except ProposalError as exc:
-        raise LongTermError(exc.code) from exc
-    key = (int(row["seq"]), int(row["revision"]), int(part_index))
+def _register_ref(bundle: dict[str, Any], row: dict[str, Any], ref, *, kind: str, for_seq=None) -> str:
+    """用已经核对的原文位置登记本次查源结果。"""
+    key = (ref["seq"], ref["revision"], ref["part_index"])
     ref_id = bundle["key_to_id"].get(key)
     if ref_id is not None:
         current = bundle["ref_catalog"][ref_id]
@@ -658,16 +716,16 @@ def _register_ref(bundle: dict[str, Any], row: dict[str, Any], *, part, kind: st
             current["for_seq"] = int(for_seq)
         return ref_id
     stamp = row.get("occurred_at")
-    ref_id = f"r{len(bundle['ref_catalog']) + 1}"
+    ref_id = _source_id(ref["seq"], ref["part"], segmented=bool(row["parts"]))
     entry = {
         "id": ref_id, "seq": int(row["seq"]), "revision": int(row["revision"]),
-        "part": None if part_index < 0 else part_index, "kind": kind,
+        "part": ref["part"], "kind": kind,
         "for_seq": for_seq, "interaction": f"i{int(row.get('epoch') or 0)}-{row.get('turn_id') or row['seq']}",
         "day": datetime.fromtimestamp(float(stamp)).date().isoformat() if stamp is not None else None,
         "channel": "QQ" if str(row.get("method") or "") == "message" else "面对面",
         "speaker": "老师" if row.get("role") == "user" else "阿洛娜",
-        "start_offset": start, "end_offset": end, "part_index": part_index,
-        "message_id": message_id,
+        "start_offset": ref["start_offset"], "end_offset": ref["end_offset"],
+        "part_index": ref["part_index"], "message_id": ref["message_id"],
     }
     bundle["key_to_id"][key] = ref_id
     bundle["ref_catalog"][ref_id] = entry
@@ -713,7 +771,7 @@ def _finding_items(store, history, *, start, end, high, min_seq, observation_run
 
 async def induce_period(store, history, client, *, period_key: str, start: float | None,
                         end: float | None, high: int, change_id: int, mode: str,
-                        batch: str | None = None, max_tokens: int = 16384,
+                        batch: str | None = None, max_tokens: int = LONG_TERM_MAX_TOKENS,
                         run_id: str | None = None,
                         observation_run_id: str | None = None,
                         observation_ids: list[str] | None = None):
@@ -721,12 +779,12 @@ async def induce_period(store, history, client, *, period_key: str, start: float
     source_change = store.status()["change_id"]
     run = store.ensure_learning_run(
         kind="induce", period_key=f"{mode}:{period_key}", high=high, change_id=change_id,
-        window_start=start, window_end=end, prompt_version="induce-v1",
+        window_start=start, window_end=end, prompt_version=INDUCTION_PROMPT_VERSION,
     )
     job = store.create_learning_job(
         run["id"], kind="induce", payload={"mode": mode}, dedupe=f"{run['id']}:induce:0",
     )
-    claimed = store.start_learning_job(job["id"])
+    claimed = store.start_learning_job(job["id"], prompt_version=INDUCTION_PROMPT_VERSION)
     if claimed is None:
         return {"run": run["id"], "pending": True, "findings": 0}
     if claimed["state"] == "done":
@@ -760,7 +818,7 @@ async def induce_period(store, history, client, *, period_key: str, start: float
         history, start, end, high=high, min_seq=min_seq, excluded_ranges=exclusions,
     ) if mode in {"weekly", "monthly"} and start is not None and end is not None else bundle["raw_rows"])
     window = _window_info(window_rows, start, end, mode=mode)
-    user = long_term_induce_user(window=window, items=prompt_items, refs=bundle["refs"])
+    user = long_term_induce_user(window=window, items=prompt_items, refs=_prompt_refs(bundle))
     try:
         result = await client.complete(
             task="style_induce", system=LONG_TERM_INDUCE_SYSTEM, user=user,
@@ -815,18 +873,18 @@ def _save_findings(store, run, findings, bundle):
 
 async def check_sources_period(store, history, client, *, period_key: str, start: float | None,
                                end: float | None, high: int, change_id: int,
-                               batch: str | None = None, max_tokens: int = 16384,
+                               batch: str | None = None, max_tokens: int = LONG_TERM_MAX_TOKENS,
                                finding_run_id: str, mode: str):
     """对归纳候选回查老师原文和反例；摘要不能直接成为发布证据。"""
     source_change = store.status()["change_id"]
     run = store.ensure_learning_run(
         kind="check_sources", period_key=f"{mode}:{period_key}", high=high, change_id=change_id,
-        window_start=start, window_end=end, prompt_version="sources-v1",
+        window_start=start, window_end=end, prompt_version=SOURCE_PROMPT_VERSION,
     )
     job = store.create_learning_job(
         run["id"], kind="check_sources", payload={"finding_run_id": finding_run_id}, dedupe=f"{run['id']}:sources:0",
     )
-    claimed = store.start_learning_job(job["id"])
+    claimed = store.start_learning_job(job["id"], prompt_version=SOURCE_PROMPT_VERSION)
     if claimed is None:
         return {"run": run["id"], "pending": True, "matches": [], "bundle": {"refs": []}}
     if claimed["state"] == "done":
@@ -860,7 +918,6 @@ async def check_sources_period(store, history, client, *, period_key: str, start
         }
         merged.update({(int(row["seq"]), int(row["revision"])): row for row in window_rows})
         bundle["raw_rows"] = list(sorted(merged.values(), key=lambda row: int(row["seq"])))
-        bundle["messages"] = build_dialogue_material(bundle["raw_rows"])
     row_map = {(int(row["seq"]), int(row["revision"])): row for row in bundle["raw_rows"]}
     topics = []
     target_keys = {(row["seq"], row["revision"]) for row in window_rows if row["role"] == "user"}
@@ -882,7 +939,7 @@ async def check_sources_period(store, history, client, *, period_key: str, start
         {"seq": seq, "revision": revision}
         for seq, revision in sorted(target_keys)
     ]
-    messages = build_dialogue_material(bundle["raw_rows"])
+    messages = _reference_messages(bundle["raw_rows"])
     try:
         result = await client.complete(
             task="style_check_sources", system=LONG_TERM_CHECK_SOURCES_SYSTEM,
@@ -904,8 +961,10 @@ async def check_sources_period(store, history, client, *, period_key: str, start
         raise
     with store.learning_result(job["id"], source_change):
         matches = _save_source_matches(store, checked, bundle, row_map)
-        store.finish_learning_job(job["id"], result={"matches": len(matches)})
+        supported_topics = sorted({str(item["topic"]) for item in matches if item["relation"] == "support"})
+        store.finish_learning_job(job["id"], result={"matches": len(matches), "supported_topics": supported_topics})
         store.update_learning_run(run["id"], state="done", cursor=str(high), coverage=json.dumps({"matches": len(matches)}))
+    bundle["messages"] = _reference_messages(bundle["raw_rows"], refs=bundle["ref_catalog"])
     return {"run": run["id"], "matches": matches, "bundle": bundle, "topics": topics}
 
 
@@ -916,15 +975,13 @@ def _save_source_matches(store, checked, bundle, row_map):
         purpose = "support" if match["relation"] == "support" else (
             "counter" if match["relation"] in {"counter", "narrow", "correct", "cancel"} else "context"
         )
-        ref_id = _register_ref(
-            bundle, row, part=match["part"], kind=purpose, quote=match["quote"]
-        )
+        ref_id = _register_ref(bundle, row, match, kind=purpose)
         context_ids = []
         for context in match["context"]:
             context_row = row_map[(int(context["seq"]), int(context["revision"]))]
             context_ids.append(_register_ref(
-                bundle, context_row, part=context["part"], kind=context["kind"],
-                for_seq=match["seq"] if context["kind"] == "object" else None, quote=context["quote"],
+                bundle, context_row, context, kind=context["kind"],
+                for_seq=match["seq"] if context["kind"] == "object" else None,
             ))
         finding_id = str(match["topic"])
         # 明确性来自已校验的查源结果，和引用位置一起持久化以便中断后恢复。
@@ -932,77 +989,104 @@ def _save_source_matches(store, checked, bundle, row_map):
         store.record_learning_ref(
             object_type="finding", object_id=finding_id, seq=match["seq"],
             source_revision=match["revision"],
-            part_index=match["part"] if match["part"] is not None else -1,
+            part_index=match["part_index"],
             purpose=stored_purpose, for_seq=None, start_offset=match["start_offset"],
             end_offset=match["end_offset"],
         )
         for context in match["context"]:
-            context_row = row_map[(int(context["seq"]), int(context["revision"]))]
             context_purpose = str(context["kind"])
             store.record_learning_ref(
                 object_type="finding", object_id=finding_id,
                 seq=context["seq"], source_revision=context["revision"],
-                part_index=context["part"] if context["part"] is not None else -1,
+                part_index=context["part_index"],
                 purpose=context_purpose, for_seq=match["seq"] if context_purpose == "object" else None,
-                start_offset=locate_quote(
-                    context_row, context["part"], context["quote"]
-                )[0],
-                end_offset=locate_quote(
-                    context_row, context["part"], context["quote"]
-                )[1],
+                start_offset=context["start_offset"], end_offset=context["end_offset"],
             )
         matches.append(dict(match, ref_id=ref_id, context_refs=context_ids))
     return matches
 
 
-def _habit_history_material(store, habit_ids: set[int]):
+def _habit_history_material(store, boundary, refs):
     with store._transaction() as m:
+        if any(m[key] != boundary[key] for key in ("head", "generation", "change_id")):
+            raise Conflict("修订取材已失效")
         habits = []
         histories = []
-        for habit_id in sorted(habit_ids):
-            item = store._items(m["head"]).get(habit_id)
-            if item is None:
+        habit_limits = store._habit_decision_limits(m)
+        source_limits = store._evidence_decision_limits((ref["seq"] for ref in refs), habit_limits)
+        merged = {row[0]: row[1] for row in store.db.execute("SELECT old_id,target_id FROM habit_merges")}
+        newest_teacher = newest_explicit = 0
+        for ref in refs:
+            floor, protected = source_limits.get(ref["seq"], (0, False))
+            if ref["speaker"] != "老师" or ref["seq"] <= floor:
                 continue
-            through = store.db.execute(
-                "SELECT coalesce(max(through_seq),0) FROM decisions WHERE habit_id=?", (habit_id,)
-            ).fetchone()[0]
+            if ref.get("explicit"):
+                newest_explicit = max(newest_explicit, ref["seq"])
+            elif not protected:
+                newest_teacher = max(newest_teacher, ref["seq"])
+        for habit_id, item in store._items(m["head"]).items():
+            floor, protected = habit_limits.get(habit_id, (0, False))
+            eligible_high = newest_explicit if protected else max(newest_teacher, newest_explicit)
             habits.append({
                 "id": habit_id, "revision": int(item["revision"]), "status": item["status"],
                 "source": item["source"], "content": item["content"] or "",
-                "through_seq": int(through or 0),
+                "decision_limit": _decision_limit(floor, protected),
+                "can_revise": eligible_high > floor and habit_id not in merged,
+                "merged_into": merged.get(habit_id),
             })
             histories.extend(
                 {**row, "habit_id": int(habit_id)} for row in store.history_of(habit_id)
             )
         decisions = _decision_material(store, m["generation"])
-    return habits, histories, decisions
+    return habits, histories, decisions, source_limits
 
 
-def _subjects_from_store(store, *, mode: str, habit_ids: set[int] | None = None):
-    current = store.list()
-    selected = habit_ids if habit_ids is not None else set(current)
-    return [
-        {"id": int(habit_id), "revision": int(item["revision"])}
-        for habit_id, item in sorted(current.items())
-        if habit_id in selected
-    ]
+def _publication_changes(store, proposed, bundle):
+    evidence_lookup = bundle["ref_catalog"]
+    source_rows = {(row["seq"], row["revision"]): row for row in bundle["raw_rows"]}
+    changes = []
+    for item in proposed:
+        evidence = {}
+        explicit_seq = None
+        for purpose in ("support", "counter"):
+            for ref_id in item[purpose]:
+                ref = evidence_lookup[ref_id]
+                if ref["speaker"] != "老师":
+                    raise LongTermError("revision_evidence_role")
+                source = _evidence_from_ref(store.db_id, ref, source_rows, opposing=purpose == "counter")
+                evidence.setdefault((source.seq, source.revision, source.message_id), source)
+                if ref.get("explicit") and (item["op"] != "add" or (ref["kind"], purpose) == ("support", "support")):
+                    explicit_seq = max(explicit_seq or 0, source.seq)
+        for retained in item["retain"]:
+            for ref_id in retained["refs"]:
+                ref = evidence_lookup[ref_id]
+                if ref["speaker"] == "老师":
+                    source = _evidence_from_ref(store.db_id, ref, source_rows)
+                    evidence.setdefault((source.seq, source.revision, source.message_id), source)
+        changes.append(Change(
+            op={"add": "add", "update": "edit", "merge": "merge", "disable": "disable"}[item["op"]],
+            target_id=item["target_id"], content=item["content"], source="explicit" if explicit_seq is not None else "inferred",
+            status="active", evidence=tuple(evidence.values()), merged_ids=tuple(item["merged_ids"]),
+            explicit_seq=explicit_seq,
+        ))
+    return changes
 
 
 async def revise_period(store, history, client, *, mode: str, period_key: str,
                         start: float | None, end: float | None, high: int, change_id: int,
-                        batch: str | None = None, max_tokens: int = 16384,
+                        batch: str | None = None, max_tokens: int = LONG_TERM_MAX_TOKENS,
                         finding_run_id: str | None = None,
                         review_observation_run_id: str | None = None):
     """归纳结果经查源和二次核验后，提交最小的现有 Style ChangeSet。"""
     boundary = store.status()
     run = store.ensure_learning_run(
         kind="revise", period_key=f"{mode}:{period_key}", high=high, change_id=change_id,
-        window_start=start, window_end=end, prompt_version="revise-v2",
+        window_start=start, window_end=end, prompt_version=REVISION_PROMPT_VERSION,
     )
     job = store.create_learning_job(
-        run["id"], kind="revise", payload={"mode": mode}, dedupe=f"{run['id']}:revise:0",
+        run["id"], kind="revise", payload={"mode": mode, "finding_run_id": finding_run_id}, dedupe=f"{run['id']}:revise:0",
     )
-    claimed = store.start_learning_job(job["id"])
+    claimed = store.start_learning_job(job["id"], prompt_version=REVISION_PROMPT_VERSION)
     if claimed is None:
         return {"run": run["id"], "pending": True}
     if claimed["state"] == "done":
@@ -1017,8 +1101,6 @@ async def revise_period(store, history, client, *, mode: str, period_key: str,
         store, history, store.learning_objects("learning_findings", run_id=finding_run_id),
         object_type="finding", min_seq=min_seq, high=high, excluded_ranges=exclusions,
     ) if finding_run_id else []
-    subjects = _subjects_from_store(store, mode=mode)
-    subject_ids = {int(item["id"]) for item in subjects}
     review_observations = _scoped_objects(
         store, history, store.learning_objects("observations", run_id=review_observation_run_id),
         object_type="observation", min_seq=min_seq, high=high, excluded_ranges=exclusions,
@@ -1031,13 +1113,20 @@ async def revise_period(store, history, client, *, mode: str, period_key: str,
     prompt_findings = []
     for row, refs, _ in findings:
         payload = _object_payload(row)
-        # 归纳批内的 rN 不可直接传给修订；按持久化位置分配本次编号。
+        # 归纳的旧编号不能直接用于修订；从持久化位置重建本次编号。
         prompt_findings.append({
             "id": row["id"],
             **{key: payload.get(key) for key in ("content", "scope", "alternative")},
             "refs": _object_ref_ids({"source_refs": refs}, bundle),
         })
-    habits, histories, decisions = _habit_history_material(store, subject_ids)
+    try:
+        habits, histories, decisions, source_limits = _habit_history_material(store, boundary, bundle["refs"])
+    except Conflict:
+        store.fail_learning_job(job["id"], "source_conflict")
+        store.update_learning_run(run["id"], state="blocked", error="source_conflict")
+        raise
+    subjects = [{"id": item["id"], "revision": item["revision"]} for item in habits]
+    refs_for_prompt = _prompt_refs(bundle, source_limits)
     window_rows = (_rows_between(
         history, start, end, high=high, min_seq=min_seq, excluded_ranges=exclusions,
     ) if mode in {"weekly", "monthly"} and start is not None and end is not None else bundle["raw_rows"])
@@ -1046,10 +1135,10 @@ async def revise_period(store, history, client, *, mode: str, period_key: str,
         # 即使盲读没有发现值得记录的现象，复核也能看到本窗实际出现过哪些场景。
         context = {row["seq"]: row for row in window_rows}
         context.update({row["seq"]: row for row in bundle["raw_rows"]})
-        bundle["messages"] = build_dialogue_material(list(context.values()))
+        bundle["messages"] = _reference_messages(list(context.values()), refs=bundle["ref_catalog"])
     user = long_term_revise_user(
         mode=mode, window=window, base_version=boundary["head"],
-        subjects=subjects, findings=prompt_findings, refs=bundle["refs"],
+        subjects=subjects, findings=prompt_findings, refs=refs_for_prompt,
         messages=bundle["messages"], habits=habits, history=histories, decisions=decisions,
     )
     try:
@@ -1059,17 +1148,16 @@ async def revise_period(store, history, client, *, mode: str, period_key: str,
         )
         if not result.ok:
             raise LongTermError(f"revise_call_{result.status.value}")
-        latest = store.status()
-        if any(latest[key] != boundary[key] for key in ("head", "generation", "change_id")):
-            raise Conflict("修订取材已失效")
         checked = validate_revision_result(
             result.value, base_version=boundary["head"], subjects=subjects,
-            ref_ids=set(bundle["ref_catalog"]), habit_ids=subject_ids, mode=mode,
+            ref_ids=set(bundle["ref_catalog"]), habit_ids={item["id"] for item in subjects}, mode=mode,
         )
+        changes = _publication_changes(store, checked["changes"], bundle)
+        store.preflight_learning_revision(boundary, changes)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        code = str(getattr(exc, "args", ["revise_failed"])[0])[:64]
+        code = (str(exc) or "revise_failed")[:64]
         store.fail_learning_job(job["id"], code)
         store.update_learning_run(run["id"], state="blocked", error=code)
         raise
@@ -1079,15 +1167,15 @@ async def revise_period(store, history, client, *, mode: str, period_key: str,
             store.finish_learning_review(job["id"], run_id=run["id"], reviews=checked["reviews"], result={"no_change": True})
         return {"run": run["id"], "version": int(store.status()["head"]), "changed": 0}
 
-    refs_for_verify = bundle["refs"]
     proposal = {
         "reviews": checked["reviews"],
-        "changes": checked["changes"],
+        "changes": [dict(item, explicit_seq=change.explicit_seq)
+                    for item, change in zip(checked["changes"], changes, strict=True)],
         "links": checked["links"],
     }
     verify_user = long_term_revision_verify_user(
         mode=mode, window=window, base_version=boundary["head"], subjects=subjects,
-        refs=refs_for_verify, messages=bundle["messages"], habits=habits, history=histories,
+        refs=refs_for_prompt, messages=bundle["messages"], habits=habits, history=histories,
         decisions=decisions, proposal=proposal,
     )
     verify = await client.complete(
@@ -1112,35 +1200,9 @@ async def revise_period(store, history, client, *, mode: str, period_key: str,
         return {"run": run["id"], "version": int(store.status()["head"]), "changed": 0,
                 "rejected": decision["code"]}
 
-    changes = []
     evidence_lookup = bundle["ref_catalog"]
-    source_rows = {(row["seq"], row["revision"]): row for row in bundle["raw_rows"]}
-    for index, item in enumerate(checked["changes"]):
-        evidence = {}
-        explicit_seq = None
-        for purpose in ("support", "counter"):
-            for ref_id in item[purpose]:
-                ref = evidence_lookup[ref_id]
-                if ref["speaker"] != "老师":
-                    continue
-                source = _evidence_from_ref(store.db_id, ref, source_rows, opposing=purpose == "counter")
-                evidence.setdefault((source.seq, source.revision, source.message_id), source)
-                if ref.get("explicit") and (item["op"] != "add" or (ref["kind"], purpose) == ("support", "support")):
-                    explicit_seq = max(explicit_seq or 0, source.seq)
-        for retained in item["retain"]:
-            for ref_id in retained["refs"]:
-                ref = evidence_lookup[ref_id]
-                if ref["speaker"] != "老师":
-                    continue
-                source = _evidence_from_ref(store.db_id, ref, source_rows)
-                evidence.setdefault((source.seq, source.revision, source.message_id), source)
-        changes.append(Change(
-            op={"add": "add", "update": "edit", "merge": "merge", "disable": "disable"}[item["op"]],
-            target_id=item["target_id"], content=item["content"], source="explicit" if explicit_seq is not None else "inferred",
-            status="active", evidence=tuple(evidence.values()), merged_ids=tuple(item["merged_ids"]),
-            summary=item["op"] != "disable" and decision["summaries"][index],
-            explicit_seq=explicit_seq,
-        ))
+    changes = [replace(change, summary=change.op != "disable" and summary)
+               for change, summary in zip(changes, decision["summaries"], strict=True)]
     operation_id = f"lt:{run['id']}"
     batch_change = ChangeSet(
         base_version=int(checked["base_version"]), generation=boundary["generation"],
@@ -1296,7 +1358,7 @@ def validate_observation_result(parsed: Any, material: dict[str, Any]) -> dict[s
 
 async def observe_period(store, history, client, *, kind: str, period_key: str,
                          start: float, end: float, high: int, change_id: int,
-                         batch: str | None = None, max_tokens: int = 16384):
+                         batch: str | None = None, max_tokens: int = LONG_TERM_MAX_TOKENS):
     source_change = store.status()["change_id"]
     run = store.ensure_learning_run(
         kind=kind, period_key=period_key, high=high, change_id=change_id,
@@ -1419,7 +1481,7 @@ def _save_observations(store, run_id, prefix, observations, *, segment_id=None):
 
 async def observe_segment(store, history, client, *, run: dict[str, Any], segment: dict[str, Any],
                           kind: str, start: float | None, end: float | None, high: int,
-                          period_key: str, batch: str | None = None, max_tokens: int = 16384):
+                          period_key: str, batch: str | None = None, max_tokens: int = LONG_TERM_MAX_TOKENS):
     """处理一个固定来源页；所有副作用按 segment/job 幂等。"""
     source_change = store.status()["change_id"]
     run_id = str(run["id"])
@@ -1608,7 +1670,7 @@ async def observe_period_paged(store, history, client, *, kind: str, period_key:
 
 
 async def review_recalled_job(store, history, client, job: dict[str, Any], *,
-                              max_tokens: int = 16384):
+                              max_tokens: int = LONG_TERM_MAX_TOKENS):
     """撤回后的定向幸存证据复核。
 
     失效对象永远不原地复活。若还有可回放的来源，建立新的观察对象；之后的

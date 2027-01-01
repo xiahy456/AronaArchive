@@ -31,6 +31,7 @@ from pathlib import Path
 
 from ..dialogue_store import change_page, dialogue_boundary, inspect_db, read_entries
 from ..logging_utils import log_style_event
+from .anchor_store import AnchorConflict, AnchorStore, create_catalog
 from .inject import validate_content
 from .schema import (
     APPLICATION_ID,
@@ -42,9 +43,12 @@ from .schema import (
     V3_STATEMENTS,
     V4_SCHEMA,
     V4_STATEMENTS,
+    V5_SCHEMA,
+    V6_STATEMENTS,
     VERSION,
     Change,
     ChangeSet,
+    PlannerSnapshot,
     StyleSnapshot,
 )
 
@@ -74,6 +78,7 @@ class StyleStore:
         self.lock = threading.RLock()
         self._source_reserved = False
         self._last = None
+        self._anchor_owner_dirty = False
         self.history = _connect(dialogue, "ro")
         try:
             self.history.execute("BEGIN")
@@ -87,26 +92,33 @@ class StyleStore:
             self.teacher_id, self.generation = self._identity()
             self.db = _connect(path, "rw")
             self.db.execute("PRAGMA secure_delete=ON")
+            self.db.execute("PRAGMA synchronous=FULL")
             self.files = [(p, p.stat().st_ino) for p in (path, dialogue)]
+            self.anchors = AnchorStore(self)
             self._upgrade_schema()
             self._check_schema()
-            self.db.execute("PRAGMA synchronous=FULL")
             with self._transaction() as current:
                 meta = current
             if meta["generation"] < self.generation:
                 raise Conflict("Style 库早于最近一次重置，请核对备份")
-            if meta["generation"] > self.generation:
-                # 上次重置已提交，但更新外部防回滚标记前退出。
-                self._save_generation(meta["generation"])
+            try:
+                self._sync_anchor_owner()
+            except (AnchorConflict, OSError):
+                # 习惯仍可独立验真；锚定入口会拒绝无可信标记的资料。
+                pass
         except BaseException:
             self.close()
             raise
 
     def _create(self, high, cursor):
+        if self.path.exists():
+            raise FileExistsError("Style 资料已经存在或正在创建")
         if any(
             p.exists()
-            for p in (self.path, self.owner, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm"))
+            for p in (self.owner, Path(str(self.path) + "-wal"), Path(str(self.path) + "-shm"))
         ):
+            if self.path.exists():
+                raise FileExistsError("Style 资料已经存在或正在创建")
             raise Conflict("已有资料或残留文件，不能重新初始化")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         teacher = str(uuid.uuid4())
@@ -121,31 +133,58 @@ class StyleStore:
             db.execute(
                 "INSERT INTO feedback_progress(singleton,updated) VALUES(1,?)", (time.time(),)
             )
+            create_catalog(db, self.db_id, teacher)
             db.commit()
-        with self.owner.open("x", encoding="utf-8") as f:
-            json.dump(dict(teacher_id=teacher, account=self.account, generation=1), f)
+        with self.owner.open("x", encoding="utf-8") as handle:
+            json.dump(dict(teacher_id=teacher, account=self.account, generation=1), handle)
+            handle.flush()
+            os.fsync(handle.fileno())
         log_style_event("init", progress=cursor)
 
-    def _identity(self):
+    def _owner_data(self):
         data = json.loads(self.owner.read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("account") != self.account:
             raise Conflict("老师账号绑定变化，请核对资料目录")
         generation = data.get("generation")
         if type(generation) is not int or generation < 1:
             raise Conflict("缺少有效的资料重置标记")
-        return str(uuid.UUID(str(data.get("teacher_id")))), generation
+        return data
 
-    def _save_generation(self, generation):
+    def _identity(self):
+        data = self._owner_data()
+        return str(uuid.UUID(str(data.get("teacher_id")))), data["generation"]
+
+    def _write_owner(self, data):
         temp = self.owner.with_suffix(f".{uuid.uuid4().hex}.tmp")
         try:
             with temp.open("x", encoding="utf-8") as handle:
-                json.dump(dict(teacher_id=self.teacher_id, account=self.account, generation=generation), handle)
+                json.dump(data, handle, ensure_ascii=False)
                 handle.flush()
                 os.fsync(handle.fileno())
             temp.replace(self.owner)
-            self.generation = generation
         finally:
             temp.unlink(missing_ok=True)
+
+    def _sync_anchor_owner(self):
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                m = self._meta()
+                self.anchors.sync_owner(m["generation"])
+                self.db.commit()
+                self.generation = m["generation"]
+                self._anchor_owner_dirty = False
+            except BaseException:
+                self.db.rollback()
+                raise
+
+    def _resume_anchor_sync(self):
+        with self.lock:
+            if self.db.in_transaction:
+                return
+            pending = self.db.execute("SELECT owner_from FROM anchor_meta WHERE singleton=1").fetchone()
+            if pending and pending[0] is not None:
+                self._sync_anchor_owner()
 
     def _check_schema(self):
         sql = "SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
@@ -165,14 +204,23 @@ class StyleStore:
             expected.executescript(schema)
             return dict(expected.execute("SELECT name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"))
 
-    def _validated_backup(self, suffix: str):
+    def _validated_backup(self, suffix: str, *, source=None):
         backup_dir = self.path.parent / "style-backups"
         backup_dir.mkdir(parents=True, exist_ok=True)
         backup_path = backup_dir / f"{self.path.stem}-{suffix}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}.db"
+        src = self.db if source is None else source
+        checks = ("PRAGMA application_id", "PRAGMA user_version", "SELECT * FROM style_meta",
+                  "SELECT count(*) FROM publications")
         with closing(sqlite3.connect(backup_path)) as dst:
-            self.db.backup(dst)
-            if dst.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            src.backup(dst)
+            if (dst.execute("PRAGMA quick_check").fetchone()[0] != "ok" or dst.execute("PRAGMA foreign_key_check").fetchone()
+                    or any(tuple(src.execute(sql).fetchone()) != tuple(dst.execute(sql).fetchone()) for sql in checks)):
                 raise Conflict("Style 备份校验失败，未升级")
+        if source is not None:
+            with backup_path.with_suffix(".owner.json").open("xb") as handle:
+                handle.write(self.owner.read_bytes())
+                handle.flush()
+                os.fsync(handle.fileno())
         return backup_path
 
     def _validate_upgrade_source(self, expected_schema: str, *, expected_version: int):
@@ -181,12 +229,16 @@ class StyleStore:
         )
         expected_sql = self._schema_sql(expected_schema)
         meta = self.db.execute("SELECT * FROM style_meta WHERE singleton=1").fetchone()
+        db_id, high, cursor = dialogue_boundary(self.history)
         if (
             actual_sql != expected_sql
             or meta is None
             or meta["db_id"] != self.db_id
             or meta["teacher_id"] != self.teacher_id
             or meta["generation"] != self.generation
+            or "anchor_floor" in self._owner_data()
+            or db_id != self.db_id or high < max(meta["verified_high"], meta["reset_after_seq"])
+            or cursor < meta["change_id"]
             or meta["head"] != self.db.execute("SELECT coalesce(max(version),0) FROM publications").fetchone()[0]
             or self.db.execute("PRAGMA user_version").fetchone()[0] != expected_version
             or self.db.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
@@ -201,11 +253,9 @@ class StyleStore:
         if version == VERSION:
             return
         app_id = self.db.execute("PRAGMA application_id").fetchone()[0]
-        if app_id != APPLICATION_ID or version not in (1, 2, 3, 4):
+        if app_id != APPLICATION_ID or version not in (1, 2, 3, 4, 5):
             raise Conflict("Style 库结构、版本或完整性异常")
-        expected_schema = {1: V1_SCHEMA, 2: V2_SCHEMA, 3: V3_SCHEMA, 4: V4_SCHEMA}[version]
-        self._validate_upgrade_source(expected_schema, expected_version=version)
-        self._validated_backup(f"v{version}")
+        expected_schema = {1: V1_SCHEMA, 2: V2_SCHEMA, 3: V3_SCHEMA, 4: V4_SCHEMA, 5: V5_SCHEMA}[version]
         # 重建被 observations 引用的分段表。提交前检查完整的表结构及外键。
         self.db.execute("PRAGMA foreign_keys=OFF")
         try:
@@ -216,6 +266,12 @@ class StyleStore:
                 self.db.commit()
                 return
             self._validate_upgrade_source(expected_schema, expected_version=version)
+            # 由独立读连接备份写事务尚未修改的旧库，避免备份 API 等待本连接的写事务。
+            backup_db = _connect(self.path, "ro")
+            try:
+                self._validated_backup(f"v{version}", source=backup_db)
+            finally:
+                backup_db.close()
             statements = (
                 *(V2_STATEMENTS if version == 1 else ()),
                 *(V3_STATEMENTS if version < 3 else ()),
@@ -228,7 +284,11 @@ class StyleStore:
                     "INSERT INTO feedback_progress(singleton,discovered_seq,completed_seq,updated) VALUES(1,0,0,?)",
                     (time.time(),),
                 )
-            self._upgrade_cleanup_dependencies()
+            for statement in V6_STATEMENTS:
+                self.db.execute(statement)
+            create_catalog(self.db, self.db_id, self.teacher_id)
+            if version < 5:
+                self._upgrade_cleanup_dependencies()
             self.db.execute(f"PRAGMA user_version={VERSION}")
             self._check_schema()
             self.db.commit()
@@ -313,6 +373,11 @@ class StyleStore:
                 self.db.close()
             self.history.close()
 
+    def checkpoint(self):
+        with self.lock:
+            if not self.db.in_transaction:
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def _meta(self):
         m = self.db.execute("SELECT * FROM style_meta WHERE singleton=1").fetchone()
         if not m or m["db_id"] != self.db_id or m["teacher_id"] != self.teacher_id:
@@ -374,12 +439,18 @@ class StyleStore:
                     raise
                 return
             self.db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            self._anchor_owner_dirty = False
             try:
                 yield self._meta()
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
                 raise
+            if self._anchor_owner_dirty:
+                try:
+                    self._sync_anchor_owner()
+                finally:
+                    self._anchor_owner_dirty = False
 
     def _items(self, version):
         if not version:
@@ -412,6 +483,17 @@ class StyleStore:
         db.execute(
             "UPDATE style_meta SET head=?,verified_high=?,invalidation=invalidation+?", (version, high, invalidate)
         )
+        previous = {key: row["revision"] for key, row in self._active_habits(m["head"]).items()}
+        current = {key: row["revision"] for key, row in items.items() if row["status"] == "active" and not row["invalid"]}
+        self.anchors.quarantine(m, high, reason="habit_version", habit_version=version,
+                                revisions=current, unchanged=previous == current and not invalidate)
+        if restored is not None or (operation_id or "").startswith("mig:"):
+            return version
+        for key, revision in current.items():
+            if previous.get(key) == revision:
+                continue
+            if items[key]["source"] in {"manual", "explicit"} or operation_id and operation_id.startswith("lt:"):
+                self.anchors.enqueue(m, "habit", f"{key}:{revision}:{version}", 5)
         return version
 
     def _guard(self, m):
@@ -419,10 +501,21 @@ class StyleStore:
 
     def valid(self, guard):
         with self._transaction() as m:
-            return self._guard(m) == guard and self._boundary(m)[1] == m["change_id"]
+            if guard.startswith("anchors:"):
+                current = self.anchors.guard(m, self.anchors.meta())
+                if self.anchors.pending_correction(m):
+                    return False
+            else:
+                current = self._guard(m)
+            return current == guard and self._boundary(m)[1] == m["change_id"]
 
     def reconcile(self, *, pages=None):
         """以实际 change_id 分页；每页清理与消费进度同事务提交。"""
+        try:
+            self._resume_anchor_sync()
+        except (AnchorConflict, OSError):
+            # 习惯资料可单独核验；若删除影响锚定，清理事务会明确失败。
+            pass
         with self._transaction() as m:
             _, end = self._boundary(m)
             if end == m["change_id"]:
@@ -437,6 +530,7 @@ class StyleStore:
                 if cursor >= end:
                     return True
                 events = change_page(self.history, cursor, min(500, end - cursor))
+                purged_anchors = self.anchors.purge_sources(m, events, high)
                 changed = set()
                 for event in events:
                     reason = event["reason"]
@@ -495,7 +589,7 @@ class StyleStore:
                             new_revision=event.get("new_revision"), high=high,
                         )
                     for cand in self.db.execute(
-                        "SELECT id,evidence FROM feedback_candidates WHERE generation=? AND status='candidate'",
+                        "SELECT id,evidence FROM feedback_candidates WHERE generation=? AND status!='invalid'",
                         (m["generation"],),
                     ).fetchall():
                         try:
@@ -511,6 +605,11 @@ class StyleStore:
                             self.db.execute(
                                 "UPDATE feedback_candidates SET status='invalid',use_summary='',evidence='[]' WHERE id=?",
                                 (cand["id"],),
+                            )
+                            self.db.execute(
+                                """UPDATE anchor_jobs SET state='cancelled',claim=NULL WHERE generation=?
+                                   AND source=? AND kind IN ('feedback','negative') AND state IN ('pending','running','failed')""",
+                                (m["generation"], str(cand["id"])),
                             )
                     p = self.db.execute("SELECT * FROM feedback_progress WHERE singleton=1").fetchone()
                     self.db.execute(
@@ -561,6 +660,8 @@ class StyleStore:
                     self._commit(m, self._items(m["head"]), high, "system", "对话依据失效", invalidate=True)
                 self.db.execute("UPDATE style_meta SET change_id=?,verified_high=?", (cursor, high))
                 self._last = None
+            if purged_anchors:
+                self.checkpoint()
             log_style_event(
                 "reconcile", progress=cursor, changed=len(changed), evidence=[e["seq"] for e in events]
             )
@@ -716,25 +817,50 @@ class StyleStore:
                 pass
             raise
 
+    def _active_habits(self, version):
+        return {key: row for key, row in self._items(version).items()
+                if row["status"] == "active" and not row["invalid"]}
+
+    def _habit_snapshot(self, m):
+        guard = self._guard(m)
+        try:
+            contents = tuple(row["content"] for row in self._active_habits(m["head"]).values())
+            result = StyleSnapshot(m["head"], guard, contents)
+        except sqlite3.OperationalError as exc:
+            # 缓存仅在同一发布号、代次和对话边界下有效。
+            if self._last is None or self._last.version != m["head"] or self._last.guard != guard:
+                raise
+            result = self._last
+            log_style_event("snapshot", error=exc, version=result.version)
+        return result
+
     def snapshot(self):
         with self._transaction() as m:
             self._current(m)
-            guard = self._guard(m)
-            try:
-                items = self._items(m["head"])
-                contents = tuple(
-                    r["content"] for r in items.values() if r["status"] == "active" and not r["invalid"]
-                )
-                # 即使最后一条被停用，guard 也必须变化，让在途草稿和思考失效。
-                result = StyleSnapshot(m["head"], guard, contents)
-            except sqlite3.OperationalError as exc:
-                # 仅在读事务内已核实同一发布号、代次和对话边界时，才能使用上次完整结果。
-                if self._last is None or self._last.version != m["head"] or self._last.guard != guard:
-                    raise
-                result = self._last
-                log_style_event("snapshot", error=exc, version=result.version)
+            result = self._habit_snapshot(m)
             self._current(m)
             self._last = result
+            return result
+
+    def initialize_anchors(self, stage, loader):
+        self.reconcile()
+        with self._reserve_sources(), self._transaction(True) as m:
+            self.anchors.sync_owner(m["generation"])
+            result = self.anchors.seed(m, self._current(m), stage, loader)
+            self._current(m)
+            return result
+
+    def planner_snapshot(self, stage):
+        with self._transaction() as m:
+            self._current(m)
+            habits = self._habit_snapshot(m)
+            try:
+                result = PlannerSnapshot(habits, self.anchors.snapshot(m, stage))
+            except (ValueError, sqlite3.Error, OSError, TypeError) as exc:
+                log_style_event("anchor_snapshot", error=exc)
+                result = PlannerSnapshot(habits)
+            self._current(m)
+            self._last = habits
             return result
 
     def status(self):
@@ -905,6 +1031,65 @@ class StyleStore:
             args,
         ).fetchall()
 
+    def _habit_decision_limits(self, m):
+        limits = {row[0]: (row[1], False) for row in self.db.execute(
+            "SELECT habit_id,max(through_seq) FROM decisions GROUP BY habit_id"
+        )}
+        for row in self._protected_teacher_decisions(generation=m["generation"], include_manual=True):
+            habit = row["habit_id"]
+            limits[habit] = (max(limits.get(habit, (0, False))[0], row["through_seq"]), True)
+        return limits
+
+    def _evidence_decision_limits(self, seqs, habit_limits):
+        limits = {}
+        seqs = sorted(set(seqs))
+        for start in range(0, len(seqs), 400):
+            page = seqs[start:start + 400]
+            marks = ",".join("?" for _ in page)
+            for seq, habit in self.db.execute(
+                f"SELECT DISTINCT seq,habit_id FROM evidence_refs WHERE seq IN ({marks})", page,
+            ):
+                if habit in habit_limits:
+                    old_floor, old_protected = limits.get(seq, (0, False))
+                    floor, protected = habit_limits[habit]
+                    limits[seq] = (max(old_floor, floor), old_protected or protected)
+        return limits
+
+    def _validate_automatic_change(self, change, habit_limits, targets):
+        if change.source == "manual":
+            raise Conflict("自动发布不能冒充手写")
+        limits = [habit_limits[t] for t in targets if t in habit_limits]
+        # 新建不同 ID 也不能绕过同一证据上的维护决定。
+        seqs = (ref.seq for ref in change.evidence if type(ref.seq) is int)
+        limits.extend(self._evidence_decision_limits(seqs, habit_limits).values())
+        if change.source == "inferred" and any(protected for _, protected in limits):
+            raise Conflict("保护已有老师纠正：本条修订须有更新的明确老师输入")
+        return max((floor for floor, _ in limits), default=0)
+
+    def _validate_change_targets(self, targets, items, changed):
+        if len(set(targets)) != len(targets) or any(
+            type(t) is not int or t not in items or t in changed for t in targets
+        ):
+            raise Conflict("目标不存在或重复修改")
+        if any(self.db.execute("SELECT 1 FROM habit_merges WHERE old_id=?", (t,)).fetchone() for t in targets):
+            raise Conflict("已合并的条目不能再次作为生效目标")
+
+    def preflight_learning_revision(self, boundary, changes):
+        """送去独立核验前，用发布的来源与决定规则核对同一版本。"""
+        with self._transaction() as m:
+            self._current(m)
+            if m["paused"] or any(m[key] != boundary[key] for key in ("head", "generation", "change_id")):
+                raise Conflict("修订取材已失效")
+            items = self._items(m["head"])
+            habit_limits = self._habit_decision_limits(m)
+            changed = set()
+            for change in changes:
+                targets = ([change.target_id] if change.target_id is not None else []) + list(change.merged_ids)
+                self._validate_change_targets(targets, items, changed)
+                floor = self._validate_automatic_change(change, habit_limits, targets)
+                self._validate_refs(change, m, floor)
+                changed.update(targets)
+
     def publish(self, batch: ChangeSet, *, _hook=None):
         start = time.time()
         if not isinstance(batch.reason, str) or not batch.reason.strip() or not batch.changes:
@@ -933,13 +1118,7 @@ class StyleStore:
             active_before = {k for k, item in items.items() if item["status"] == "active"}
             changed, merges, decisions = set(), [], {}
             batch_through = high if batch.decision_high is None else batch.decision_high
-            protected = {}
-            if batch.automatic:
-                for row in self._protected_teacher_decisions(
-                    generation=m["generation"], include_manual=True,
-                ):
-                    habit = row["habit_id"]
-                    protected[habit] = max(protected.get(habit, 0), row["through_seq"])
+            habit_limits = self._habit_decision_limits(m) if batch.automatic else {}
             for c in batch.changes:
                 k = c.target_id
                 if (
@@ -952,42 +1131,8 @@ class StyleStore:
                 ):
                     raise ValueError("操作、目标或合并参数错误")
                 targets = ([k] if k is not None else []) + list(c.merged_ids)
-                if len(set(targets)) != len(targets) or any(
-                    type(t) is not int or t not in items or t in changed for t in targets
-                ):
-                    raise Conflict("目标不存在或重复修改")
-                if any(
-                    self.db.execute("SELECT 1 FROM habit_merges WHERE old_id=?", (t,)).fetchone() for t in targets
-                ):
-                    raise Conflict("已合并的条目不能再次作为生效目标")
-                floor = 0
-                if batch.automatic:
-                    if c.source == "manual":
-                        raise Conflict("自动发布不能冒充手写")
-                    needs_explicit = any(t in protected for t in targets)
-                    floor = max(
-                        (
-                            self.db.execute(
-                                "SELECT coalesce(max(through_seq),0) FROM decisions WHERE habit_id=?", (t,)
-                            ).fetchone()[0]
-                            for t in targets
-                        ),
-                        default=0,
-                    )
-                    floor = max(floor, max((protected.get(t, 0) for t in targets), default=0))
-                    # 新建不同 ID 也不能绕过同一证据上的维护决定。
-                    for seq in {ref.seq for ref in c.evidence}:
-                        linked = self.db.execute(
-                            "SELECT DISTINCT habit_id FROM evidence_refs WHERE seq=?", (seq,),
-                        )
-                        for (habit,) in linked:
-                            needs_explicit |= habit in protected
-                            previous = self.db.execute(
-                                "SELECT coalesce(max(through_seq),0) FROM decisions WHERE habit_id=?", (habit,),
-                            ).fetchone()[0]
-                            floor = max(floor, previous, protected.get(habit, 0))
-                    if c.source == "inferred" and needs_explicit:
-                        raise Conflict("保护已有老师纠正：本条修订须有更新的明确老师输入")
+                self._validate_change_targets(targets, items, changed)
+                floor = self._validate_automatic_change(c, habit_limits, targets) if batch.automatic else 0
                 self._validate_refs(c, m, floor)
                 if c.op == "disable" and items[k]["status"] == "disabled" and c.source != "explicit":
                     continue
@@ -1474,7 +1619,7 @@ class StyleStore:
             for ref in item["evidence"]:
                 part = ref.get("part")
                 self._check_source_position(m, ref["seq"], ref["revision"], -1 if part is None else part)
-            self.db.execute(
+            candidate_id = self.db.execute(
                 """INSERT INTO feedback_candidates
                    (generation,job_id,kind,use_summary,evidence,status,habit_id,created)
                    VALUES(?,?,?,?,?,?,?,?)""",
@@ -1483,7 +1628,10 @@ class StyleStore:
                     json.dumps(item.get("evidence", []), ensure_ascii=False),
                     item.get("status", "candidate"), item.get("habit_id"), time.time(),
                 ),
-            )
+            ).lastrowid
+            through = max((ref["seq"] for ref in item["evidence"] if ref.get("kind") == "support"), default=0)
+            if through:
+                self.anchors.enqueue_feedback(m, {"id": candidate_id, "kind": item["kind"]}, through)
 
     def commit_feedback(self, job_id, batch, *, links=(), candidates=(), decisions=(), source_change=None):
         def hook(version, added_ids):
@@ -2150,7 +2298,7 @@ class StyleStore:
                 result.append(item)
             return result
 
-    def start_learning_job(self, job_id, *, now=None):
+    def start_learning_job(self, job_id, *, now=None, prompt_version=None):
         """领取一个长期任务；重复调用不会增加尝试次数。"""
         now = time.time() if now is None else float(now)
         with self._transaction(True) as m:
@@ -2174,6 +2322,9 @@ class StyleStore:
                    claimed=?,updated=? WHERE id=?""",
                 (now, now, int(job_id)),
             )
+            if prompt_version is not None:
+                self.db.execute("UPDATE learning_runs SET prompt_version=?,error=NULL WHERE id=?",
+                                (prompt_version, row["run_id"]))
             return dict(self.db.execute("SELECT * FROM learning_jobs WHERE id=?", (int(job_id),)).fetchone())
 
     def ensure_learning_segment(self, *, run_id, generation, stream, epoch,
@@ -2517,11 +2668,15 @@ class StyleStore:
                 ).fetchone()[0],
             }
 
-    def reset(self, preview):
+    def reset(self, preview, *, anchor_serial=None):
         with self._transaction(True) as m:
             high = self._current(m)
             if dict(m, high=high) != preview:
                 raise Conflict("重置范围已改变，请重新预览")
+            anchor_meta = self.anchors.meta()
+            if anchor_serial is not None and anchor_meta["serial"] != anchor_serial:
+                raise Conflict("锚定资料在预览后已变化")
+            self.anchors.reset(anchor_meta, high)
             for table in (
                 "feedback_links",
                 "feedback_candidates",
@@ -2565,6 +2720,5 @@ class StyleStore:
                 (high, high, high, now),
             )
         self._last = None
-        self._save_generation(m["generation"] + 1)
-        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        self.checkpoint()
         log_style_event("reset", generation=m["generation"] + 1, progress=high)

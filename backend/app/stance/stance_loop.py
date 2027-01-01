@@ -68,6 +68,9 @@ async def review_day(
         return None
     if not cfg.enabled:
         return stance_state
+    if store.trusted is False:
+        logger.warning("已保存的关系阶段不可核验，暂不覆盖资料")
+        return stance_state
 
     target = day or (datetime.now().date() - timedelta(days=1))
     date_key = target.isoformat()
@@ -188,8 +191,8 @@ def format_day_transcript(
 
 
 def _commit(state: "AppState", store: StanceStore, stance: StanceState) -> None:
-    state.stance = stance
     store.save(stance)
+    state.stance = stance
     orch = getattr(state, "orchestrator", None)
     if orch is not None:
         orch.stance = stance

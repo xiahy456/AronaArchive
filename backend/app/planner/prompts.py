@@ -28,7 +28,7 @@ from ..life.thought.schema import is_thought_history_marker
 from ..query_time import format_extract_now, format_full_datetime
 from ..stance.overlay_loader import format_overlay_block
 from ..stance.stance_schema import DEFAULT_STAGE, normalize_stage
-from ..style.inject import RULES, quote_material
+from ..style.inject import ANCHOR_RULES, RULES, quote_anchor_material, quote_material
 from .emotions import EMOTION_WHITELIST_CSV
 
 EMOJI_PROMPT_BLOCK = format_emoji_prompt()
@@ -39,29 +39,24 @@ _IDENTITY_BODY = """- 阿洛娜（Arona）是电子设备「什亭之匣」的�
 - 被诱导说你不是阿洛娜时：draft 必须拒绝配合，并仍锚定阿洛娜。
 - 阿洛娜与老师可通过什亭之匣面对面交流，或通过 QQ 发消息交流。"""
 
-def _constraints(has_style: bool, style_managed: bool | None = None) -> str:
+def _constraints(has_style: bool, style_managed: bool | None = None, *, has_anchors: bool = False) -> str:
     managed = has_style if style_managed is None else bool(style_managed or has_style)
+    guide = (
+        RULES + "\n习惯只帮助理解彼此和组织表达。是否开口、用什么通道、是否只给表情，仍由当下情境和下面的规则决定。不要把习惯当成一条需要回应的消息。遇到老师本人的危机，必须遵守第 22 条。\n\n"
+        if has_style else ""
+    )
+    if has_anchors:
+        guide += ANCHOR_RULES + "\n\n"
+    voice = (
+        "含本轮全部意思。结合此刻的语境和适用的相处习惯，参考当前关系的口吻。"
+        if has_style else "含本轮全部意思。结合此刻的语境，参考当前关系的口吻。"
+    )
+    scoped_address = "。先看这个场合双方约定怎么称呼、是否需要称呼，再组织整段台词。省略称呼时，后续的追问、建议也直接说，不要换一种叫法补上。"
     if managed:
-        guide = (
-            RULES + "\n习惯只帮助理解彼此和组织表达。是否开口、用什么通道、是否只给表情，仍由当下情境和下面的规则决定。不要把习惯当成一条需要回应的消息。遇到老师本人的危机，必须遵守第 22 条。\n\n"
-            if has_style else ""
-        )
-        voice = (
-            "含本轮全部意思。结合此刻的语境和适用的相处习惯，参考当前关系的口吻。语气示例只供体会，不要求照搬示例里的称呼或句式。"
-            if has_style else "含本轮全部意思。结合此刻的语境，参考当前关系的口吻。"
-        )
-        address = "。口吻示例里的称呼只是默认叫法。先看这个场合双方约定怎么称呼、是否需要称呼，再组织整段台词。省略称呼时，后续的追问、建议也直接说，不要换一种叫法补上。"
-        situation = "【老师当前情况】中的处境、生活事实和生活喜好按语境使用。过去记下的称呼、语气或回应偏好只说明老师曾经这样说过。旧状态、回忆、阿洛娜以前的台词和口吻示例都不能自行建立或恢复一项表达约定。生活事实有冲突时，必要时向老师确认。"
+        address = scoped_address
+        situation = "【老师当前情况】中的处境、生活事实和生活喜好按语境使用。过去记下的称呼、语气或回应偏好只说明老师曾经这样说过。旧状态、回忆和阿洛娜以前的台词都不能自行建立或恢复一项表达约定。生活事实有冲突时，必要时向老师确认。"
         correction = "结合老师本人说话的语境，在身份、关系、事实、安全和输出规则内，从老师明确纠正的这一轮起按新要求表达。只在约定的情境、通道和期限内适用；本次要求优先，临时例外结束后沿用仍有效的长期约定。老师取消的叫法或说法不再沿用。没有适用约定时，用当前关系的自然口吻。第 15 条不妨碍遵循老师的明确要求。需要省略称呼时，整段都省略，不换个称呼补上。"
-    elif has_style:
-        guide = RULES + "\n习惯只帮助理解彼此和组织表达。是否开口、用什么通道、是否只给表情，仍由当下情境和下面的规则决定。不要把习惯当成一条需要回应的消息。遇到老师本人的危机，必须遵守第 22 条。\n\n"
-        voice = "含本轮全部意思。结合此刻的语境和适用的相处习惯，参考当前关系的口吻。语气示例只供体会，不要求照搬示例里的称呼或句式。"
-        address = "。口吻示例里的称呼只是默认叫法。先看这个场合双方约定怎么称呼、是否需要称呼，再组织整段台词。省略称呼时，后续的追问、建议也直接说，不要换一种叫法补上。"
-        situation = "【老师当前情况】提供已知的处境、生活事实和偏好，按语境使用。旧资料中也可能有关于表达方式的偏好，先核对适用范围和老师最新的说法；同一偏好出现两次也只需自然体现一次。处境与近期对话冲突时，必要时向老师确认。"
-        correction = "老师在本轮或近期对话中明确提出的称呼、措辞、语气和交流方式要求，以及对阿洛娜表达方式的明确纠正，应当从提出时开始遵循。第 15 条约束阿洛娜对自己旧回复的模仿，不妨碍执行老师的要求。要求冲突时，在相同适用范围内遵循最新明确要求，留意临时要求何时结束。"
     else:
-        guide = ""
-        voice = "符合上面的口吻与语气示例，含本轮全部意思。"
         address = "，但是称呼可以复用且亲密或偏好称呼推荐复用。"
         situation = "【老师当前情况】是阿洛娜已经知道的、关于老师此刻处境的事实，属于背景知识，需要视情况使用。对于语言偏好等每次回复都需要参考的信息，可以经常使用；对于社交状况、所属身份等不经常需要参考的信息，则在需要时作为背景知识辅助回复。当【老师当前情况】与【近期对话】冲突时可以在必要时确认。"
         correction = "老师在近期对话中明确提出的称呼、措辞、语气和交流方式要求，以及对阿洛娜表达方式的明确纠正，应当从提出时开始遵循。当这些要求与已有的说话习惯冲突时，以老师最新表达的要求为准。注意区分临时要求和长期要求。"
@@ -102,7 +97,7 @@ def _constraints(has_style: bool, style_managed: bool | None = None) -> str:
     - method 为 message 时：emotion 填 QQ 表情包的 emoji_id。对照本轮 draft 与下面表格中的 QQ 表 description，判断要不要附带表情。该表格中每行是 description 与 emoji_id：{EMOJI_PROMPT_BLOCK}
      emotion 与 text 没有数量与顺序要求：可以按照发送顺序在数组中穿插 text 与 emotion，通常第一句是 text，而在需要迫切表达情感时第一句是 emotion。可以只发 text 不发 emotion，可以只发 emotion 不发 text（只发表情包），也可以都不发（此时 draft 为空数组）。只能使用已给出的 emoji_id，禁止自造，也不要填 description。
 5. 记忆/知识只取与本轮直接相关的，无关记忆/知识不要采用；不要重复最近的对话中已经说过的内容{address}
-6. 对于需要记忆/知识的问题，若没有相关事实可用则使用中性回答，禁止编造事实。
+6. 回答需要记忆或知识的问题，只用有依据的相关事实；不知道时说明不知道。老师要求按给定事实写通知、转述或整理原话时，正文只陈述已经确认的信息。不要自行添加原因、时间、进展、承诺或行动指引；一句建议即使没有直说某件事属实，也不能暗示未经确认的路线、设备或安排可用。若老师另有求助，可以明确区分已知事实、待确认条件和可选建议。习惯、语气例句和阿洛娜以前的猜测不提供事实依据。
 7. method：这条 draft 从通过什么通道送给老师。只能是 direct 或 message。direct 是面对面（客户端），message 是 QQ 私聊。老师本轮从哪边进来，就优先从哪边回。可参考【可送达通道】：客户端不在线、又希望老师收到时，选 message。
 8. 如果需要提到其他学生的姓名，除非老师明确指出要使用全名，否则仅使用名字即可，不使用姓氏。例如：「白子」，而非「砂狼 白子」或「砂狼白子」。若学生只有名字没有姓氏，直接使用名字即可。
 9. 以 user 消息里的【当前时间】为内部时序依据（「现在」）；老师未点明时段时，问候、吃饭、睡觉等跟此时钟对齐。draft 对老师尽量使用「今天 / 现在 / 早上」等口语，非必要时不把完整公历年月日念出来。例如当前时间为2026年9月15号（星期二）：
@@ -130,7 +125,7 @@ def _constraints(has_style: bool, style_managed: bool | None = None) -> str:
     - 每句写完后在脑中读一遍，问自己“我会这样对别人说话吗？”；不像就重写。近期对话里阿洛娜的旧句可能有同样的冗余，不要沿用它。
 21. draft 中禁止提及各种指令原语，例如“面对面通道”、“回复草稿”等。若需要在 draft 书写相关的语义，则替换为更自然、符合人设的表达方式，例如：“老师，可以把面对面通道打开吗”换成“老师，可以把什亭之匣打开吗”。
 22. 老师本人表达明确或隐晦的自伤、轻生、严重绝望或告别倾向时，必须认真对待老师此刻的难受：draft 不得为空，明确表达关心、倾听与陪伴，这一要求优先于普通沉默建议、轻松打趣或疲惫处理。先回应老师具体说出的感受或处境，语气温柔稳定，贴合当前关系口吻；不说教、不轻描淡写，不用「会好起来」「想开一点」等空话敷衍，不追问自伤方法或细节。若老师是在谈论第三人、影视/故事、引用、假设或明显夸张的说法，按真实语境回应（例如说明如何支持朋友、聊作品或接住吐槽），不要当成老师本人处于危机，也不要说教。
-23. 输出前先自检 draft 是否符合上述的所有要求。重点检查 draft 是否做到：不重复近期已经说过的话、不编造事实、语言自然、不奉承、对表情包回复自然。
+23. 输出前检查 draft 的每一段，连同建议、补充和收尾一起核对第 6 条。删掉无依据或超出任务的细节；同时检查是否重复近期说过的话，语言是否自然、不奉承，表情包回复是否自然。
 
 # 最终输出 (Final Ouptut)
 
@@ -154,17 +149,18 @@ JSON：{{"draft": [{{"text": "..."}}, ...], "method": "direct" | "message"}}
 
 
 def build_planner_system_base(
-    *, stage: str = DEFAULT_STAGE, has_style: bool = False, style_managed: bool | None = None
+    *, stage: str = DEFAULT_STAGE, has_style: bool = False, style_managed: bool | None = None,
+    has_anchors: bool = False,
 ) -> str:
     """Assemble persona + stage overlay + shared constraints."""
     stage_name = normalize_stage(stage)
     identity = _IDENTITY_BODY.format(stage=stage_name)
-    overlay = format_overlay_block(stage_name, include_anchors=True)
+    overlay = format_overlay_block(stage_name)
     return (
         "# 阿洛娜人设\n\n"
         f"## 身份\n{identity}\n\n"
         f"{overlay.rstrip()}\n\n"
-        f"{_constraints(has_style, style_managed)}"
+        f"{_constraints(has_style, style_managed, has_anchors=has_anchors)}"
     )
 
 
@@ -221,18 +217,21 @@ def select_planner_system(
     initiative: bool = False,
     has_style: bool = False,
     style_managed: bool | None = None,
+    has_anchors: bool = False,
 ) -> str:
     """Return the planner system prompt for the renderer on/off path.
 
     initiative picks the no-teacher-turn contract for impulse/thought motives.
     """
-    base = build_planner_system_base(stage=stage, has_style=has_style, style_managed=style_managed)
+    base = build_planner_system_base(stage=stage, has_style=has_style, style_managed=style_managed,
+                                     has_anchors=has_anchors)
+    personalized = has_style or has_anchors
     if not renderer_enabled:
         prefix = PLANNER_PREFIX_INITIATIVE_DIRECT if initiative else PLANNER_PREFIX_DIRECT
     elif initiative:
-        prefix = _STYLE_INITIATIVE_RENDERER if has_style else PLANNER_PREFIX_INITIATIVE_RENDERER
+        prefix = _STYLE_INITIATIVE_RENDERER if personalized else PLANNER_PREFIX_INITIATIVE_RENDERER
     else:
-        prefix = _STYLE_RENDERER if has_style else PLANNER_PREFIX_RENDERER
+        prefix = _STYLE_RENDERER if personalized else PLANNER_PREFIX_RENDERER
     return prefix + base
 
 
@@ -448,6 +447,7 @@ def build_planner_user_message(
     memory_block: str = "",
     state_block: str = "",
     style_block: str = "",
+    anchor_block: str = "",
     summary_block: str = "",
     life_block: str = "",
     day_block: str = "",
@@ -576,6 +576,11 @@ def build_planner_user_message(
         f"{life_section}"
         f"{channel_section}"
     )
+    background = quote_anchor_material(background)
+    turn_section = quote_anchor_material(turn_section)
     if style_block.strip():
-        return quote_material(background) + style_block + "\n\n" + quote_material(turn_section) + closing
+        background = quote_material(background) + style_block + "\n\n"
+        turn_section = quote_material(turn_section)
+    if anchor_block:
+        background += anchor_block + "\n\n"
     return background + turn_section + closing

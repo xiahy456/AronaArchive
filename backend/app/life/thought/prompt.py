@@ -104,7 +104,7 @@ def build_thought_system(
     *, stage: str = DEFAULT_STAGE, has_style: bool = False, style_managed: bool | None = None
 ) -> str:
     stage_name = normalize_stage(stage)
-    overlay = format_overlay_block(stage_name, include_anchors=False)
+    overlay = format_overlay_block(stage_name)
     managed = has_style if style_managed is None else bool(style_managed or has_style)
     if managed:
         situation = _STYLE_SITUATION_BLOCK if has_style else _STYLE_SITUATION_EMPTY

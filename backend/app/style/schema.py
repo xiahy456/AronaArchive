@@ -26,7 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .inject import render
+from .inject import ANCHOR_HEADER, anchor_line, render
 
 
 @dataclass(frozen=True)
@@ -79,8 +79,46 @@ class StyleSnapshot:
 
 
 EMPTY = StyleSnapshot()
+
+
+@dataclass(frozen=True)
+class AnchorExample:
+    scene: str = field(repr=False)
+    utterance: str = field(repr=False)
+    origin: str
+    line: str = field(init=False, repr=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "line", anchor_line(self.scene, self.utterance))
+
+
+@dataclass(frozen=True)
+class AnchorSnapshot:
+    version: int = 0
+    guard: str = ""
+    examples: tuple[AnchorExample, ...] = field(default=(), repr=False)
+    block: str = field(init=False, repr=False)
+
+    def __post_init__(self):
+        rows = [example.line for example in self.examples]
+        object.__setattr__(self, "block", "\n".join([ANCHOR_HEADER, *rows]) if rows else "")
+
+
+@dataclass(frozen=True)
+class PlannerSnapshot:
+    habits: StyleSnapshot = EMPTY
+    anchors: AnchorSnapshot = AnchorSnapshot()
+    stage_epoch: int | None = None
+
+    @property
+    def guard(self) -> str:
+        if self.anchors.guard and self.stage_epoch is not None:
+            return f"{self.anchors.guard}:{self.stage_epoch}"
+        return self.anchors.guard or self.habits.guard
+
+
 APPLICATION_ID = 0x41525354
-VERSION = 5
+VERSION = 6
 
 V1_SCHEMA = f"""
 PRAGMA application_id={APPLICATION_ID};
@@ -401,4 +439,66 @@ V4_STATEMENTS = (
 )
 
 # v5 的数据迁移修复旧发布的删除依赖以及已经失效的正文，不改变表结构。
-SCHEMA = V4_SCHEMA.replace("PRAGMA user_version=4;", f"PRAGMA user_version={VERSION};")
+V5_SCHEMA = V4_SCHEMA.replace("PRAGMA user_version=4;", "PRAGMA user_version=5;")
+V6_STATEMENTS = (
+    "CREATE INDEX feedback_candidates_anchor ON feedback_candidates(generation,kind,status,id)",
+    """CREATE TABLE anchor_meta(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), db_id TEXT NOT NULL, teacher_id TEXT NOT NULL,
+        catalog_id TEXT NOT NULL, usage TEXT NOT NULL DEFAULT 'unused' CHECK(usage IN ('unused','seeded','used')),
+        first_at REAL, first_stage TEXT, seed_count INTEGER, seed_version INTEGER,
+        head INTEGER NOT NULL DEFAULT 0, serial INTEGER NOT NULL DEFAULT 0,
+        clear_after_seq INTEGER NOT NULL DEFAULT 0, owner_from TEXT
+    )""",
+    """CREATE TABLE anchors(id INTEGER PRIMARY KEY AUTOINCREMENT, generation INTEGER NOT NULL, created REAL NOT NULL)""",
+    """CREATE TABLE anchor_revisions(
+        anchor_id INTEGER REFERENCES anchors, revision INTEGER, scene TEXT, utterance TEXT,
+        origin TEXT NOT NULL, form TEXT NOT NULL, source_stage TEXT, stages TEXT NOT NULL,
+        invalid TEXT, created REAL NOT NULL, PRIMARY KEY(anchor_id,revision)
+    )""",
+    """CREATE TABLE anchor_publications(
+        version INTEGER PRIMARY KEY AUTOINCREMENT, parent INTEGER NOT NULL, restored_from INTEGER,
+        generation INTEGER NOT NULL, habit_version INTEGER NOT NULL, through_seq INTEGER NOT NULL,
+        operation_id TEXT UNIQUE, actor TEXT NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL, created REAL NOT NULL
+    )""",
+    """CREATE TABLE anchor_items(
+        version INTEGER REFERENCES anchor_publications, anchor_id INTEGER, revision INTEGER NOT NULL,
+        position INTEGER NOT NULL, stages TEXT NOT NULL, checked_habit_version INTEGER,
+        PRIMARY KEY(version,anchor_id), UNIQUE(version,position),
+        FOREIGN KEY(anchor_id,revision) REFERENCES anchor_revisions
+    )""",
+    """CREATE TABLE anchor_refs(
+        anchor_id INTEGER, revision INTEGER, seq INTEGER NOT NULL, source_revision INTEGER NOT NULL,
+        part_index INTEGER NOT NULL, message_id TEXT NOT NULL, start_offset INTEGER NOT NULL,
+        end_offset INTEGER NOT NULL, purpose TEXT NOT NULL, for_seq INTEGER NOT NULL,
+        PRIMARY KEY(anchor_id,revision,seq,source_revision,part_index,purpose,start_offset,for_seq),
+        FOREIGN KEY(anchor_id,revision) REFERENCES anchor_revisions
+    )""",
+    "CREATE INDEX anchor_refs_source ON anchor_refs(seq,source_revision)",
+    """CREATE TABLE anchor_habit_refs(
+        anchor_id INTEGER, revision INTEGER, habit_id INTEGER, habit_revision INTEGER, habit_version INTEGER NOT NULL,
+        PRIMARY KEY(anchor_id,revision,habit_id,habit_revision),
+        FOREIGN KEY(anchor_id,revision) REFERENCES anchor_revisions
+    )""",
+    """CREATE TABLE anchor_parents(
+        anchor_id INTEGER, revision INTEGER, parent_id INTEGER, parent_revision INTEGER,
+        PRIMARY KEY(anchor_id,revision,parent_id,parent_revision),
+        FOREIGN KEY(anchor_id,revision) REFERENCES anchor_revisions,
+        FOREIGN KEY(parent_id,parent_revision) REFERENCES anchor_revisions
+    )""",
+    "CREATE INDEX anchor_parents_source ON anchor_parents(parent_id,parent_revision)",
+    """CREATE TABLE anchor_decisions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, generation INTEGER NOT NULL, version INTEGER NOT NULL,
+        anchor_id INTEGER, revision INTEGER, through_seq INTEGER NOT NULL, authority TEXT NOT NULL, op TEXT NOT NULL,
+        utterance_key TEXT
+    )""",
+    """CREATE TABLE anchor_jobs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, generation INTEGER NOT NULL, kind TEXT NOT NULL,
+        source TEXT NOT NULL, priority INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+        attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0, claim TEXT, error TEXT,
+        result_version INTEGER, UNIQUE(generation,kind,source)
+    )""",
+    "CREATE INDEX anchor_jobs_due ON anchor_jobs(generation,state,priority,due,id)",
+)
+SCHEMA = V5_SCHEMA.replace("PRAGMA user_version=5;", f"PRAGMA user_version={VERSION};") + "".join(
+    statement + ";\n" for statement in V6_STATEMENTS
+)

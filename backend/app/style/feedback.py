@@ -110,6 +110,14 @@ def _context_rows(history: Any, targets: list[dict[str, Any]], *, after_seq: int
                 (after_seq, lo, epoch),
             )
         ]
+        batch_ids = [
+            int(row[0])
+            for row in db.execute(
+                "SELECT seq FROM dialogue_entries WHERE seq BETWEEN ? AND ? AND epoch=? AND kind='speech' "
+                "AND role IN ('user','assistant') ORDER BY seq",
+                (lo, hi, epoch),
+            )
+        ]
         after_ids = [
             int(row[0])
             for row in db.execute(
@@ -118,7 +126,8 @@ def _context_rows(history: Any, targets: list[dict[str, Any]], *, after_seq: int
                 (hi, high, epoch),
             )
         ]
-    return raw_rows(history, seqs=before_ids + [int(row["seq"]) for row in targets] + after_ids, epoch=epoch)
+    return raw_rows(history, seqs=before_ids + batch_ids + after_ids, epoch=epoch,
+                    after_seq=after_seq, before_seq=high + 1)
 
 
 def _habit_material(store: Any, head: int) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
@@ -284,8 +293,8 @@ def _validate_evidence(
             raise ProposalError("evidence_role")
         if int(row["epoch"]) != int(target["epoch"]):
             raise ProposalError("evidence_order")
-        material_row = next((r for r in material["messages"] if r["seq"] == int(row["seq"])), None)
-        if not material_row or not material_row.get("order_known"):
+        ordered = {r["seq"] for r in material["messages"] if r.get("order_known")}
+        if int(row["seq"]) not in ordered or for_seq not in ordered:
             raise ProposalError("evidence_order")
     elif item["kind"] == "context":
         pass
@@ -407,16 +416,18 @@ def validate_proposal(
     candidates = []
     for raw in obj["candidates"]:
         cand = _keys(raw, {"kind", "use", "evidence"}, "candidate")
-        if cand["kind"] not in {"anchor", "unresolved"} or not isinstance(cand["use"], str):
+        if cand["kind"] not in {"anchor", "alternative", "anchor_negative", "unresolved"} or not isinstance(cand["use"], str):
             raise ProposalError("candidate")
         if not isinstance(cand["evidence"], list) or not cand["evidence"]:
             raise ProposalError("candidate")
         evidence = [
             _validate_evidence(e, material=material, target_keys=target_keys) for e in cand["evidence"]
         ]
-        if not any(e["kind"] == "support" for e in evidence):
+        support = {e["seq"] for e in evidence if e["kind"] == "support"}
+        objects = [e for e in evidence if e["kind"] == "object"]
+        if not support or any(e["for_seq"] not in support for e in objects):
             raise ProposalError("candidate")
-        if cand["kind"] == "anchor" and not any(e["kind"] == "object" for e in evidence):
+        if cand["kind"] == "anchor" and not objects:
             raise ProposalError("candidate")
         candidates.append({"kind": cand["kind"], "use": cand["use"].strip(), "evidence": evidence})
     return {"base_version": obj["base_version"], "changes": changes, "candidates": candidates}

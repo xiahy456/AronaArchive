@@ -413,7 +413,7 @@ def build_judge_user_payload(case: EvalCase, planned: PlannedReply) -> str:
     return (
         "【评测条件】\n"
         "- 通道：面对面 direct（桌面端在线，QQ 未连接）\n"
-        "- 关系 stance：恋人（关系阶段只提供口吻、性格与语气锚定；本评测不检索记忆，状态块为空）\n"
+        "- 关系 stance：恋人（关系阶段提供口吻、性格与关系边界；本次未提供语气锚定，不检索记忆，状态块为空）\n"
         "- 历史对话：无（独立单轮）\n"
         "- 长期记忆：不检索；知识库 RAG：不检索\n"
         "- Planner：单次普通 Planner 调用（含共享硬性约束）\n"

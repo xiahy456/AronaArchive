@@ -23,8 +23,8 @@
    - **[第 2.5 阶段：Style 模型思考开关与调用日志](02.5-style-thinking-logging.md)**：新增默认开启的 `style.thinking`，验证独立远端调用、主日志响应和 `llm-style.log` 明细。已正式签收。
 3. [明确反馈的自动学习](03-explicit-feedback.md)：自动识别并发布长期要求，另提供手动迁移 Memory V2 旧语言偏好的工具。已实现，见[离线记录](03-explicit-feedback-offline.md)、[远端探针](03-explicit-feedback-remote.md)、[分阶段测试矩阵](phase-test-matrix.md)、[真实 API 对照评估](03-real-api-comparison.md)和[人工盲评说明](03-human-blind-review.md)。已正式签收（2026-12-31）。固定 `deepseek-flash` 条件对照与 40 组人工盲评完成（37 平 3 组 C 胜）；提取三项经负责人复核澄清，旧状态冲突消解列为后续待办。
 4. [长期观察、持续修订与滑动复核](04-long-term-learning.md)：首次学习范围、固定高水位回填、日常观察、周/月抽样、查源、核验、自动发布及撤回重审。**已正式签收（2027-01-01）。** [真实自动发布正例的 18 组](04-long-term-learning-remote.md#正例的人工评阅结果)和[原 Planner/Thought 对照的 40 组](04-long-term-learning-remote.md#人工评阅结果)分别完成人工评阅，两批均合格；新批 18 组由评阅者确认全部通过。见[离线最终补验](04-long-term-learning-offline.md#最终补验与修复2027-01-01)和[远端最终补验](04-long-term-learning-remote.md#最终补验与共用回归)。
-5. [个性化语气锚定](05-tone-anchors.md)（设计阶段）：当前阶段的手写锚定仅供首次初始化，后续由库内版本独立维护。清空、重置、换阶段和改动 Markdown 都不触发重新导入。
-6. [长期运行评测与调整](06-evaluation.md)：按时间回放、盲评、故障演练，分别验证习惯正文与语气锚定的收敛性。
+5. [个性化语气锚定](05-tone-anchors.md)：**已正式签收（2027-01-02）。** Style v6 在首次使用时导入当前关系的手写示例，之后 Planner 只读取库内已核验版本。清空、重置、换阶段和改动 Markdown 都不触发重新导入。[40 组人工盲评](05-tone-anchors-remote.md#40-组人工盲评)全部判平、两侧均符合预期；稳定语气收益留待真实使用长期验证。见[离线验收](05-tone-anchors-offline.md)和[签收决定及已知限制](05-tone-anchors-remote.md#正式签收与长期跟踪)。
+6. [长期运行评测与调整](06-evaluation.md)：**已正式签收（2027-01-02）。** 签收范围为已发现的缺陷修复与定向复测，沿用前序签收证据。习惯正文与语气锚定的收敛假设均暂不判定；见[正式签收记录](06-evaluation-report.md#正式签收)。
 
 **每个阶段结束都要执行[共用测试与验收规范](testing.md)及本阶段的专项测试。** 离线和远端测试分别运行、分别报告，所有运行产物写入仓库 `.temp/` 下的隔离目录。远端测试使用 `backend/config.yaml` 中各模块自己的真实 API，按覆盖情况和结果稳定性追加测试，不设 API 成本上限。
 

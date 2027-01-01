@@ -34,7 +34,7 @@ from .feedback import (
     validate_proposal,
     validate_verify,
 )
-from .prompts import FEEDBACK_SYSTEM, VERIFY_SYSTEM, feedback_user, verify_user
+from .prompts import FEEDBACK_SYSTEM, feedback_user, verify_system, verify_user
 from .schema import Change, ChangeSet, EvidenceRef
 
 logger = logging.getLogger(__name__)
@@ -209,7 +209,6 @@ class StyleLearner:
                 await asyncio.to_thread(self.store.complete_feedback_noop, job_id, "no_change", source_change=material["change_id"])
                 return
             await asyncio.to_thread(self.store.check_source_change, material["change_id"])
-            extra_system = ""
             proposal = proposal_for_verify(resolved)
             verify_payload = verify_user(
                 base_version=material["base_version"],
@@ -223,7 +222,7 @@ class StyleLearner:
             )
             checked = await self.client.complete(
                 task="explicit_verify",
-                system=VERIFY_SYSTEM + extra_system,
+                system=verify_system(),
                 user=verify_payload,
                 max_tokens=1024,
                 batch=batch_id,

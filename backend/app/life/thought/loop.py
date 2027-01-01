@@ -204,7 +204,7 @@ async def _think(
     system = build_thought_system(**options)
     if await stale():
         return ""
-    with thought_style_stats(ctx.style):
+    with thought_style_stats(ctx.style, hop=1, stage=options.get("stage", "")):
         raw = await _invoke(caller, sources.text, system=system)
     if await stale():
         return ""
@@ -213,7 +213,7 @@ async def _think(
         logger.info("thought parse failed")
         return "failed"
     if _needs_second_hop(parsed):
-        with thought_style_stats(ctx.style):
+        with thought_style_stats(ctx.style, hop=2, stage=options.get("stage", "")):
             second_raw = await _invoke(
                 caller,
                 _second_user(sources.text, parsed, ctx, now),

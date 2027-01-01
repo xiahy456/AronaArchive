@@ -312,7 +312,7 @@ def main() -> None:
         assert "个性化补丁" not in prompt
         assert "没有额外称呼或说话习惯" not in prompt
         assert "不要自造昵称" not in prompt
-    assert "不说教、不长篇、不列点、不做分析报告" in select_planner_system(renderer_enabled=True)
+    assert "话不必多：日常对话两三句就够。" in select_planner_system(renderer_enabled=True)
     friend = select_planner_system(renderer_enabled=True, stage="朋友")
     lover = select_planner_system(renderer_enabled=True, stage="恋人")
     assert "助手与朋友" in friend
@@ -362,14 +362,14 @@ def main() -> None:
     assert f"【老师当前情况】\n- {preference}" in state_msg
     for banned in (legacy_marker, "个性化补丁", "没有额外称呼或说话习惯"):
         assert banned not in state_msg
-    state_args = Orchestrator._stance_args(
+    stage = Orchestrator._committed_stage(
         SimpleNamespace(
             stance=SimpleNamespace(
                 committed_stage="挚友", personal_patch=legacy_marker
             )
         )
     )
-    assert state_args == {"stage": "挚友"} and "patch" not in state_args
+    assert stage == "挚友"
     for banned in ("个性化补丁", "没有额外称呼或说话习惯"):
         assert banned not in user_msg
         assert banned not in PLANNER_SYSTEM_BASE

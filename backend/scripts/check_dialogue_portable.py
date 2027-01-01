@@ -23,8 +23,10 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 import yaml
@@ -166,6 +168,20 @@ def exercise(pkg):
     call("scripts/migrate_style_preferences.py", "--help")
     call("-c", SMOKE, server=True)
     assert (memory / "style.db").is_file() and (memory / "style-owner.json").is_file()
+    if os.environ.get("ARONA_STYLE_STAGE") == "05":
+        style = "scripts/maintain_style.py"
+        status = call(style, "status")
+        metadata = json.loads(status[status.index("{"):])
+        original = metadata["anchors"]
+        assert (original["usage"], original["first_stage"], original["seed_count"], original["compatible"]) == (
+            "seeded", "挚友", 6, 6,
+        )
+        call(style, "anchors", "clear", "--base-version", str(original["head"]), "--reason", "打包测试", "--apply",
+             stdin=f'CLEAR ANCHORS {metadata["high"]} {original["head"]}\n')
+        call("-c", SMOKE, server=True)
+        with closing(sqlite3.connect(memory / "style.db")) as db:
+            assert db.execute("""SELECT m.seed_version,p.count FROM anchor_meta m
+                                 JOIN anchor_publications p ON p.version=m.head""").fetchone() == (original["seed_version"], 0)
     target.rename(pkg / "fresh.db")
     remove_style_files()
     raw = json.dumps(

@@ -67,7 +67,7 @@ def generation_prompts():
     assert "可以经常使用" in old and "旧状态、回忆" not in old
     managed = build_planner_system_base(stage="朋友", has_style=False, style_managed=True)
     assert "【老师当前情况】中的处境、生活事实和生活喜好" in managed
-    assert "旧状态、回忆、阿洛娜以前的台词和口吻示例" in managed
+    assert "旧状态、回忆和阿洛娜以前的台词都不能自行建立或恢复一项表达约定。" in managed
     assert "整段都省略" in managed and RULES not in managed
     styled = build_planner_system_base(stage="朋友", has_style=True, style_managed=True)
     assert RULES in styled and "整段都省略" in styled

@@ -62,15 +62,16 @@ def _day_text(*snippets: str) -> str:
 def test_prompt_order() -> None:
     print("== prompt section order ==")
     text = build_planner_system_base(stage=STAGE_STEADY)
-    for title in ("## 身份", "## 口吻", "## 性格", "## 语气锚定", "## 边界"):
+    for title in ("## 身份", "## 口吻", "## 性格", "## 边界"):
         if title not in text:
             _fail(f"missing {title}")
     order = [
         text.index(t)
-        for t in ("## 身份", "## 口吻", "## 性格", "## 语气锚定", "## 边界")
+        for t in ("## 身份", "## 口吻", "## 性格", "## 边界")
     ]
     if order != sorted(order):
         _fail(f"section order wrong: {order}")
+    assert "语气锚定" not in text
     thought = build_thought_system(stage=STAGE_FRIEND)
     if "## 语气锚定" in thought:
         _fail("thought prompt should omit tone anchors")
@@ -584,17 +585,16 @@ def test_apply_day_duplicate_date() -> None:
         _fail("duplicate date must leave state unchanged")
 
 
-def test_default_steady_matches_old_voice() -> None:
-    print("== default steady keeps old voice lines ==")
+def test_default_steady_keeps_voice_without_examples() -> None:
+    print("== default steady keeps personality and voice without examples ==")
     text = select_planner_system(renderer_enabled=True)
     for needle in (
         "亲密语境下害羞、撒娇",
         "对老师有喜欢的情感",
-        "我等您很久啦",
-        "不要理阿洛娜了",
     ):
         if needle not in text:
             _fail(f"missing steady line: {needle}")
+    assert "我等您很久啦" not in text and "不要理阿洛娜了" not in text
 
 
 def main() -> None:
@@ -608,7 +608,7 @@ def main() -> None:
     test_store_legacy_migration()
     test_review_day_branches()
     test_apply_day_duplicate_date()
-    test_default_steady_matches_old_voice()
+    test_default_steady_keeps_voice_without_examples()
     print("OK")
 
 

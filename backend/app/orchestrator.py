@@ -88,7 +88,8 @@ from .planner import DEFAULT_EMOTION, IntentCard, PlannerClient
 from .planner.prompts import TurnContext, fold_turn_context
 from .planner.schema import resolve_life_action
 from .style.inject import failure_code
-from .style.schema import EMPTY, StyleSnapshot
+from .stance.stance_schema import DEFAULT_STAGE, normalize_stage
+from .style.schema import PlannerSnapshot
 from .style.service import StyleService
 from .proactive import (
     HISTORY_USER_MARKER,
@@ -179,7 +180,7 @@ class Orchestrator:
             config.planner, renderer_enabled=config.model.enabled
         )
         self.relationship = relationship
-        self.stance = None
+        self._stance = None
         self.life: Any = None
         self.life_journal: Any = None
         self.arona_memory: Any = None
@@ -205,6 +206,30 @@ class Orchestrator:
             "local_route_count": 0,
             "dual_route_count": 0,
         }
+
+    @property
+    def stance(self):
+        return self._stance
+
+    @stance.setter
+    def stance(self, value):
+        self._stance = value
+        self.style.set_stage(self._committed_stage())
+
+    def _committed_stage(self) -> str:
+        return normalize_stage(getattr(self.stance, "committed_stage", DEFAULT_STAGE))
+
+    async def _planning_style(self):
+        stage = self._committed_stage()
+        if not self.planner.enabled:
+            return stage, PlannerSnapshot(await self.style.read())
+        snapshot = await self.style.read_for_planner(stage)
+        if stage != self._committed_stage():
+            stage = self._committed_stage()
+            snapshot = await self.style.read_for_planner(stage)
+            if stage != self._committed_stage():
+                return self._committed_stage(), PlannerSnapshot(snapshot.habits)
+        return stage, snapshot
 
     def begin_dialogue_turn(self, session_id: str = "") -> int:
         memory_v2 = self.memory_v2
@@ -421,10 +446,12 @@ class Orchestrator:
         record: DialogueRound,
         session_id: str,
         style_guard: str = "",
+        still_current: Callable[[], bool] | None = None,
     ) -> str:
         """返回真实送达的文字，逐段记录 QQ 的成功前缀。"""
         if record.epoch != self.conversations.epoch:
             return ""
+        changes = self.conversations.changes
         payload = msg_chat_response(
             items,
             context_used=context_used,
@@ -440,7 +467,7 @@ class Orchestrator:
                 logger.info("outbound undelivered method=message reason=empty_items")
             else:
                 from .napcat.link import SegmentRecorder
-                recorder = SegmentRecorder(self.conversations, record, session_id, self.conversations.changes,
+                recorder = SegmentRecorder(self.conversations, record, session_id, changes,
                                            self.style, style_guard)
                 outcome = await link.send_items(items, recorder=recorder)
                 sent = list(outcome.sent)
@@ -457,6 +484,10 @@ class Orchestrator:
             return stored_content(sent, method="message")
         if not client_online:
             logger.info("outbound undelivered method=direct reason=client_offline")
+            return ""
+        if (not await self.style.valid(style_guard) or record.epoch != self.conversations.epoch
+                or changes != self.conversations.changes
+                or still_current is not None and not still_current()):
             return ""
         await send(payload)
         spoken = stored_content(items, method="direct")
@@ -714,7 +745,7 @@ class Orchestrator:
             len(planner_history),
         )
 
-        snapshot = await self.style.read()
+        stage, snapshot = await self._planning_style()
         if turn_context and turn_context.carry_guard and turn_context.carry_guard != snapshot.guard:
             # 图片解析、检索期间也可能发生撤回。只丢弃旧草稿，保留真实收发前缀。
             turn_context = TurnContext(inputs=turn_context.inputs, sent=turn_context.sent)
@@ -744,9 +775,11 @@ class Orchestrator:
                 teacher_method=inbound_method,
                 channels_block=self._channels_block(client_online=client_online),
                 turn_context=turn_context,
-                style_block=snapshot.block,
+                style_block=snapshot.habits.block,
+                style_version=snapshot.habits.version,
+                anchors=snapshot.anchors,
                 style_managed=bool(getattr(getattr(self.config, "style", None), "enabled", False)),
-                **self._stance_args(),
+                stage=stage,
             )
             logger.info(
                 "planner session=%s ok=%s latency=%.3fs",
@@ -1404,8 +1437,8 @@ class Orchestrator:
             kind,
         )
 
-        snapshot = await self.style.read()
-        if motive_guard and motive_guard != snapshot.guard:
+        stage, snapshot = await self._planning_style()
+        if motive_guard and (motive_guard != snapshot.habits.guard or not await self.style.valid(motive_guard)):
             reset_trace()
             return "declined"
         use_dual = self.planner.enabled
@@ -1433,9 +1466,11 @@ class Orchestrator:
                 day_block=self._day_block(),
                 channels_block=self._channels_block(client_online=client_online),
                 motive_block=motive,
-                style_block=snapshot.block,
+                style_block=snapshot.habits.block,
+                style_version=snapshot.habits.version,
+                anchors=snapshot.anchors,
                 style_managed=bool(getattr(getattr(self.config, "style", None), "enabled", False)),
-                **self._stance_args(),
+                stage=stage,
             )
             logger.info(
                 "initiate planner session=%s kind=%s ok=%s latency=%.3fs",
@@ -1539,6 +1574,9 @@ class Orchestrator:
         )
         latency = time.perf_counter() - start
         if not items:
+            if context_used == "stale_context":
+                reset_trace()
+                return "declined"
             logger.warning(
                 "initiate empty response session=%s kind=%s", session_id, kind
             )
@@ -1638,7 +1676,7 @@ class Orchestrator:
         memory_block: str = "",
         inbound_method: str = "direct",
         turn_context: TurnContext | None = None,
-        snapshot: StyleSnapshot = EMPTY,
+        snapshot: PlannerSnapshot = PlannerSnapshot(),
         initiative: bool = False,
     ) -> tuple[list[DraftItem] | None, str]:
         """Build the spoken items: renderer per sentence, local GGUF, or planner draft.
@@ -1647,7 +1685,7 @@ class Orchestrator:
         and the planner produced no intent.
         """
         parts = list(context_parts)
-        if snapshot.block and not await self.style.valid(snapshot.guard):
+        if snapshot.guard and not await self.style.valid(snapshot.guard):
             return None, "stale_context"
         renderer_on = self.config.model.enabled
         label = "initiate" if kind is not None else "chat"
@@ -1689,6 +1727,8 @@ class Orchestrator:
             items = list(intent.items)
             if has_text(items):
                 items = await self._render_draft_items(session_id, items, snapshot=snapshot)
+                if not await self.style.valid(snapshot.guard):
+                    return None, "stale_context"
                 parts.append("renderer")
                 mode = "renderer"
             else:
@@ -1722,7 +1762,7 @@ class Orchestrator:
         messages = build_messages(
             self.config,
             user_text=fold_turn_context(user_text, turn_context),
-            style_block=snapshot.block,
+            style_block=snapshot.habits.block,
             initiative=initiative,
             history=history,
             memories=memories,
@@ -1734,8 +1774,8 @@ class Orchestrator:
             teacher_method=None if kind is not None else inbound_method,
         )
         update_trace(renderer_prompt=messages)
-        if snapshot.block:
-            log_style_input("renderer", snapshot.block, version=snapshot.version)
+        if snapshot.habits.block:
+            log_style_input("renderer", snapshot.habits.block, version=snapshot.habits.version)
         context_used = "+".join(parts) if parts else "none"
         system_chars = len(messages[0]["content"]) if messages else 0
         if kind is None:
@@ -1762,7 +1802,7 @@ class Orchestrator:
         try:
             full = await asyncio.to_thread(self.model.generate, messages, self.config)
         except Exception as exc:
-            if not snapshot.block:
+            if not snapshot.habits.block:
                 raise
             logger.warning("本地习惯请求失败，保留原版：%s", failure_code(exc))
             return None, "local_failed"
@@ -1792,7 +1832,7 @@ class Orchestrator:
         self,
         session_id: str,
         source: list[DraftItem],
-        *, snapshot: StyleSnapshot = EMPTY,
+        *, snapshot: PlannerSnapshot = PlannerSnapshot(),
     ) -> list[DraftItem]:
         """Rewrite every spoken sentence through the renderer; faces pass through."""
         out: list[DraftItem] = []
@@ -1805,7 +1845,9 @@ class Orchestrator:
                 continue
             if not await self.style.valid(snapshot.guard):
                 return []
-            messages = build_renderer_messages(self.config, draft=item.value, has_style=bool(snapshot.block))
+            messages = build_renderer_messages(
+                self.config, draft=item.value, has_style=bool(snapshot.habits.block or snapshot.anchors.block),
+            )
             prompts.append(messages)
             try:
                 text = (await asyncio.to_thread(self.model.generate, messages, self.config)).strip()
@@ -1849,12 +1891,6 @@ class Orchestrator:
         climate = decision.climate if decision is not None else "steady"
         user_act = decision.user_act if decision is not None else "other"
         self.relationship.on_arona_action(action, climate, user_act)  # type: ignore[arg-type]
-
-    def _stance_args(self) -> dict[str, str]:
-        stance = getattr(self, "stance", None)
-        if stance is None:
-            return {}
-        return {"stage": str(getattr(stance, "committed_stage", "") or "")}
 
     def _climate_block(self, decision: Decision | None) -> str:
         if decision is None:

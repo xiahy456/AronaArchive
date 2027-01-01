@@ -183,13 +183,13 @@ def source_context_contract():
             "examined": ["topic"],
             "matches": [{
                 "topic": "topic", "relation": "support", "explicit": True,
-                "seq": 2, "revision": 1, "part": None,
+                "ref": "2",
                 "quote": "老师要求", "context": context,
             }],
         }
 
     valid = result([{
-        "seq": 1, "revision": 1, "part": None,
+        "ref": "1",
         "quote": "好呀", "kind": "object",
     }])
     checked = validate_source_result(
@@ -210,7 +210,7 @@ def source_context_contract():
             raise AssertionError("跨 epoch 或收发不明的台词不能作为明确评价对象")
 
     invalid_role = result([{
-        "seq": 2, "revision": 1, "part": None,
+        "ref": "2",
         "quote": "老师要求", "kind": "object",
     }])
     try:
@@ -226,7 +226,7 @@ def source_context_contract():
         raise AssertionError("老师行不能作为 source context object")
 
     invalid_order = result([{
-        "seq": 3, "revision": 1, "part": None,
+        "ref": "3",
         "quote": "晚些时候", "kind": "object",
     }])
     try:
@@ -242,7 +242,7 @@ def source_context_contract():
         raise AssertionError("目标之后的阿洛娜台词不能作为 object")
 
     invalid_context_role = result([{
-        "seq": 4, "revision": 1, "part": None,
+        "ref": "4",
         "quote": "系统语境", "kind": "context",
     }])
     try:

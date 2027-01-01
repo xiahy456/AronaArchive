@@ -32,6 +32,7 @@
 /backend/config.yaml
 /backend/dist/
 /backend/eval/
+/backend/temp/
 
 # models
 /models/**

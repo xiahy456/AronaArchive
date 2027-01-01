@@ -59,6 +59,26 @@ def arguments(argv):
     show.add_argument("--evidence", action="store_true")
     diff = sub.add_parser("diff")
     diff.add_argument("versions", type=int, nargs=2)
+    anchors = sub.add_parser("anchors").add_subparsers(dest="anchor_command", required=True)
+    anchors.add_parser("list", help="首次读取空列表也会记录为已使用").add_argument("--all", action="store_true")
+    show_anchor = anchors.add_parser("show")
+    show_anchor.add_argument("id", type=int)
+    show_anchor.add_argument("--evidence", action="store_true")
+    anchors.add_parser("diff").add_argument("versions", type=int, nargs=2)
+    anchors.add_parser("jobs").add_argument("--failed", action="store_true")
+    for op in ("add", "edit", "disable", "delete", "clear", "restore", "retry"):
+        cmd = anchors.add_parser(op)
+        cmd.add_argument("--apply", action="store_true")
+        if op not in {"add", "clear"}:
+            cmd.add_argument("id", type=int)
+        if op != "retry":
+            cmd.add_argument("--base-version", required=True, type=int)
+        if op in {"edit", "disable", "delete"}:
+            cmd.add_argument("--revision", required=True, type=int)
+        if op in {"add", "edit"}:
+            cmd.add_argument("--file", required=True)
+        elif op != "retry":
+            cmd.add_argument("--reason", required=True)
     for op in ("init", "add", "edit", "merge", "disable", "restore", "pause", "resume", "reset"):
         cmd = sub.add_parser(op)
         cmd.add_argument("--apply", action="store_true")
@@ -76,6 +96,72 @@ def arguments(argv):
 def diff(store, before, after):
     a, b = store.list(before), store.list(after)
     display({k: [a.get(k), b.get(k)] for k in sorted(a.keys() | b.keys()) if a.get(k) != b.get(k)})
+
+
+def maintain_anchors(store, args, m):
+    from app.style.anchor_store import maintenance_reason, stage_list
+    from app.style.inject import anchor_line
+
+    anchors = store.anchors
+    op = args.anchor_command
+    if op == "list":
+        if anchors.status()["usage"] == "unused":
+            print("此读取将资料记为已使用，之后不会自动导入静态例句。")
+        rows = anchors.listing()
+        display(list(rows.values()) if not args.all else anchors.all_revisions())
+        return 0
+    if op == "show":
+        display(anchors.show(args.id, args.evidence))
+        return 0
+    if op == "diff":
+        before, after = args.versions
+        left, right = anchors.listing(before), anchors.listing(after)
+        display({key: [left.get(key), right.get(key)] for key in sorted(left.keys() | right.keys())
+                 if left.get(key) != right.get(key)})
+        return 0
+    if op == "jobs":
+        display(anchors.jobs(args.failed))
+        return 0
+    if op == "retry":
+        if args.apply:
+            anchors.retry(args.id)
+        print("已重新排队" if args.apply else "仅预览，未重新排队")
+        return 0
+    status = anchors.status()
+    if status["head"] != args.base_version:
+        raise ValueError("锚定版本已变化，请重新预览")
+    draft = None
+    reason = getattr(args, "reason", None)
+    if op in {"add", "edit"}:
+        raw = json.loads(sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict) or raw.keys() != {"scene", "utterance", "stages", "reason"}:
+            raise ValueError("锚定文件须含 scene、utterance、stages、reason")
+        reason = raw.pop("reason")
+        anchor_line(raw["scene"], raw["utterance"])
+        if not stage_list(raw["stages"]):
+            raise ValueError("至少指定一个适用关系")
+        draft = raw
+    reason = maintenance_reason(reason)
+    display(dict(operation=op, base=args.base_version, target=getattr(args, "id", None),
+                 revision=getattr(args, "revision", None), reason=reason, high=m["high"], draft=draft))
+    if op == "restore":
+        target = anchors.listing(args.id)
+        display(dict(target_version=args.id, entries=list(target.values())))
+    if not args.apply:
+        print("仅预览，未应用操作")
+        return 0
+    if op in {"clear", "delete", "restore"}:
+        confirmation = f"{op.upper()} ANCHORS {m['high']} {args.base_version}"
+        if input(f"输入 {confirmation} 确认：").strip() != confirmation:
+            return 1
+    version = anchors.maintain(op, high=m["high"], base=args.base_version, target=getattr(args, "id", None),
+                               revision=getattr(args, "revision", None), draft=draft,
+                               expected_generation=m["generation"], expected_serial=status["serial"],
+                               expected_habit_version=m["head"], reason=reason)
+    print("锚定版本", version)
+    if op in {"add", "edit"}:
+        print("已保存待核，独立 Style API 核验通过后才注入。")
+    return 0
 
 
 def main(argv=None):
@@ -124,7 +210,15 @@ def main(argv=None):
         head = m["head"]
         print(f"库号={m['db_id']}，版本={head}，代次={m['generation']}，最高提交号={m['high']}")
         if op in {"status", "init"}:
-            display(dict(m, feedback=store.feedback_status(), learning=store.learning_status()))
+            from app.style.anchor_store import AnchorConflict
+
+            try:
+                anchor_status = store.anchors.status()
+            except AnchorConflict:
+                anchor_status = {"error": "锚定恢复标记或资料无法核对"}
+            display(dict(m, feedback=store.feedback_status(), learning=store.learning_status(), anchors=anchor_status))
+        elif op == "anchors":
+            return maintain_anchors(store, args, m)
         elif op == "jobs":
             display(store.learning_jobs(failed_only=args.failed))
         elif op == "retry":
@@ -151,15 +245,17 @@ def main(argv=None):
         elif op == "diff":
             diff(store, *args.versions)
         elif op == "reset":
+            anchor_status = store.anchors.status()
             print(
-                f"将移除 {len(store.list())} 条习惯及全部修订、依据和候选，保留原始对话和 Memory V2。外部备份请另行处理。"
+                f"将移除 {len(store.list())} 条习惯及 {anchor_status['count']} 条锚定的全部修订、依据和候选；"
+                "保留首次使用标记、原始对话和 Memory V2。外部备份请另行处理。"
             )
             if apply:
                 confirmation = f"RESET {m['db_id']} {m['high']}"
                 if input(f"不可逆。输入 {confirmation} 确认：").strip() != confirmation:
                     return 1
                 require_stopped(cfg)
-                store.reset(m)
+                store.reset(m, anchor_serial=anchor_status["serial"])
                 print("已重置")
         elif op in {"pause", "resume"}:
             print("暂停自动发布" if op == "pause" else "恢复自动发布")

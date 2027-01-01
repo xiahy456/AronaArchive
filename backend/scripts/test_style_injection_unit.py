@@ -181,7 +181,8 @@ async def clients(root):
     events = style_events(logs, "planner")
     assert len(events) == len(calls) * 2
     for call, injection, result in zip(calls, events[::2], events[1::2]):
-        assert injection["habits"] == 3 and injection["chars"] == len(SNAP.block) and "call_id" not in injection
+        assert injection["habits"] == 3 and injection["chars"] == len(SNAP.block)
+        assert injection["call_id"] == call["call_id"] and injection["anchors"] == 0
         assert call["call_id"] == result["call_id"] and float(call["elapsed_ms"]) == result["elapsed_ms"]
         if "error" in call:
             assert result["status"] == "error" and result["reason"] == "valueerror"
@@ -309,7 +310,9 @@ async def planner_rounds(root):
             assert all(x not in body for x in SENTINELS) and RULES not in system["content"]
             assert (HEADER in body) == (index == 8)
     events = style_events(logs, "planner")
-    assert len(events) == 8 and [row["call_id"] for row in events if "call_id" in row] == [c["call_id"] for c in calls[1:5]]
+    assert len(events) == 12
+    assert [row["call_id"] for row in events if "habits" in row] == [c["call_id"] for c in calls]
+    assert [row["call_id"] for row in events if "habits" not in row] == [c["call_id"] for c in calls[1:5]]
     main = (logs / "arona-backend.log").read_text(encoding="utf8")
     assert any("chat done" in line and f"response='{ANSWER}7'" in line for line in main.splitlines())
     assert any("initiate done" in line and f"response='{ANSWER}5'" in line for line in main.splitlines())
@@ -370,7 +373,7 @@ async def failures(root):
     thought = logged_calls(logs, "thought")
     assert len(thought) == 1 and thought[0]["error"] == "HTTP 401" and thought[0]["prompt"] == seen[5]["messages"]
     assert not style_events(logs, "thought") and "trace_id" not in thought[0]
-    results = [row for row in style_events(logs, "planner") if "call_id" in row]
+    results = [row for row in style_events(logs, "planner") if "habits" not in row]
     assert [row["call_id"] for row in results] == [call["call_id"] for call in calls]
     assert results[0]["status"] == "cancelled" and results[1]["http_status"] == 400
     assert results[4]["status"] == "error" and results[4]["reason"] == "missing_response"
@@ -442,8 +445,13 @@ async def hops(root):
     assert [call["reasoning"] for call in calls] == [PRIVATE + "1", "(none)"] * len(STAGES)
     assert all("trace_id" not in c for c in calls)
     events = style_events(logs, "thought")
-    assert [row["version"] for row in events if "habits" in row] == [1, 1, 2] * len(STAGES)
-    finished = [row for row in events if "call_id" in row]
+    inputs = [row for row in events if "habits" in row]
+    assert [row["version"] for row in inputs] == [1, 1] * len(STAGES)
+    assert [row["hop"] for row in inputs] == [1, 2] * len(STAGES)
+    assert [row["stage"] for row in inputs] == [stage for stage in STAGES for _ in range(2)]
+    assert [row["call_id"] for row in inputs] == [c["call_id"] for c in calls]
+    assert all(row["anchors"] == 0 for row in inputs)
+    finished = [row for row in events if "habits" not in row]
     assert [row["call_id"] for row in finished] == [c["call_id"] for c in calls]
     assert all(row["total_tokens"] == 532 and row["status"] == "ok" for row in finished)
 

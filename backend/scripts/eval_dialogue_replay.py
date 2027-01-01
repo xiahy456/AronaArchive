@@ -31,6 +31,7 @@ from dialogue_comparison import NOW, ROOT, fixtures, paired_windows
 
 sys.path.insert(0, str(ROOT))
 from app.config import BACKEND_DIR, load_config
+from app.logging_utils import configure_logging, shutdown_logging
 from app.memory_v2 import MemoryV2
 from app.planner.client import PlannerClient
 from app.planner.prompts import build_planner_user_message
@@ -81,6 +82,8 @@ def cases():
 async def run(root):
     assert BACKEND_DIR == ROOT and (ROOT / "config.yaml").is_file()
     cfg = load_config(ROOT / "config.yaml").model_copy(deep=True)
+    cfg.logging.dir = str(root / "logs")
+    configure_logging(cfg)
     planner = PlannerClient(cfg.planner, renderer_enabled=False)
     assert planner.enabled
     cfg.memory_v2.events.vector_enabled = False
@@ -155,4 +158,7 @@ async def run(root):
 
 
 if __name__ == "__main__":
-    asyncio.run(run(Path(os.environ["ARONA_CHECK_DIR"])))
+    try:
+        asyncio.run(run(Path(os.environ["ARONA_CHECK_DIR"])))
+    finally:
+        shutdown_logging()
