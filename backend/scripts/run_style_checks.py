@@ -38,6 +38,21 @@ STAGE03_TESTS = {
     "test_style_memory_v2_unit.py",
 }
 
+STAGE04_DRILLS = {
+    "test_style_learning_faults_unit.py",
+    "test_style_learning_cleanup_unit.py",
+    "test_style_learning_backfill_unit.py",
+}
+
+STAGE04_TESTS = {
+        "test_style_learning_upgrade_unit.py",
+        "test_style_learning_scope_unit.py",
+        "test_style_learning_prompt_unit.py",
+        "test_style_learning_schedule_unit.py",
+        "test_style_learning_cycle_unit.py",
+        "test_style_learning_recall_unit.py",
+}
+
 
 def modes(stage: str) -> dict[str, list[str]]:
     offline = [
@@ -49,7 +64,9 @@ def modes(stage: str) -> dict[str, list[str]]:
             for p in (ROOT / "scripts").glob(pattern)
             if p.name not in OFFLINE
             and not (stage == "02" and p.name == "test_style_client_unit.py")
-            and not (stage != "03" and p.name in STAGE03_TESTS)
+            and not (stage not in {"03", "04"} and p.name in STAGE03_TESTS)
+            and not (stage not in {"03", "04"} and p.name in STAGE04_TESTS)
+            and not (stage != "04" and p.name in STAGE04_DRILLS)
         ),
     ]
     remote = [*REMOTE, "eval_style_pairs.py", "eval_style_thought.py", "eval_style_replay.py"]
@@ -59,6 +76,18 @@ def modes(stage: str) -> dict[str, list[str]]:
         for name in (
             "eval_style_feedback.py", "eval_style_migration.py", "eval_style_memory_v2.py",
             "eval_style_feedback_compare.py",
+        ):
+            if (ROOT / "scripts" / name).is_file():
+                remote.append(name)
+    if stage == "04":
+        for name in (
+            "eval_style_thinking.py",
+            "eval_style_long_term.py",
+            "eval_style_long_term_backfill.py",
+            "eval_style_long_term_pairs.py",
+            "eval_style_long_term_compare.py",
+            "eval_style_long_term_publish.py",
+            "eval_style_long_term_boundaries.py",
         ):
             if (ROOT / "scripts" / name).is_file():
                 remote.append(name)
@@ -86,6 +115,8 @@ def main():
     parser.add_argument("--only", nargs="+")
     parser.add_argument("--holdout", action="store_true", help="仅生成角色一致性追加样本")
     args = parser.parse_args()
+    if args.stage == "04" and args.mode == "blind":
+        parser.error("第四阶段使用 build_style_path_review.py --source-run-id <运行编号> 生成明评表")
     modes_for_stage = modes(args.stage)
     try:
         dest = location(args.run_id, args.mode, args.stage)
@@ -104,9 +135,8 @@ def main():
     pairs = None
     if args.mode == "blind":
         try:
-            pairs = location(args.source_run_id, "remote", args.stage) / (
-                (args.pairs_source or "eval_style_pairs") if args.stage == "03" else "eval_style_pairs"
-            )
+            pair_name = (args.pairs_source or "eval_style_pairs") if args.stage == "03" else "eval_style_pairs"
+            pairs = location(args.source_run_id, "remote", args.stage) / pair_name
         except ValueError as exc:
             parser.error(str(exc))
         if not (pairs / "results.jsonl").exists():

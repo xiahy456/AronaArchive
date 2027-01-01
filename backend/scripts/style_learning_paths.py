@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LEARNING_ROOT = ROOT.parent / ".temp" / "style-learning"
-STAGES = ("02", "02.5", "03")
+STAGES = ("02", "02.5", "03", "04")
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -51,11 +51,11 @@ def stage_location(run_id: str, mode: str, stage: str | None = None) -> Path:
     if not valid_run_id(mode):
         raise ValueError("非法模式")
     base = stage_base(chosen)
-    if chosen in {"02.5", "03"} and mode in {"baseline", "renderer", "portable"}:
+    if chosen in {"02.5", "03", "04"} and mode in {"baseline", "renderer", "portable"}:
         path = base / run_id / "offline" / mode
     elif chosen == "02.5" and mode == "blind":
         path = base / run_id / "remote" / mode
-    elif chosen == "03" and mode in {"offline", "remote", "blind"}:
+    elif chosen in {"03", "04"} and mode in {"offline", "remote", "blind"}:
         path = base / run_id / ("offline" if mode == "offline" else "remote")
     else:
         path = base / run_id / mode

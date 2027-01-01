@@ -409,6 +409,7 @@ def main() -> None:
     assert "【输出前自检】" in motive_msg
     assert "【阿洛娜想到的事情】\n老师还在吗" in motive_msg
     assert "不是一条等着回应的老师消息" in motive_msg
+    assert "没有被实际提供的图片、截图或物件细节" in motive_msg
     assert "【对话状态】" in motive_msg
     assert "老师最近没有新消息" in motive_msg
     assert "【阿洛娜此刻】是你开口前的活动，不是旁白" in motive_msg

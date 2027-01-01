@@ -33,6 +33,16 @@ conda activate shittim-chest   # 或你的后端环境
 
 `python scripts/eval_style_tone.py --run-id tone04` 是单独的 30 个恋人 Planner 语气对照（A 原提示词 / B 新提示词加无关习惯 / C 新提示词加对应习惯；无 Renderer、独立思考循环、记忆和知识库；开启 Planner 自身 thinking 并保留响应中的 `reasoning_content`）。需要先设置 `ARONA_CHECK_DIR` 指向本阶段隔离根目录；使用本机 `planner` 配置，不写真实日志，结果位于 `.temp/style-learning/02/tone-test/<编号>/results.json`；30 条完整对照与 reasoning 见[表达风格 ABC 对照](../../docs/style-learning/02-prompt-integration-tone-comparison.md)。
 
+第四阶段命令使用 `--stage 04`，产物位于 `.temp/style-learning/04/<运行编号>/offline/` 与 `remote/`。真实学习探针为 `eval_style_long_term.py`，默认回填短历史为 `eval_style_long_term_backfill.py`，共同措辞和反馈对象跨周配对为 `eval_style_long_term_pairs.py`，双路径回放为 `eval_style_long_term_compare.py`；这些脚本只把隔离合成材料送到配置好的远端服务。本地 Renderer/Generator 只做协议检查。第四阶段默认回填已有可用历史，若只学习新消息，应在首次运行前关闭 `style.backfill_enabled`。
+
+真实自动发布正例使用 `eval_style_long_term_publish.py`，按 `learn`（空库至自动发布）、`correct`（追加改口并复核）、`replay`（三个保留快照双路径回放）分次运行。设置 `ARONA_LT_PUBLISH_STEP` 选择步骤，后两步用 `ARONA_LT_PUBLISH_SOURCE_RUN` 指定上一步成功的运行编号；每次使用新的 `--run-id`。命令、证据和人工对照位置见[第四阶段真实自动发布正例](../../docs/style-learning/04-long-term-learning-remote.md#真实自动发布正例)。
+
+长期学习的写盘失败、发布/撤回、永久删除和 2,048 条完整回填在 `offline --stage 04` 下执行，使用合成旧记录、SQLite 限页、可控交错和停服维护子进程。复跑命令和判定边界见[故障与数据清理演练](../../docs/style-learning/04-long-term-learning-offline.md#故障与数据清理演练)。
+
+完整回放可设置 `ARONA_LT_COMPARE_CASE_START` 与 `ARONA_LT_COMPARE_CASE_COUNT` 按题目分片，只重跑生成时可用 `ARONA_LT_COMPARE_LEARNING_RUN` 复用已通过的学习分片。分片完成后运行 `python scripts/merge_style_long_term_compare.py --stage 04 --output-run <合并编号> --source-runs <分片编号...>`，核对 20 题、240 条结果及两条路径的同题同条件对应关系。评测时钟由 `style_fixtures.LONG_TERM_NOW` 固定；长期学习沿用独立的合成历史时间。
+
+人工对照运行 `python scripts/build_style_path_review.py --source-run-id <合并编号>`，离线导出 `.temp/style-learning/04/<合并编号>/review/review.md`。A 固定为 Planner 的 `draft` 文本，B 固定为 Thought 的 `thought` 和 `speak`，并列出各自的来讯时间和送达状态。Thought 的已回复前文按场景编写，同题的各 Style 条件共用。默认每题每种 Style 条件各展示首次回放，共 40 组；`--all-repeats` 展示全部回放，`--output` 可指定新文件。第四阶段直接填写评语，不走盲评入口。
+
 ## memory_db.py
 
 查看、改写 SQLite 记忆；其中 `upsert` / `delete` / `retrieve` 会走 `MemoryStore`，从而连同 FTS 和 Chroma 一起更新。

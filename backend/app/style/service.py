@@ -46,6 +46,7 @@ class StyleService:
         self.dirty = threading.Event()
         self.closed = False
         self.learner = None
+        self.long_term = None
 
     @classmethod
     def open(cls, config, history, *, auto_create=False):
@@ -56,7 +57,7 @@ class StyleService:
         owner = path.with_name("style-owner.json")
         try:
             if not path.exists() and not owner.exists():
-                if not (auto_create and settings.enabled):
+                if not auto_create:
                     return cls(enabled=settings.enabled, settings=settings)
                 store = StyleStore(
                     path, config.dialogue_abs_path, account=config.napcat.user_qq_id,
@@ -74,6 +75,10 @@ class StyleService:
         history.on_history_change = service.notify
         if auto_create and not settings.enabled and store:
             try:
+                store.initialize_learning_scope(
+                    history.high_water, history.changes, backfill_enabled=False
+                )
+                store.initialize_live_start(history.high_water, backfill_enabled=False)
                 store.mark_disabled_period(history.high_water)
             except ERRORS as exc:
                 logger.warning("Style 关闭区间记录失败：%s", type(exc).__name__)
@@ -90,8 +95,16 @@ class StyleService:
 
         self.learner = StyleLearner(self.store, self.history, self.settings)
         self.history.on_dialogue_commit = self.notify_learning
-        await self.learner.start()
-        self.learner.wake()
+        try:
+            await self.learner.start()
+            from .long_term_loop import StyleLongTermWorker
+
+            self.long_term = StyleLongTermWorker(self.store, self.history, self.settings)
+            await self.long_term.start()
+            self.learner.wake()
+        except BaseException:
+            await self.stop()
+            raise
 
     async def stop(self):
         if self.history is not None:
@@ -99,10 +112,15 @@ class StyleService:
         if self.learner is not None:
             await self.learner.stop()
             self.learner = None
+        if self.long_term is not None:
+            await self.long_term.stop()
+            self.long_term = None
 
     def notify_learning(self):
         if self.learner is not None:
             self.learner.wake()
+        if self.long_term is not None:
+            self.long_term.wake()
 
     def close(self):
         if self.worker:
@@ -112,7 +130,8 @@ class StyleService:
                 self.history.on_history_change = None
                 self.history.on_dialogue_commit = None
             self.worker.shutdown(wait=True)
-            self.store.close()
+            if self.store:
+                self.store.close()
 
     def notify(self):
         # 对话提交线程只投递通知；批次重叠时合并，消费进度始终以 SQLite 为准。

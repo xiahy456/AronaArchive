@@ -15,7 +15,12 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""发布、证据和明确反馈任务契约。库中每个版本引用不可变的有序修订集合。"""
+"""发布、证据和长期学习任务契约。
+
+Style 库同时保存已经发布的习惯、明确反馈队列，以及第四阶段的历史范围、
+观察、归纳和复核进度。原始对话仍然只保存在 dialogue.db 中；这里所有对话
+引用都必须带库代次和原始行修订号。
+"""
 
 from __future__ import annotations
 
@@ -45,6 +50,8 @@ class Change:
     merged_ids: tuple[int, ...] = ()
     # 有原文依据的修订默认按可还原原文处理，保留概括须由维护者明确确认。
     summary: bool = False
+    # 长期查源确认属明确要求时，记录本条变更所用的最新明确依据，而非整批上界。
+    explicit_seq: int | None = None
 
 
 @dataclass(frozen=True)
@@ -73,7 +80,7 @@ class StyleSnapshot:
 
 EMPTY = StyleSnapshot()
 APPLICATION_ID = 0x41525354
-VERSION = 2
+VERSION = 5
 
 V1_SCHEMA = f"""
 PRAGMA application_id={APPLICATION_ID};
@@ -172,8 +179,226 @@ V2_STATEMENTS = (
     )""",
 )
 
+# 旧版 DDL 必须保持字面版本号，升级校验不能随着当前 VERSION 变化。
 V2_SCHEMA = (
-    V1_SCHEMA.replace("PRAGMA user_version=1;", f"PRAGMA user_version={VERSION};")
+    V1_SCHEMA.replace("PRAGMA user_version=1;", "PRAGMA user_version=2;")
     + "".join(statement + ";\n" for statement in V2_STATEMENTS)
 )
-SCHEMA = V2_SCHEMA
+
+# 第四阶段的长期学习进度。原文和模型响应不落入这些表；payload 只保存
+# 经校验的结构化摘要和本地引用，真正需要的文本按引用重新读取。
+V3_STATEMENTS = (
+    """CREATE TABLE learning_scope(
+        generation INTEGER PRIMARY KEY,
+        db_id TEXT NOT NULL,
+        teacher_id TEXT NOT NULL,
+        created REAL NOT NULL,
+        started_at REAL NOT NULL,
+        started_high INTEGER NOT NULL,
+        started_change INTEGER NOT NULL,
+        live_after_seq INTEGER NOT NULL,
+        reset_after_seq INTEGER NOT NULL,
+        backfill_enabled INTEGER NOT NULL,
+        backfill_state TEXT NOT NULL,
+        backfill_before_seq INTEGER,
+        scope_version INTEGER NOT NULL DEFAULT 1,
+        updated REAL NOT NULL
+    )""",
+    """CREATE TABLE learning_exclusions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        generation INTEGER NOT NULL REFERENCES learning_scope(generation),
+        after_seq INTEGER NOT NULL,
+        through_seq INTEGER,
+        reason TEXT NOT NULL,
+        opened REAL NOT NULL,
+        closed REAL,
+        UNIQUE(generation,after_seq,through_seq,reason)
+    )""",
+    """CREATE TABLE learning_progress(
+        generation INTEGER NOT NULL REFERENCES learning_scope(generation),
+        stream TEXT NOT NULL,
+        discovered_seq INTEGER NOT NULL DEFAULT 0,
+        completed_seq INTEGER NOT NULL DEFAULT 0,
+        target_high INTEGER NOT NULL DEFAULT 0,
+        oldest_gap REAL,
+        last_success_period TEXT,
+        state TEXT NOT NULL DEFAULT 'ready',
+        updated REAL NOT NULL,
+        PRIMARY KEY(generation,stream)
+    )""",
+    """CREATE TABLE learning_runs(
+        id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL REFERENCES learning_scope(generation),
+        kind TEXT NOT NULL,
+        period_key TEXT NOT NULL,
+        edition INTEGER NOT NULL DEFAULT 1,
+        window_start REAL,
+        window_end REAL,
+        high INTEGER NOT NULL,
+        change_id INTEGER NOT NULL,
+        input_version INTEGER NOT NULL DEFAULT 1,
+        prompt_version TEXT NOT NULL,
+        random_seed INTEGER,
+        state TEXT NOT NULL,
+        cursor TEXT NOT NULL DEFAULT '',
+        coverage TEXT NOT NULL DEFAULT '{}',
+        result_version INTEGER,
+        error TEXT,
+        created REAL NOT NULL,
+        updated REAL NOT NULL,
+        UNIQUE(generation,kind,period_key,edition)
+    )""",
+    """CREATE INDEX learning_runs_due ON learning_runs(generation,state,kind,period_key)""",
+    """CREATE TABLE learning_jobs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES learning_runs(id),
+        generation INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        state TEXT NOT NULL,
+        step INTEGER NOT NULL DEFAULT 0,
+        payload TEXT NOT NULL DEFAULT '{}',
+        dedupe TEXT NOT NULL UNIQUE,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        claimed REAL,
+        next_attempt REAL NOT NULL DEFAULT 0,
+        error TEXT,
+        result TEXT NOT NULL DEFAULT '{}',
+        created REAL NOT NULL,
+        updated REAL NOT NULL
+    )""",
+    """CREATE INDEX learning_jobs_ready ON learning_jobs(generation,state,next_attempt,id)""",
+    """CREATE TABLE learning_segments(
+        id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL,
+        stream TEXT NOT NULL,
+        run_id TEXT REFERENCES learning_runs(id),
+        epoch INTEGER NOT NULL,
+        start_seq INTEGER NOT NULL,
+        end_seq INTEGER NOT NULL,
+        day_start TEXT,
+        day_end TEXT,
+        state TEXT NOT NULL,
+        overlap INTEGER NOT NULL DEFAULT 0,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created REAL NOT NULL,
+        updated REAL NOT NULL,
+        UNIQUE(generation,stream,epoch,start_seq,end_seq)
+    )""",
+    """CREATE INDEX learning_segments_range ON learning_segments(generation,stream,start_seq,end_seq)""",
+    """CREATE TABLE learning_inputs(
+        generation INTEGER NOT NULL,
+        stream TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        source_revision INTEGER NOT NULL,
+        epoch INTEGER NOT NULL,
+        segment_id TEXT,
+        job_id INTEGER REFERENCES learning_jobs(id),
+        state TEXT NOT NULL,
+        reason TEXT,
+        discovered_at REAL NOT NULL,
+        completed_at REAL,
+        PRIMARY KEY(generation,stream,seq,source_revision)
+    )""",
+    """CREATE INDEX learning_inputs_state ON learning_inputs(generation,stream,state,seq)""",
+    """CREATE TABLE observations(
+        id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL,
+        run_id TEXT,
+        segment_id TEXT REFERENCES learning_segments(id),
+        status TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created REAL NOT NULL,
+        invalid TEXT
+    )""",
+    """CREATE INDEX observations_segment ON observations(generation,segment_id,status)""",
+    """CREATE TABLE learning_findings(
+        id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL,
+        run_id TEXT,
+        origin TEXT NOT NULL,
+        status TEXT NOT NULL,
+        payload TEXT NOT NULL,
+        created REAL NOT NULL,
+        invalid TEXT
+    )""",
+    """CREATE TABLE learning_refs(
+        id TEXT PRIMARY KEY,
+        generation INTEGER NOT NULL,
+        object_type TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        source_revision INTEGER NOT NULL,
+        part_index INTEGER NOT NULL,
+        purpose TEXT NOT NULL,
+        for_seq INTEGER,
+        start_offset INTEGER NOT NULL DEFAULT 0,
+        end_offset INTEGER NOT NULL DEFAULT 0,
+        invalid TEXT,
+        UNIQUE(generation,object_type,object_id,seq,source_revision,part_index,purpose,start_offset)
+    )""",
+    """CREATE INDEX learning_refs_source ON learning_refs(generation,seq,source_revision,part_index)""",
+    """CREATE TABLE learning_decisions(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        generation INTEGER NOT NULL,
+        habit_id INTEGER,
+        revision INTEGER,
+        run_id TEXT,
+        authority TEXT NOT NULL,
+        op TEXT NOT NULL,
+        through_seq INTEGER NOT NULL,
+        reason_code TEXT NOT NULL,
+        payload TEXT NOT NULL DEFAULT '{}',
+        created REAL NOT NULL
+    )""",
+    """CREATE INDEX learning_decisions_habit ON learning_decisions(generation,habit_id,revision)""",
+    """CREATE TABLE learning_reviews(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        generation INTEGER NOT NULL,
+        run_id TEXT,
+        habit_id INTEGER NOT NULL,
+        revision INTEGER NOT NULL,
+        result TEXT NOT NULL,
+        refs TEXT NOT NULL DEFAULT '[]',
+        reason TEXT NOT NULL DEFAULT '',
+        created REAL NOT NULL,
+        UNIQUE(generation,run_id,habit_id,revision)
+    )""",
+    """CREATE TABLE cleanup_pending(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        generation INTEGER NOT NULL,
+        object_type TEXT NOT NULL,
+        object_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created REAL NOT NULL,
+        updated REAL NOT NULL,
+        UNIQUE(generation,object_type,object_id)
+    )""",
+)
+
+V3_SCHEMA = (
+    V2_SCHEMA.replace("PRAGMA user_version=2;", "PRAGMA user_version=3;")
+    + "".join(statement + ";\n" for statement in V3_STATEMENTS)
+)
+
+# 分段从属于一次周期运行。不同日期的空页，以及滑动窗口里的重复抽样，
+# 都可能覆盖同一段 seq；它们不能共用不同运行的分段、任务和观察。
+_V3_SEGMENTS = next(statement for statement in V3_STATEMENTS
+                    if statement.startswith("CREATE TABLE learning_segments("))
+_SEGMENTS = _V3_SEGMENTS.replace('CREATE TABLE learning_segments(', 'CREATE TABLE "learning_segments"(').replace(
+    'UNIQUE(generation,stream,epoch,start_seq,end_seq)',
+    'UNIQUE(generation,stream,run_id,epoch,start_seq,end_seq)',
+)
+V4_SCHEMA = V3_SCHEMA.replace("PRAGMA user_version=3;", "PRAGMA user_version=4;").replace(
+    _V3_SEGMENTS, _SEGMENTS,
+)
+V4_STATEMENTS = (
+    _SEGMENTS.replace('CREATE TABLE "learning_segments"(', 'CREATE TABLE learning_segments_new('),
+    "INSERT INTO learning_segments_new SELECT * FROM learning_segments",
+    "DROP TABLE learning_segments",
+    "ALTER TABLE learning_segments_new RENAME TO learning_segments",
+    "CREATE INDEX learning_segments_range ON learning_segments(generation,stream,start_seq,end_seq)",
+)
+
+# v5 的数据迁移修复旧发布的删除依赖以及已经失效的正文，不改变表结构。
+SCHEMA = V4_SCHEMA.replace("PRAGMA user_version=4;", f"PRAGMA user_version={VERSION};")

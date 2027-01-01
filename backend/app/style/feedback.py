@@ -94,7 +94,8 @@ def raw_rows(
     return result
 
 
-def _context_rows(history: Any, targets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _context_rows(history: Any, targets: list[dict[str, Any]], *, after_seq: int,
+                  high: int) -> list[dict[str, Any]]:
     if not targets:
         return []
     epoch = int(targets[0]["epoch"])
@@ -104,17 +105,17 @@ def _context_rows(history: Any, targets: list[dict[str, Any]]) -> list[dict[str,
         before_ids = [
             int(row[0])
             for row in db.execute(
-                "SELECT seq FROM dialogue_entries WHERE seq<? AND epoch=? AND kind='speech' "
+                "SELECT seq FROM dialogue_entries WHERE seq>? AND seq<? AND epoch=? AND kind='speech' "
                 "AND role IN ('user','assistant') ORDER BY seq DESC LIMIT 12",
-                (lo, epoch),
+                (after_seq, lo, epoch),
             )
         ]
         after_ids = [
             int(row[0])
             for row in db.execute(
-                "SELECT seq FROM dialogue_entries WHERE seq>? AND epoch=? AND kind='speech' "
+                "SELECT seq FROM dialogue_entries WHERE seq>? AND seq<=? AND epoch=? AND kind='speech' "
                 "AND role IN ('user','assistant') ORDER BY seq LIMIT 12",
-                (hi, epoch),
+                (hi, high, epoch),
             )
         ]
     return raw_rows(history, seqs=before_ids + [int(row["seq"]) for row in targets] + after_ids, epoch=epoch)
@@ -170,27 +171,33 @@ def _decision_material(store: Any, generation: int) -> list[dict[str, Any]]:
                     "superseded_by": json.loads(row["superseded_by"]),
                 }
             )
+        protected = store._protected_teacher_decisions(generation=generation)[:40]
         old = store.db.execute(
             "SELECT version,habit_id,through_seq FROM decisions ORDER BY version DESC LIMIT 20"
         ).fetchall()
     seen = {(r["habit_id"], r["version"]) for r in rows}
-    for row in old:
-        if (int(row["habit_id"]), int(row["version"])) not in seen:
-            rows.append(
-                {
-                    "habit_id": int(row["habit_id"]),
-                    "version": int(row["version"]),
-                    "through_seq": int(row["through_seq"]),
-                    "op": "manual",
-                    "source_seqs": [],
-                    "superseded_by": [],
-                }
-            )
+    for row in [*protected, *old]:
+        key = (row["habit_id"], row["version"])
+        if key in seen:
+            continue
+        seen.add(key)
+        rows.append({
+            "habit_id": row["habit_id"], "version": row["version"], "through_seq": row["through_seq"],
+            "op": row["op"] if "op" in row.keys() else "manual", "source_seqs": [], "superseded_by": [],
+        })
     return rows
 
 
 def build_feedback_material(store: Any, history: Any, *, inputs: list[dict[str, Any]], job_id: int) -> dict[str, Any]:
-    targets = raw_rows(history, seqs=[int(row["seq"]) for row in inputs])
+    m = store.status()
+    scope = store.learning_scope()
+    feedback = store.feedback_progress()
+    floor = max(store.learning_min_seq(), feedback["backfill_before_seq"] or 0)
+    high = m["high"]
+    if scope and inputs and all(row["seq"] <= scope["live_after_seq"] for row in inputs):
+        # 历史明确反馈可以回看同批前后文，但不能把 H0 后的新纠正混入旧请求。
+        high = min(high, scope["started_high"])
+    targets = raw_rows(history, seqs=[int(row["seq"]) for row in inputs], after_seq=floor, before_seq=high + 1)
     target_map = []
     for inp in inputs:
         matched = next(
@@ -200,13 +207,20 @@ def build_feedback_material(store: Any, history: Any, *, inputs: list[dict[str, 
         if matched is None:
             raise ProposalError("source_missing")
         target_map.append({"seq": int(inp["seq"]), "revision": int(inp["source_revision"])})
-    rows = _context_rows(history, targets)
+    rows = _context_rows(history, targets, after_seq=floor, high=high)
+    excluded = store.learning_exclusion_ranges()
+    target_keys = {(item["seq"], item["revision"]) for item in target_map}
+    rows = [
+        row for row in rows
+        if (int(row["seq"]), int(row["revision"])) in target_keys
+        or not any(after < int(row["seq"]) <= through for after, through in excluded)
+    ]
     material = build_dialogue_material(rows)
-    m = store.status()
     habits, habit_map = _habit_material(store, m["head"])
     return {
         "base_version": int(m["head"]),
         "generation": int(m["generation"]),
+        "change_id": int(m["change_id"]),
         "targets": target_map,
         "messages": material,
         "raw_by_key": {(int(r["seq"]), int(r["revision"])): r for r in rows},

@@ -39,6 +39,7 @@ from app.orchestrator import Orchestrator
 from app.planner.prompts import build_planner_user_message, build_thought_motive_block
 from app.stance.stance_schema import STAGES, StanceState
 from app.style.service import StyleService
+from app.style.store import StyleStore
 from eval_dialogue_delivery import Receiver
 
 
@@ -55,12 +56,17 @@ def config_for(root, config=None):
     return cfg
 
 
-async def generate(root, case, condition, stage, config):
+async def generate(root, case, condition, stage, config, *, contents_override=None, style_store_path=None):
     cfg = config_for(root, config)
     with ExitStack() as stack:
         history = stack.enter_context(closing(ConversationManager(persist_path=root / "dialogue.db")))
-        contents = [case["first"]] if condition in ("C", "BC") else [case["second"]] if condition == "D" else []
-        service = stack.enter_context(closing(StyleService(seed(history, contents))))
+        contents = (
+            list(contents_override)
+            if contents_override is not None and condition in ("C", "BC")
+            else [case["first"]] if condition in ("C", "BC")
+            else [case["second"]] if condition == "D" else []
+        )
+        service = stack.enter_context(closing(StyleService(open_replay_store(history, contents, style_store_path))))
         memory = MemoryV2(
             cfg.memory_v2,
             backend_dir=root,
@@ -132,10 +138,9 @@ async def generate(root, case, condition, stage, config):
         finally:
             reset_trace()
             link.unbind(receiver)
-        assert (
-            decisions
-            and [(e.method, e.content) for e in history.entries() if e.role == "assistant"] == receiver.deliveries
-        )
+        assert decisions and [
+            (e.method, e.content) for e in history.entries() if e.role == "assistant" and e.epoch == history.epoch
+        ] == receiver.deliveries
         return dict(
             result=result,
             attempts=decisions,
@@ -144,6 +149,15 @@ async def generate(root, case, condition, stage, config):
             text="\n".join(t for _, t in receiver.deliveries),
             version=service.snapshot().version,
         )
+
+
+def open_replay_store(history, contents, style_store_path=None):
+    if style_store_path is None:
+        return seed(history, contents)
+    path = style_store_path.resolve()
+    if path.parent != history.persist_path.parent.resolve() or not path.is_relative_to(directory()):
+        raise ValueError("回放必须读取同一隔离目录中的 Style 库和对话库")
+    return StyleStore(path, history.persist_path, db_id=history.db_id)
 
 
 def rescore(root):

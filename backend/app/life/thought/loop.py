@@ -393,10 +393,18 @@ def _accepts_system(caller: Any) -> bool:
     try:
         params = inspect.signature(caller).parameters
     except (TypeError, ValueError):
-        return False
+        params = {}
     if "system" in params:
         return True
-    return any(item.kind == inspect.Parameter.VAR_KEYWORD for item in params.values())
+    if any(item.kind == inspect.Parameter.VAR_KEYWORD for item in params.values()):
+        return True
+    side_effect = getattr(caller, "side_effect", None)
+    if callable(side_effect):
+        try:
+            return "system" in inspect.signature(side_effect).parameters
+        except (TypeError, ValueError):
+            return False
+    return False
 
 
 def _gap_band(now: datetime, *, online: bool) -> str:

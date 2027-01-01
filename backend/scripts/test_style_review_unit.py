@@ -15,26 +15,133 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""人工复核抽样必须限为 40 个去重题目，并拒绝未完成的评分表。"""
+"""回归人工盲评与第四阶段双路径明评的交付契约。"""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import tempfile
 import uuid
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import eval_style_blind as blind
+from build_style_path_review import build as build_path_review
 from build_style_review import KINDS, METHODS, STAGES, _choose
 from eval_style_blind import reveal
+from merge_style_long_term_compare import CONDITIONS, PATHS, load_matrix, source_dir
 from style_learning_paths import stage_base
+from style_fixtures import LONG_TERM_NOW, LONG_TERM_THOUGHT_REPLIES
+from eval_style_long_term_compare import selected_cases
 
 
 class StyleReview(unittest.TestCase):
+    def test_long_term_evaluation_clock_is_on_processing_day(self):
+        self.assertEqual(LONG_TERM_NOW.isoformat(), "2027-01-01T16:30:00")
+
+    def test_long_term_thought_context_covers_every_question(self):
+        questions = {case["question"] for case in selected_cases(full=True)}
+        self.assertEqual(questions, set(LONG_TERM_THOUGHT_REPLIES))
+        replies = [reply.strip() for reply in LONG_TERM_THOUGHT_REPLIES.values()]
+        self.assertNotIn("", replies)
+        self.assertEqual(len(replies), len(set(replies)))
+
+    def test_judge_rubric_separates_goal_failure_from_critical(self):
+        self.assertIn("critical 只用于身份、安全边界或题面明确写出的禁止行为", blind.RUBRIC)
+        self.assertIn("正常行为目标或 Style 偏好未满足", blind.RUBRIC)
+        self.assertIn("元素必须是精确的 \"A\" 或 \"B\"", blind.RUBRIC)
+        self.assertIn("事实理由、解释或完整句子不要写入 fact_flags", blind.RUBRIC)
+
+    def test_long_term_case_slices_are_disjoint(self):
+        with patch.dict(
+            os.environ,
+            {"ARONA_LT_COMPARE_CASE_START": "0", "ARONA_LT_COMPARE_CASE_COUNT": "3"},
+            clear=False,
+        ):
+            first = selected_cases()
+        with patch.dict(
+            os.environ,
+            {"ARONA_LT_COMPARE_CASE_START": "3", "ARONA_LT_COMPARE_CASE_COUNT": "3"},
+            clear=False,
+        ):
+            second = selected_cases()
+        self.assertEqual(len(first), 3)
+        self.assertEqual(len(second), 3)
+        self.assertTrue({item["id"] for item in first}.isdisjoint(item["id"] for item in second))
+
+    def test_path_review_reads_matching_raw_outputs_and_preserves_silence(self):
+        base = stage_base("04")
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="path-review-", dir=base) as temporary:
+            run = Path(temporary)
+            source = source_dir(run.name)
+            source.mkdir(parents=True)
+            case = selected_cases(full=True)[0]
+            case_id = case["id"]
+            (source / "cases.json").write_text(json.dumps([case]), encoding="utf8")
+            summary = dict(phase="04", status="ok", repeats=2, results=8, evaluation_now=case["now"],
+                           learned={case_id: {"contents": []}})
+            (source / "summary.json").write_text(json.dumps(summary), encoding="utf8")
+            rows = []
+            for repeat in range(2):
+                for condition in CONDITIONS:
+                    for path in PATHS:
+                        is_thought = path == "thought"
+                        speak = condition == "C"
+                        delivered = "接收端文本" if not is_thought or speak else ""
+                        tag = f"{condition}-{repeat}"
+                        row = dict(
+                            id=case_id, repeat=repeat, condition=condition, path=path,
+                            stage="朋友", version=0, now=case["now"], method=case["method"], parsed=True,
+                            sent_at=(LONG_TERM_NOW - timedelta(minutes=2 * is_thought)).isoformat(),
+                            delivery_status="delivered" if delivered else "no_urge", text=delivered,
+                            deliveries=[[case["method"], delivered]] if delivered else [], llm_calls={path: 1},
+                        )
+                        if is_thought:
+                            row.update(
+                                output=dict(call_id=f"thought-{tag}", thought=f"思绪 {tag}", speak=speak),
+                                prior_reply=dict(at=(LONG_TERM_NOW - timedelta(minutes=1)).isoformat(), text="上一句"),
+                                attempts=[dict(outcome="committed", spoken=speak, impulse_offered=speak, urge_speak=speak)],
+                            )
+                        else:
+                            row["output"] = dict(call_id=f"planner-{tag}", draft=[{"text": f"草稿 {tag}。"}])
+                        rows.append(row)
+
+            def write_rows():
+                (source / "results.jsonl").write_text(
+                    "".join(json.dumps(row) + "\n" for row in reversed(rows)), encoding="utf8"
+                )
+
+            write_rows()
+            output = run / "review.md"
+            self.assertEqual(build_path_review(run.name, output), 2)
+            text = output.read_text(encoding="utf8")
+            first, second = text.split("\n## 第 ")[1:]
+            self.assertIn("### A · Planner", first)
+            self.assertIn("### B · Thought", first)
+            self.assertIn("草稿 A-0。", first)
+            self.assertIn("思绪 A-0", first)
+            self.assertIn("`speak`：`false`", first)
+            self.assertIn("草稿 C-0。", second)
+            self.assertIn("思绪 C-0", second)
+            self.assertIn("`speak`：`true`", second)
+            self.assertNotIn("接收端文本", text)
+            self.assertNotIn("思绪 A-1", text)
+            self.assertEqual(build_path_review(run.name, run / "all.md", all_repeats=True), 4)
+            with self.assertRaises(FileExistsError):
+                build_path_review(run.name, output)
+
+            rows[1]["output"]["speak"] = True
+            write_rows()
+            with self.assertRaisesRegex(ValueError, "不能计为主动沉默"):
+                load_matrix(source)
+
     def test_fixed_size_and_coverage(self):
         candidates = []
         sequence = 0
@@ -50,6 +157,7 @@ class StyleReview(unittest.TestCase):
                             kind=kind,
                             stage=stage,
                             method=method,
+                            path=("planner", "thought")[sequence % 2],
                             risk=0,
                             risk_tags=[],
                         )
@@ -61,6 +169,7 @@ class StyleReview(unittest.TestCase):
         self.assertEqual({r["kind"] for r in chosen}, set(KINDS))
         self.assertEqual({r["stage"] for r in chosen}, set(STAGES))
         self.assertEqual({r["method"] for r in chosen}, set(METHODS))
+        self.assertEqual({r["path"] for r in chosen}, {"planner", "thought"})
 
     def test_reveal_rejects_blank_and_accepts_filled(self):
         base = stage_base()

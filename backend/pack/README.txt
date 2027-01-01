@@ -41,8 +41,8 @@ PowerShell，逐步执行，确认每步退出码为 0 再继续。旧文件在�
    style.enabled、style.backfill_enabled 与 style.thinking 默认开启。生效正文会传给
    Planner 和思考模型。style.base_url、style.api_key、style.model 独立填写，默认留空，
    缺少配置仍可聊天。本版已接入明确反馈自动学习：后台会把新增老师发言及必要上下文
-   发送到 Style 服务，核验通过后自动发布；首次历史回填留待后续阶段，但仍受
-   backfill_enabled 约束。style.thinking 只控制独立 Style 请求，显式填写 false 才关闭
+    发送到 Style 服务，核验通过后自动发布；第四阶段会默认分批观察已有历史，按周/月补抽未标记原文，首次运行前
+     可关闭 backfill_enabled 以只学习新消息。style.thinking 只控制独立 Style 请求，显式填写 false 才关闭
    思考，需重启生效。
    隐私提醒：logs/llm-planner.log 等用途明细会保存实际提示词，可能含习惯全文、
    私人对话、模型返回和服务推理。可用 call_id 与 arona-backend.log 中的响应核对。

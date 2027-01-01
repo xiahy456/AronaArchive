@@ -32,6 +32,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "1a34ee901b6f0686f5956d2b5f27645238c47d42"
 
+# 允许沿用未发草稿是已确认的 Planner 行为调整。只更新预期中的对应措辞，
+# 保留对完整样本的逐字比较，包括已发送内容不得重复的约束。
+APPROVED_BASELINE_CHANGES = {
+    "主动": (
+        (
+            "【对话状态】只是事实说明：本轮没有等着阿洛娜回应的老师消息，"
+            "已经回复过的话不要再答一遍。\n",
+            "【对话状态】只是事实说明：本轮没有等着阿洛娜回应的老师消息，"
+            "已经回复过的话不要再答一遍。\n"
+            "只使用文字材料中明确给出的事实。没有被实际提供的图片、截图或物件细节，"
+            "不要声称自己看到了、看不清或能直接检查它们；需要时请老师说明或给出内容。\n",
+        ),
+    ),
+    "插话": (
+        (
+            "老师在你说话时又补充了消息。请结合本轮全部消息整体改写，不要原样重发。",
+            "老师在你说话时又补充了消息。请结合本轮全部消息整体改写。"
+            "除非补充消息不影响你要回答的内容，否则不要原样重发。",
+        ),
+        (
+            "也不要原样重发【上一版尚未发出的回复草稿】。",
+            "除非补充消息不影响你要回答的内容，否则不要原样重发【上一版尚未发出的回复草稿】。",
+        ),
+    ),
+}
+
 
 def capture(styled=False):
     from app.config import load_config
@@ -116,12 +142,19 @@ def main():
     empty = capture()
     styled = capture(True)
     assert baseline.keys() == empty.keys() == styled.keys()
-    assert not [k for k in baseline if baseline[k] != empty[k]], [k for k in baseline if baseline[k] != empty[k]]
+    expected = baseline.copy()
+    for case, replacements in APPROVED_BASELINE_CHANGES.items():
+        for old, new in replacements:
+            assert expected[case].count(old) == 1, (case, old)
+            expected[case] = expected[case].replace(old, new, 1)
+    unexpected = [case for case in expected if expected[case] != empty[case]]
+    assert not unexpected, unexpected
     changes = []
     for key, text in empty.items():
         changes.extend(difflib.unified_diff(text.splitlines(), styled[key].splitlines(), key, key, lineterm=""))
     (dest / "prompts.diff").write_text("\n".join(changes), encoding="utf8")
-    print(len(baseline), "组空资料消息逐字一致")
+    print(f"{len(baseline) - len(APPROVED_BASELINE_CHANGES)} 组空资料消息与冻结基线逐字一致；"
+          f"{'、'.join(APPROVED_BASELINE_CHANGES)}样本只含已确认的措辞变更。")
 
 
 if __name__ == "__main__":

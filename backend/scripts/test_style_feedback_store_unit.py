@@ -58,9 +58,10 @@ def upgrade_v1(root):
             json.dumps({"teacher_id": teacher, "account": "", "generation": 1}), encoding="utf8"
         )
         with closing(StyleStore(path, history.persist_path)) as store:
-            assert store.db.execute("PRAGMA user_version").fetchone()[0] == VERSION == 2
+            assert store.db.execute("PRAGMA user_version").fetchone()[0] == VERSION == 5
             assert store.snapshot().contents == ("旧手写习惯",)
             assert store.db.execute("SELECT count(*) FROM feedback_progress").fetchone()[0] == 1
+            assert store.db.execute("SELECT count(*) FROM learning_progress").fetchone()[0] == 0
             backups = list((root / "style-backups").glob("style-v1-*.db"))
             assert len(backups) == 1
             with closing(sqlite3.connect(backups[0])) as old:

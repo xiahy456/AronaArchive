@@ -385,7 +385,7 @@ def fold_turn_context(user_text: str, turn_context: TurnContext | None) -> str:
         extra.append(
             "【上一版尚未发出的回复草稿】\n"
             f"{carry}\n"
-            "请结合新消息整体改写，不要原样重发。"
+            "请结合新消息整体改写。除非新的消息不影响你要回答的内容，否则不要原样重发。"
         )
     if not extra:
         return body
@@ -428,7 +428,7 @@ def _teacher_turn_section(
     if carry:
         section += (
             "【上一版尚未发出的回复草稿】\n"
-            "老师在你说话时又补充了消息。请结合本轮全部消息整体改写，不要原样重发。\n"
+            "老师在你说话时又补充了消息。请结合本轮全部消息整体改写。除非补充消息不影响你要回答的内容，否则不要原样重发。\n"
             f"{carry}\n\n"
         )
     return section
@@ -495,6 +495,8 @@ def build_planner_user_message(
         closing += (
             "【对话状态】只是事实说明：本轮没有等着阿洛娜回应的老师消息，"
             "已经回复过的话不要再答一遍。\n"
+            "只使用文字材料中明确给出的事实。没有被实际提供的图片、截图或物件细节，"
+            "不要声称自己看到了、看不清或能直接检查它们；需要时请老师说明或给出内容。\n"
         )
     life_section = ""
     if (life_block or "").strip():
@@ -553,7 +555,7 @@ def build_planner_user_message(
             closing += (
                 "老师在你说话期间又补充了消息。draft 必须结合【老师本轮消息】里的全部内容重写，"
                 "衔接【本轮已发出去的回复】，不得重复其中已经发出的句子，"
-                "也不要原样重发【上一版尚未发出的回复草稿】。\n"
+                "除非补充消息不影响你要回答的内容，否则不要原样重发【上一版尚未发出的回复草稿】。\n"
             )
     state_section = ""
     if (state_block or "").strip():

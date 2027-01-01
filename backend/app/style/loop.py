@@ -58,7 +58,15 @@ class StyleLearner:
     async def start(self):
         if self.task is not None:
             return
-        high = await asyncio.to_thread(self._high_water)
+        await asyncio.to_thread(self.store.reconcile)
+        boundary = await asyncio.to_thread(self.store.status)
+        high, change_id = boundary["high"], boundary["change_id"]
+        await asyncio.to_thread(
+            self.store.initialize_learning_scope,
+            high,
+            change_id,
+            backfill_enabled=self.settings.backfill_enabled,
+        )
         await asyncio.to_thread(
             self.store.initialize_live_start, high, backfill_enabled=self.settings.backfill_enabled
         )
@@ -119,6 +127,14 @@ class StyleLearner:
             return False
         await asyncio.to_thread(self.store.reconcile)
         high = await asyncio.to_thread(self._high_water)
+        scope = await asyncio.to_thread(self.store.learning_scope)
+        if scope and scope["backfill_state"] == "pending" and not self.settings.backfill_enabled:
+            scope = await asyncio.to_thread(self.store.stop_learning_backfill)
+        if scope and scope["backfill_state"] in {"pending", "done"} and self.settings.backfill_enabled:
+            for _ in range(10):
+                more, _added = await asyncio.to_thread(self.store.discover_backfill_feedback, limit=200)
+                if not more:
+                    break
         await asyncio.to_thread(self.store.initialize_live_start, high,
                                 backfill_enabled=self.settings.backfill_enabled)
         for _ in range(10):
@@ -190,8 +206,9 @@ class StyleLearner:
                 return
             resolved = validate_proposal(result.value, material)
             if not resolved["changes"] and not resolved["candidates"]:
-                await asyncio.to_thread(self.store.complete_feedback_noop, job_id, "no_change")
+                await asyncio.to_thread(self.store.complete_feedback_noop, job_id, "no_change", source_change=material["change_id"])
                 return
+            await asyncio.to_thread(self.store.check_source_change, material["change_id"])
             extra_system = ""
             proposal = proposal_for_verify(resolved)
             verify_payload = verify_user(
@@ -230,7 +247,8 @@ class StyleLearner:
             if not resolved["changes"]:
                 candidates = [self._candidate_payload(c) for c in resolved["candidates"]]
                 await asyncio.to_thread(
-                    self.store.complete_feedback_noop, job_id, "candidate", candidates=candidates
+                    self.store.complete_feedback_noop, job_id, "candidate", candidates=candidates,
+                    source_change=material["change_id"],
                 )
                 return
             await self._publish(job, material, resolved, decision["summaries"], batch_id)
@@ -327,6 +345,7 @@ class StyleLearner:
                         evidence_refs.append(ref)
             op_map = {"add": "add", "update": "edit", "disable": "disable", "merge": "merge"}
             summary_flag = False if item["op"] == "disable" else bool(summaries[index] if summaries else False)
+            explicit_seq = max(ev["seq"] for ev in item["evidence"] if ev["kind"] == "support")
             changes.append(
                 Change(
                     op=op_map[item["op"]],
@@ -337,6 +356,7 @@ class StyleLearner:
                     evidence=tuple(evidence_refs),
                     merged_ids=tuple(item["merged_ids"]),
                     summary=summary_flag,
+                    explicit_seq=explicit_seq,
                 )
             )
             new_idx = add_index if item["target_id"] is None else None
@@ -365,13 +385,14 @@ class StyleLearner:
                     "op": item["op"],
                     "source_seqs": source_seqs,
                     "superseded_by": item["merged_ids"],
+                    "through_seq": explicit_seq,
                 }
             )
-            change_refs.append((item, new_idx, source_seqs))
+            change_refs.append((item, new_idx, source_seqs, explicit_seq))
         decision_high = max(
             [ev["seq"] for item in resolved["changes"] for ev in item["evidence"] if ev["kind"] == "support"] or [0]
         )
-        for entry, new_idx, source_seqs in change_refs:
+        for entry, new_idx, source_seqs, explicit_seq in change_refs:
             for merged in entry["merged_ids"]:
                 decision_items.append(
                     {
@@ -380,10 +401,9 @@ class StyleLearner:
                         "source_seqs": source_seqs,
                         "superseded_by": None if entry["target_id"] is None else [entry["target_id"]],
                         "new_target_index": new_idx,
+                        "through_seq": explicit_seq,
                     }
                 )
-        for item in decision_items:
-            item["through_seq"] = decision_high
         candidates = [self._candidate_payload(c) for c in resolved["candidates"]]
         decision_payload = [dict(item, habit_id=item.get("habit_id")) for item in decision_items]
         batch = ChangeSet(
@@ -402,6 +422,7 @@ class StyleLearner:
             links=links,
             candidates=candidates,
             decisions=decision_payload,
+            source_change=material["change_id"],
         )
         log_style_event(
             "feedback", started=time.time(), batch=batch_id, changed=len(changes), version=material["base_version"] + 1

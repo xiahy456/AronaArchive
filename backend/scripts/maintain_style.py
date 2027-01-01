@@ -48,6 +48,11 @@ def arguments(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
+    jobs = sub.add_parser("jobs")
+    jobs.add_argument("--failed", action="store_true")
+    retry = sub.add_parser("retry")
+    retry.add_argument("id", type=int)
+    retry.add_argument("--apply", action="store_true")
     sub.add_parser("list").add_argument("--all", action="store_true")
     show = sub.add_parser("show")
     show.add_argument("id", type=int)
@@ -119,7 +124,18 @@ def main(argv=None):
         head = m["head"]
         print(f"库号={m['db_id']}，版本={head}，代次={m['generation']}，最高提交号={m['high']}")
         if op in {"status", "init"}:
-            display(dict(m, feedback=store.feedback_status()))
+            display(dict(m, feedback=store.feedback_status(), learning=store.learning_status()))
+        elif op == "jobs":
+            display(store.learning_jobs(failed_only=args.failed))
+        elif op == "retry":
+            job = next((row for row in store.learning_jobs() if int(row["id"]) == args.id), None)
+            if job is None:
+                raise ValueError("找不到长期任务")
+            display(job)
+            if apply:
+                display(store.retry_learning_job(args.id))
+            else:
+                print("仅预览，未重新排队")
         elif op == "list":
             display([r for r in store.list(head).values() if args.all or r["status"] == "active"])
         elif op == "show":
@@ -129,6 +145,7 @@ def main(argv=None):
             if args.evidence:
                 row["evidence"] = store.evidence(args.id, row["revision"])
                 row["feedback_links"] = store.feedback_links_for(args.id, row["revision"])
+                row["learning_refs"] = store.learning_refs_for_habit(args.id, row["revision"])
                 row["history"] = store.history_of(args.id)
             display(row)
         elif op == "diff":
@@ -148,8 +165,9 @@ def main(argv=None):
             print("暂停自动发布" if op == "pause" else "恢复自动发布")
             if apply:
                 store.pause(op == "pause")
-                if op == "resume":
-                    store.requeue_feedback_jobs()
+            if op == "resume":
+                store.requeue_feedback_jobs()
+                store.requeue_learning_jobs()
         elif op == "restore":
             diff(store, head, args.id)
             if apply:

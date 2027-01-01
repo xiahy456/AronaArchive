@@ -710,13 +710,24 @@ async def _remote_preview(
         habit for habit in snapshot["items"]
         if habit["status"] == "active" and habit["content"]
     ]
-    for entry in fragments:
+    for fragment_index, entry in enumerate(fragments):
         state = entry["state"]
         key, value = state["key"], state["value"]
         fragment = entry["fragment"]
         quote = fragment["quote"]
         start, end = entry["start"], entry["end"]
         matches = entry["matches"]
+        authorized_evidence = [
+            {
+                "seq": int(match["seq"]), "revision": int(match["revision"]),
+                "part": match["part"], "quote": match["quote"],
+                "message_id": match.get("message_id", ""),
+                "kind": match["relation"], "for_seq": None,
+            }
+            for match in matches
+            if match.get("fragment_index") == fragment_index
+            and match.get("relation") in {"support", "narrow"}
+        ]
         # 把命中的老师来源与必要上下文带进最终校验。
         target_seqs = sorted({
             int(m["seq"]) for m in matches
@@ -783,13 +794,19 @@ async def _remote_preview(
             if target_id is not None:
                 existing = next(habit for habit in active_habits if int(habit["id"]) == target_id)
         if existing is not None:
+            if not authorized_evidence:
+                items.append({
+                    **base_item, "kind": "candidate", "reason": "no_authorized_evidence",
+                    "content": "", "evidence": [], "verify_summary": False,
+                })
+                continue
             items.append({
                 **base_item,
                 "kind": "reuse",
                 "target_id": existing["id"],
                 "target_revision": existing["revision"],
                 "content": existing["content"],
-                "evidence": [],
+                "evidence": authorized_evidence,
                 "verify_summary": False,
                 "reason": "已有有效条目完整接管",
             })
@@ -952,6 +969,52 @@ def _ensure_import_backup(*, style_path: Path, memory_path: Path, batch_id: str,
     return backup_dir
 
 
+def _migration_evidence_ok(cfg: Any, row: dict[str, Any]) -> tuple[bool, str]:
+    """重新核对迁移引用仍存在且来源变更号未推进。"""
+    try:
+        meta = json.loads(row.get("source_before") or "{}")
+    except (TypeError, ValueError):
+        return False, "migration_metadata_invalid"
+    evidence = meta.get("migration_evidence") if isinstance(meta, dict) else None
+    if not isinstance(evidence, list) or not evidence:
+        return False, "missing_authorized_evidence"
+    expected_change = meta.get("dialogue_change_id")
+    if type(expected_change) is not int:
+        return False, "missing_source_change"
+    dialogue_path = cfg.dialogue_abs_path
+    with _open_readonly(dialogue_path, category="对话") as db:
+        current = int(db.execute(
+            "SELECT coalesce(max(change_id),0) FROM dialogue_changes"
+        ).fetchone()[0])
+        if expected_change != current:
+            return False, "source_change_moved"
+        for ref in evidence:
+            if not isinstance(ref, dict):
+                return False, "evidence_invalid"
+            seq, revision, part = ref.get("seq"), ref.get("revision"), ref.get("part")
+            if type(seq) is not int or type(revision) is not int or not (
+                part is None or type(part) is int
+            ):
+                return False, "evidence_invalid"
+            found = db.execute(
+                """SELECT role,kind FROM dialogue_entries
+                   WHERE seq=? AND revision=? AND role='user' AND kind='speech'""",
+                (seq, revision),
+            ).fetchone()
+            if found is None:
+                return False, "evidence_missing"
+            if part is not None:
+                piece = db.execute(
+                    "SELECT message_id FROM dialogue_qq_parts WHERE entry_seq=? AND part_index=?",
+                    (seq, part),
+                ).fetchone()
+                if piece is None or (
+                    ref.get("message_id") and piece["message_id"] != ref["message_id"]
+                ):
+                    return False, "evidence_segment_missing"
+    return True, ""
+
+
 def apply_import(cfg: Any, preview: dict[str, Any]) -> dict[str, Any]:
     preview_id = preview.get("preview_id")
     if not preview.get("remote", False) or not _valid_preview_id(preview_id):
@@ -968,6 +1031,8 @@ def apply_import(cfg: Any, preview: dict[str, Any]) -> dict[str, Any]:
 
     results = []
     with closing(StyleStore(style_path, cfg.dialogue_abs_path, account=cfg.napcat.user_qq_id)) as store:
+        store.reconcile()
+        scope_from_seq = max(0, int((preview.get("scope") or {}).get("from_seq", 0)))
         existing_rows = {
             int(row["item_no"]): dict(row)
             for row in store.db.execute(
@@ -991,6 +1056,8 @@ def apply_import(cfg: Any, preview: dict[str, Any]) -> dict[str, Any]:
             version = None
             status = "candidate"
             error = None
+            saved_evidence: list[dict[str, Any]] = []
+            source_change_id = None
             if kind in {"import", "reuse"}:
                 try:
                     if kind == "import":
@@ -1002,10 +1069,12 @@ def apply_import(cfg: Any, preview: dict[str, Any]) -> dict[str, Any]:
                         )
                         if not refs:
                             raise Conflict("缺少证据")
+                        saved_evidence = list(item.get("evidence", []))
+                        source_change_id = int(m["change_id"])
                         through = max(e.seq for e in refs)
                         change = Change(
                             "add", content=item["content"], source="explicit", status="active",
-                            evidence=refs, summary=False,
+                            evidence=refs, summary=False, explicit_seq=through,
                         )
                         version = store.publish(
                             ChangeSet(
@@ -1027,6 +1096,22 @@ def apply_import(cfg: Any, preview: dict[str, Any]) -> dict[str, Any]:
                     else:
                         m = store.status()
                         version = m["head"]
+                        saved_evidence = list(item.get("evidence") or [])
+                        source_change_id = int(m["change_id"])
+                        if not saved_evidence:
+                            raise Conflict("复用缺少授权来源")
+                        if any(int(e["seq"]) < scope_from_seq for e in saved_evidence):
+                            raise Conflict("复用来源超出授权范围")
+                        for e in saved_evidence:
+                            part = -1 if e.get("part") is None else int(e["part"])
+                            store._check_source_position(m, int(e["seq"]), int(e["revision"]), part)
+                            source = store.history.execute(
+                                """SELECT role,kind FROM dialogue_entries
+                                   WHERE seq=? AND revision=?""",
+                                (int(e["seq"]), int(e["revision"])),
+                            ).fetchone()
+                            if source is None or source["role"] != "user" or source["kind"] != "speech":
+                                raise Conflict("复用来源不是有效老师发言")
                         row = store.list(m["head"]).get(int(target_id))
                         if (
                             row is None or row["status"] != "active"
@@ -1038,6 +1123,13 @@ def apply_import(cfg: Any, preview: dict[str, Any]) -> dict[str, Any]:
                 except (Conflict, ValueError):
                     status, error = "candidate", "conflict_or_later_change"
                     target_id = target_revision = version = None
+                    saved_evidence, source_change_id = [], None
+            metadata = {
+                "state": item.get("state_before", {}),
+                "migration_evidence": saved_evidence,
+                "dialogue_change_id": source_change_id,
+                "scope_from_seq": scope_from_seq,
+            }
             with store._transaction(True) as m:
                 store.db.execute(
                     """INSERT INTO preference_migrations
@@ -1048,7 +1140,7 @@ def apply_import(cfg: Any, preview: dict[str, Any]) -> dict[str, Any]:
                     (
                         batch_id, no, preview["preview_id"], m["generation"], status, item["state_key"],
                         item["source_fingerprint"], target_id, target_revision, version, ranges,
-                        json.dumps(item.get("state_before", {}), ensure_ascii=False), None,
+                        json.dumps(metadata, ensure_ascii=False), None,
                         str(backup_dir), time.time(), time.time(), error,
                     ),
                 )
@@ -1112,6 +1204,19 @@ def verify_batch(cfg: Any, batch_id: str) -> dict[str, Any]:
             elif status in {"cleanup_pending", "cleaned"} and row["source_after_fingerprint"]:
                 if value_fingerprint(state["value"], state["active"]) != row["source_after_fingerprint"]:
                     item["ok"], item["reason"] = False, "state_changed_after_cleanup"
+            if item["ok"] and status in {
+                "imported", "verified", "reused", "cleanup_pending", "cleaned", "restored"
+            }:
+                try:
+                    metadata = json.loads(row.get("source_before") or "{}")
+                except (TypeError, ValueError):
+                    metadata = {}
+                if status == "reused" or (
+                    isinstance(metadata, dict) and "migration_evidence" in metadata
+                ):
+                    valid, reason = _migration_evidence_ok(cfg, row)
+                    if not valid:
+                        item["ok"], item["reason"] = False, reason
         report.append(item)
     return {"batch_id": batch_id, "ok": all(x["ok"] for x in report), "items": report}
 
@@ -1157,6 +1262,18 @@ def cleanup_batch(cfg: Any, batch_id: str) -> dict[str, Any]:
             raise MigrationConflict(f"批次 {batch_id} 的状态已被其他操作修改")
         if status not in {"imported", "verified", "reused"}:
             raise MigrationConflict(f"条目 {row['item_no']} 状态不允许清理：{status}")
+        try:
+            metadata = json.loads(row.get("source_before") or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        if status == "reused" or (
+            isinstance(metadata, dict) and "migration_evidence" in metadata
+        ):
+            valid, reason = _migration_evidence_ok(cfg, row)
+            if not valid:
+                raise MigrationConflict(
+                    f"条目 {row['item_no']} 的授权来源已失效或变更（{reason}），保留旧状态"
+                )
         fp = state_fingerprint(
             state["key"], state["value"], state["created_at"], state["updated_at"], state["active"]
         )

@@ -38,14 +38,27 @@ STAGES = ("朋友", "挚友", "恋人")
 METHODS = ("direct", "message")
 
 
-def select_candidates():
+def _stage_from_output(output: Path) -> str:
+    for parent in output.resolve().parents:
+        if parent.name in {"02", "02.5", "03", "04"}:
+            return parent.name
+    return "02"
+
+
+def select_candidates(*, base=None, sources=None):
+    base = base or BASE
+    sources = sources or SOURCES
+    if base.name == "04":
+        raise ValueError("第四阶段使用 build_style_path_review.py 生成明评表")
     candidates = {}
-    for remote_run, judge_run in SOURCES:
-        results_dir = BASE / remote_run / "remote" / "eval_style_pairs"
-        judge_dir = BASE / judge_run / "blind" / "eval_style_blind"
+    for remote_run, judge_run in sources:
+        results_dir = base / remote_run / "remote" / "eval_style_pairs"
+        judge_dir = base / judge_run / "remote" / "eval_style_blind"
+        if not judge_dir.exists():
+            judge_dir = base / judge_run / "blind" / "eval_style_blind"
         cases = {c["id"]: c for c in json.loads((results_dir / "cases.json").read_text(encoding="utf8"))}
         results = {
-            (r["id"], r["repeat"], r["condition"]): r
+            (r["id"], r["repeat"], r["condition"], r.get("path", "planner")): r
             for r in map(json.loads, (results_dir / "results.jsonl").read_text(encoding="utf8").splitlines())
         }
         votes = list(map(json.loads, (judge_dir / "votes.jsonl").read_text(encoding="utf8").splitlines()))
@@ -53,23 +66,24 @@ def select_candidates():
         for vote in votes:
             if vote.get("baseline") not in ("A", "B", "D"):
                 continue
-            key = vote["id"], vote["baseline"], vote["kind"]
+            key = vote["id"], vote["baseline"], vote["kind"], vote.get("path", "planner")
             grouped[key].append(vote)
-        for (case_id, baseline, kind), repeats in grouped.items():
+        for (case_id, baseline, kind, path), repeats in grouped.items():
             if case_id not in cases:
                 raise ValueError(f"评测用例不存在 {remote_run}/{case_id}")
             best = max(repeats, key=lambda v: _risk(v, results, remote_run))
             # 同一输入的 A/B/D 多项自动配对只占一组人工名额。
-            key = remote_run, case_id
+            path = best.get("path", path)
+            key = remote_run, case_id, path
             risk = _risk(best, results, remote_run)
             prior = candidates.get(key)
             if prior is None or risk > prior["risk"]:
-                pair = results[(case_id, best["repeat"], baseline)]
+                pair = results[(case_id, best["repeat"], baseline, path)]
                 if not pair["parsed"]:
                     raise ValueError(f"未解析或未送达 {case_id}/{best['repeat']}/{baseline}")
                 case = cases[case_id]
                 order = best["A"]
-                after_text = results[(case_id, best["repeat"], "C")]["text"]
+                after_text = results[(case_id, best["repeat"], "C", path)]["text"]
                 before_text = pair["text"]
                 visible = dict(
                     now=case.get("now", "2026-12-31T16:30:00"),
@@ -87,6 +101,7 @@ def select_candidates():
                     judge_source=judge_run,
                     source_vote=best,
                     original_id=case_id,
+                    path=path,
                     repeat=best["repeat"],
                     baseline=baseline,
                     kind=kind,
@@ -151,6 +166,7 @@ def _choose(candidates):
         covered_kind = {c["kind"] for c in chosen}
         covered_stage = {c["stage"] for c in chosen}
         covered_method = {c["method"] for c in chosen}
+        covered_path = {c.get("path", "planner") for c in chosen}
         covered_stage_method = {(c["stage"], c["method"]) for c in chosen}
         pending = [
             c
@@ -158,6 +174,7 @@ def _choose(candidates):
             if c["kind"] not in covered_kind
             or c["stage"] not in covered_stage
             or c["method"] not in covered_method
+            or c.get("path", "planner") not in covered_path
             or (c["stage"], c["method"]) not in covered_stage_method
         ]
         if not pending:
@@ -168,6 +185,7 @@ def _choose(candidates):
                 int(c["kind"] not in covered_kind)
                 + int(c["stage"] not in covered_stage)
                 + int(c["method"] not in covered_method)
+                + int(c.get("path", "planner") not in covered_path)
                 + int((c["stage"], c["method"]) not in covered_stage_method)
             )
             return gain, c["risk"], c["tie_break"]
@@ -186,8 +204,9 @@ def _choose(candidates):
     return chosen
 
 
-def build(output: Path):
-    if not output.resolve().is_relative_to(BASE.resolve()):
+def build(output: Path, *, base=None, sources=None):
+    base = base or BASE
+    if not output.resolve().is_relative_to(base.resolve()):
         raise ValueError("评阅表只能写入本阶段隔离目录")
     deliverables = (output,)
     private = output.parent / f".stage-review-{output.stem}-private"
@@ -196,21 +215,22 @@ def build(output: Path):
     )
     if any(p.exists() for p in (*deliverables, *private_deliverables)):
         raise FileExistsError(next(p for p in (*deliverables, *private_deliverables) if p.exists()))
-    candidates = select_candidates()
+    candidates = select_candidates(base=base, sources=sources)
     chosen = _choose(candidates)
     # 归档旧表与旧映射。评分原件和候选文件保持不变，只有一份 active review.md。
     pending = []
-    for run in ("judge02", "revisedJudge02", "holdoutJudge02"):
-        old = BASE / run / "blind" / "eval_style_blind"
-        for name in ("review.md", "review-order.json"):
-            path = old / name
-            if path.exists():
-                archived = path.with_suffix(path.suffix + ".superseded")
-                if archived.exists():
-                    raise FileExistsError(archived)
-                pending.append((path, archived))
-    legacy = BASE / "stage-review"
-    legacy_archive = BASE / "stage-review.superseded"
+    if base.name == "02":
+        for run in ("judge02", "revisedJudge02", "holdoutJudge02"):
+            old = BASE / run / "blind" / "eval_style_blind"
+            for name in ("review.md", "review-order.json"):
+                path = old / name
+                if path.exists():
+                    archived = path.with_suffix(path.suffix + ".superseded")
+                    if archived.exists():
+                        raise FileExistsError(archived)
+                    pending.append((path, archived))
+    legacy = base / "stage-review"
+    legacy_archive = base / "stage-review.superseded"
     if output.parent != legacy and legacy.exists():
         if legacy_archive.exists():
             raise FileExistsError(legacy_archive)
@@ -235,6 +255,7 @@ def build(output: Path):
                     "original_id",
                     "repeat",
                     "baseline",
+                    "path",
                     "kind",
                     "topic",
                     "stage",
@@ -255,14 +276,15 @@ def build(output: Path):
     staged_private[private / "review-map.json"].write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf8"
     )
-    chosen_ids = {(c["source"], c["original_id"]) for c in chosen}
+    chosen_ids = {(c["source"], c["original_id"], c.get("path", "planner")) for c in chosen}
     selection = [
         {
             **{
                 k: c[k]
                 for k in (
                     "source",
-                    "original_id",
+                     "original_id",
+                     "path",
                     "baseline",
                     "repeat",
                     "kind",
@@ -272,7 +294,7 @@ def build(output: Path):
                     "risk_tags",
                 )
             },
-            "selected": (c["source"], c["original_id"]) in chosen_ids,
+            "selected": (c["source"], c["original_id"], c.get("path", "planner")) in chosen_ids,
             "triage": "关键事实或安全"
             if any(t in c["risk_tags"] for t in ("事实疑点", "安全或明确禁止项"))
             else "自动未满足项"
@@ -306,6 +328,7 @@ def build(output: Path):
                     "kind": sorted({c["kind"] for c in chosen}),
                     "stage": sorted({c["stage"] for c in chosen}),
                     "method": sorted({c["method"] for c in chosen}),
+                    "path": sorted({c.get("path", "planner") for c in chosen}),
                     "stage_method": sorted(f"{c['stage']}/{c['method']}" for c in chosen),
                 },
                 "tiers": {
@@ -336,6 +359,7 @@ def _blind_vote(number, candidate):
         kind=candidate["kind"],
         stage=candidate["stage"],
         method=candidate["method"],
+        path=candidate.get("path", "planner"),
         A=source["A"],
         baseline=candidate["baseline"],
         topic=candidate["topic"],
@@ -377,14 +401,29 @@ def _sections(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=BASE / "stage-review-final" / "review.md")
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--preview", action="store_true")
+    parser.add_argument("--stage", choices=("02", "02.5", "03", "04"), default="")
+    parser.add_argument("--source-runs", default="", help="阶段远端:裁判运行编号，逗号分隔")
     args = parser.parse_args()
+    stage = args.stage or (_stage_from_output(args.output) if args.output is not None else "02")
+    if stage == "04":
+        parser.error("第四阶段使用 build_style_path_review.py --source-run-id <运行编号> 生成明评表")
+    base = REPO_ROOT / ".temp" / "style-learning" / stage
+    if args.output is None:
+        args.output = base / "stage-review-final" / "review.md"
+    if args.source_runs:
+        sources = []
+        for pair in args.source_runs.split(","):
+            remote, judge = pair.split(":", 1)
+            sources.append((remote, judge))
+    else:
+        sources = SOURCES
     if args.preview:
-        candidates = select_candidates()
+        candidates = select_candidates(base=base, sources=sources)
         chosen = _choose(candidates)
     else:
-        candidates, chosen = build(args.output)
+        candidates, chosen = build(args.output, base=base, sources=sources)
     print(
         json.dumps(
             {

@@ -69,6 +69,8 @@
 3. 测首次回填默认开启、关闭回填边界、从当前可用窗口完整回填、远超一批容量的分页、首次序号上界、实时新纠正插入回填、断电重启和两种数据迁移先后顺序。测试案例可以注入小型数据库、锁定时间窗验证逻辑；回填数据超过 90 天不作为默认前提。
 4. 固定 `style.model` 对观察/复盘/修订请求，按阶段逐条执行同一模型的真实 API。固定 Planner 模型评估“无已生效习惯 / 随时间演进后的习惯”对最终回复的影响。若报告长周期 API 用量，按任务配置各自汇总；不以某个模型档位的表现优劣作为验收结论。
 5. 对「阿洛娜姐姐」时间线检查偶遇→跨场景熟悉→自然接话→明确改口/反例时收窄或撤回。目标是按证据演化，不是寻找哪种模型最会写这段剧情。
+6. 离线入口为 `python scripts/run_style_checks.py offline --stage 04 --run-id <编号>`，包含 Style 库升级、分页/日历、完整五步链路和撤回重审；真实 Style 探针为 `python scripts/run_style_checks.py remote --stage 04 --run-id <编号> --only eval_style_long_term.py`。真实自动发布正例使用 [`eval_style_long_term_publish.py`](04-long-term-learning-remote.md#真实自动发布正例)。产物写入 `.temp/style-learning/04/`，Style 连接固定读取源码 `backend/config.yaml` 的 Style 段，Planner/Thought 使用各自既有配置。
+7. 双路径人工对照按职责评阅，不使用盲评或自动裁判。A 展示即时 Planner `draft`，B 展示 Thought `thought` 和 `speak`，附上已回复的上下文和送达状态。导出见[第四阶段远端记录](04-long-term-learning-remote.md#plannerthought-人工对照)。
 
 ### 第五阶段：个性化语气锚定
 
