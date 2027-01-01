@@ -2,8 +2,6 @@
 
 仓库一级模块与入口见根目录 [`README.md`](../README.md)。下文为完整目录树。
 
-设计方案：[原始对话存储与阿洛娜个性化学习](style-learning/README.md)（分六阶段实施，含各阶段验收要求）。
-
 ```
 arona-ai/
 ├── backend/                    # Python 后端服务（FastAPI + WebSocket）
