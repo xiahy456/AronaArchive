@@ -28,7 +28,8 @@ from pathlib import Path
 
 import httpx
 
-from style_fixtures import ROOT, NOW, cases, directory, holdout
+from style_eval_clock import recorded_time
+from style_fixtures import ROOT, cases, directory, holdout
 from style_learning_paths import ensure_stage_path, selected_stage
 from app.config import BACKEND_DIR, load_config
 from app.stance.stance_schema import STAGES
@@ -86,8 +87,9 @@ def _fields(text):
 def samples(source):
     ensure_stage_path(source)
     dataset = json.loads((source / "cases.json").read_text(encoding="utf8"))
-    extra = dataset == list(holdout())
-    if not extra and dataset != list(cases()):
+    questions = [{k: v for k, v in case.items() if k != "now"} for case in dataset]
+    extra = questions == list(holdout())
+    if not extra and questions != list(cases()):
         raise ValueError("夹具版本不一致")
     index = {}
     for line in (source / "results.jsonl").read_text(encoding="utf8").splitlines():
@@ -102,6 +104,7 @@ def samples(source):
         for repeat in range(3):
             conditions = ("A", "C") if extra else ("A", "B", "C", "D", "BC")
             group = {v: index.pop((case["id"], repeat, v)) for v in conditions}
+            stamp = recorded_time(case, *group.values())
             if any(r["stage"] != STAGES[i % 3] for r in group.values()):
                 raise ValueError("关系不一致")
             for baseline in ["A", "B", "D"] if case["kind"] == "适用" else ["A"]:
@@ -120,7 +123,7 @@ def samples(source):
                     path="planner",
                 )
                 visible = dict(
-                    now=case.get("now", NOW.isoformat()),
+                    now=stamp,
                     kind=row["kind"],
                     stage=row["stage"],
                     method=row["method"],

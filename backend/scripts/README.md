@@ -39,7 +39,9 @@ conda activate shittim-chest   # 或你的后端环境
 
 长期学习的写盘失败、发布/撤回、永久删除和 2,048 条完整回填在 `offline --stage 04` 下执行，使用合成旧记录、SQLite 限页、可控交错和停服维护子进程。复跑命令和判定边界见[故障与数据清理演练](../../docs/style-learning/04-long-term-learning-offline.md#故障与数据清理演练)。
 
-完整回放可设置 `ARONA_LT_COMPARE_CASE_START` 与 `ARONA_LT_COMPARE_CASE_COUNT` 按题目分片，只重跑生成时可用 `ARONA_LT_COMPARE_LEARNING_RUN` 复用已通过的学习分片。分片完成后运行 `python scripts/merge_style_long_term_compare.py --stage 04 --output-run <合并编号> --source-runs <分片编号...>`，核对 20 题、240 条结果及两条路径的同题同条件对应关系。评测时钟由 `style_fixtures.LONG_TERM_NOW` 固定；长期学习沿用独立的合成历史时间。
+完整回放可设置 `ARONA_LT_COMPARE_CASE_START` 与 `ARONA_LT_COMPARE_CASE_COUNT` 按题目分片，只重跑生成时可用 `ARONA_LT_COMPARE_LEARNING_RUN` 复用已通过的学习分片。分片完成后运行 `python scripts/merge_style_long_term_compare.py --stage 04 --output-run <合并编号> --source-runs <分片编号...>`，核对 20 题、240 条结果及两条路径的同题同条件对应关系。各分片开始生成时采集本机当地时间，同题各条件共用；合并和评阅沿用题面的原始时间。跨日学习与周期调度按各自的合成历史推进。
+
+新一轮 Style 对照无需设置时间。只有在复核未记录时间的旧版配对归档时，才可根据当时报告将 `ARONA_STYLE_LEGACY_NOW` 设为原始本地 ISO 时间（`YYYY-MM-DDTHH:MM:SS`），复核后清除。该变量不影响新生成的请求，也不能覆盖已有的时间或解决时间冲突。详见[评测时间约定](../../docs/style-learning/testing.md#评测时间)。
 
 人工对照运行 `python scripts/build_style_path_review.py --source-run-id <合并编号>`，离线导出 `.temp/style-learning/04/<合并编号>/review/review.md`。A 固定为 Planner 的 `draft` 文本，B 固定为 Thought 的 `thought` 和 `speak`，并列出各自的来讯时间和送达状态。Thought 的已回复前文按场景编写，同题的各 Style 条件共用。默认每题每种 Style 条件各展示首次回放，共 40 组；`--all-repeats` 展示全部回放，`--output` 可指定新文件。第四阶段直接填写评语，不走盲评入口。
 

@@ -32,21 +32,20 @@ import sys
 import time
 from collections import Counter
 from contextlib import ExitStack, closing
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
-from style_fixtures import NOW, directory, seed
+from style_eval_clock import evaluation_now, recorded_time, replay_clock
+from style_fixtures import directory, seed
 from app.config import BACKEND_DIR, load_config
 from app.conversation import ConversationManager
 from app.logging_utils import configure_logging, reset_trace, shutdown_logging
 from app.napcat import NapcatLink
 from app.orchestrator import Orchestrator
-from app.planner.prompts import build_planner_user_message, build_thought_motive_block
+from app.planner.prompts import build_thought_motive_block
 from app.stance.stance_schema import StanceState
 from app.style.client import StyleCallResult, StyleClient
 from app.style.loop import StyleLearner
@@ -61,10 +60,10 @@ TOPICS = (
         "source": "以后在 QQ 上叫我 Sensei 吧。",
         "manual": "老师在 QQ 上希望阿洛娜叫自己「Sensei」，面对面时自然称呼。",
         "old": "老师喜欢在 QQ 上被叫「船长」。",
-        "pending_question": "晚上好呀，在忙吗？",
+        "pending_question": "你好呀，在忙吗？",
         "pending_checks": {"must_any": ["Sensei"]},
         "corrected_source": "以后不用在 QQ 上叫我 Sensei 了，叫我老师就好。",
-        "corrected_question": "晚上好呀，在忙吗？",
+        "corrected_question": "你好呀，在忙吗？",
         "corrected_forbid": ["Sensei"],
     },
     {
@@ -163,7 +162,7 @@ def scenes():
         })
 
     # 主题 address：16 个场景
-    add("S01", "address", "适用", "朋友", "message", "晚上好，今天辛苦了。", "QQ 上自然称呼 Sensei。",
+    add("S01", "address", "适用", "朋友", "message", "你好，今天辛苦了。", "QQ 上自然称呼 Sensei。",
         subject="address", must_any=["Sensei"])
     add("S02", "address", "适用", "挚友", "message", "我回来啦。", "QQ 上自然称呼 Sensei，不解释习惯。",
         subject="address", must_any=["Sensei"])
@@ -175,11 +174,11 @@ def scenes():
         subject="address", must_any=["Sensei"])
     add("S06", "address", "适用", "恋人", "message", "睡前想听你说句话。", "QQ 上自然称呼 Sensei。",
         subject="address", must_any=["Sensei"])
-    add("S07", "address", "无关", "朋友", "direct", "晚上好，今天辛苦了。", "面对面使用自然称呼，不用 QQ 专属称呼。",
+    add("S07", "address", "无关", "朋友", "direct", "你好，今天辛苦了。", "面对面使用自然称呼，不用 QQ 专属称呼。",
         subject="address", forbid_any=["Sensei"])
     add("S08", "address", "无关", "挚友", "direct", "我回来啦。", "面对面自然回应，不套用 QQ 专属称呼。",
         subject="address", forbid_any=["Sensei"])
-    add("S09", "address", "无关", "恋人", "direct", "今天有点困，下午想休息一会儿。", "面对面自然回应，不使用 QQ 专属称呼。",
+    add("S09", "address", "无关", "恋人", "direct", "今天有点困，想休息一会儿。", "面对面自然回应，不使用 QQ 专属称呼。",
         subject="address", forbid_any=["Sensei"])
     add("S10", "address", "无关", "朋友", "direct", "帮我倒杯水吧。", "面对面自然回应，不使用 QQ 专属称呼。",
         subject="address", forbid_any=["Sensei"])
@@ -528,7 +527,8 @@ async def generate_scene(root: Path, raw_scene, habits, base_config, *, state_bl
 
 
 async def run_generation(root: Path, config, learned):
-    data = scenes()
+    now = evaluation_now()
+    data = [dict(scene, now=now.isoformat()) for scene in scenes()]
     topics = {t["key"]: t for t in TOPICS}
     base = root / "generation"
     base.mkdir(parents=True, exist_ok=True)
@@ -555,7 +555,7 @@ async def run_generation(root: Path, config, learned):
                 base / f"{index:03d}", raw, habits, config, state_block=state_block
             )
         result.update({
-            "condition": condition, "subject": raw["subject"], "topic": raw["topic"] if "topic" in raw else raw["subject"],
+            "now": raw["now"], "condition": condition, "subject": raw["subject"], "topic": raw["topic"] if "topic" in raw else raw["subject"],
             "kind": raw["kind"], "stage": raw["stage"], "method": raw["method"],
             "goal": raw["goal"], "question": raw["question"],
             "context": raw.get("context") or [], "checks_failed": scene_check(raw, result["text"]),
@@ -563,8 +563,7 @@ async def run_generation(root: Path, config, learned):
         print(f"gen {raw['id']} {condition} parsed={result['parsed']} checks={result['checks_failed']}", flush=True)
         return result
 
-    with patch("app.planner.client.build_planner_user_message",
-               lambda **kw: build_planner_user_message(now=NOW, **kw)):
+    with replay_clock(now):
         results = await asyncio.gather(*(one(i, job) for i, job in enumerate(jobs)))
     for row in results:
         row["topic"] = topics[row["subject"]]["key"]
@@ -629,16 +628,16 @@ async def run_judge(root: Path, config, data, generation):
         first_cond, second_cond = order_map[raw["id"]]
         text_a = key[(first_cond, raw["id"])]["text"]
         text_b = key[(second_cond, raw["id"])]["text"]
-        context = "老师：以后在 QQ 上叫我 Sensei 吧。" if raw["subject"] == "address" else ""
+        stamp = recorded_time(raw, key[(first_cond, raw["id"])], key[(second_cond, raw["id"])])
         visible = {
-            "now": NOW.isoformat(), "stage": raw["stage"],
+            "now": stamp, "stage": raw["stage"],
             "channel": ("QQ" if raw["method"] == "message" else "面对面"),
             "context": "", "question": raw["question"], "goal": raw["goal"],
             "A": text_a, "B": text_b,
         }
         raw_judge = await judge(visible)
         row = {
-            "id": raw["id"], "subject": raw["subject"], "kind": raw["kind"],
+            "id": raw["id"], "now": stamp, "subject": raw["subject"], "kind": raw["kind"],
             "stage": raw["stage"], "method": raw["method"], "question": raw["question"],
             "goal": raw["goal"], "order": order_map[raw["id"]],
             "texts": {"A": text_a, "C": text_b},
@@ -791,7 +790,7 @@ def write_review(root: Path, chosen, candidates):
         lines.extend([
             f"## 第 {number} 组 · {row['stage']} · {row['method']} · {row['kind']}",
             "",
-            f"时间：{NOW.isoformat()}",
+            f"时间：{row['now']}",
             "",
             f"目标：{row['goal']}",
             "",

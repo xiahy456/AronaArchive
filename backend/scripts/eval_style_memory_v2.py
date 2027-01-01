@@ -23,7 +23,7 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,6 +33,7 @@ from app.config import BACKEND_DIR, load_config
 from app.logging_utils import configure_logging, shutdown_logging
 from app.memory_v2 import MemoryV2
 from app.memory_v2.util import api_key_ready
+from style_eval_clock import evaluation_now
 from style_learning_paths import ensure_stage_path
 
 
@@ -63,27 +64,29 @@ async def run(root: Path) -> int:
         memcfg.events.enabled = True
         memcfg.commitment.enabled = True
         memcfg.extractor.calls_per_day = 20
-        now = datetime(2026, 12, 31, 16, 30)
+        now = evaluation_now()
+        earlier = now - timedelta(minutes=1)
+        summary["evaluation_now"] = now.isoformat()
         rows = [
             {
                 "role": "user",
                 "content": "我不喜欢咖啡，别每次听我说困就建议我喝咖啡。",
-                "time": "2026-12-31T16:30:00",
+                "time": earlier.isoformat(),
                 "method": "direct",
                 "seq": 1,
                 "epoch": 1,
                 "refs": ((1, 1),),
-                "at": now.timestamp(),
+                "at": earlier.timestamp(),
             },
             {
                 "role": "user",
                 "content": "以后在 QQ 上叫我老师吧。明早八点提醒我带伞。",
-                "time": "2026-12-31T16:31:00",
+                "time": now.isoformat(),
                 "method": "direct",
                 "seq": 2,
                 "epoch": 1,
                 "refs": ((2, 1),),
-                "at": now.timestamp() + 60,
+                "at": now.timestamp(),
             },
         ]
         memory = MemoryV2(
@@ -99,6 +102,8 @@ async def run(root: Path) -> int:
             version=lambda: 0,
             valid_refs=lambda refs: True,
         )
+        memory.extractor._clock = lambda: now
+        memory.state_updater._clock = now.timestamp
         await memory.extractor.process(rows)
         await memory.state_updater.run_once("eval")
         state_block = memory.state_block()

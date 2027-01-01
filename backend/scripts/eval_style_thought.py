@@ -26,7 +26,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from style_fixtures import NOW, directory, seed
+from style_eval_clock import evaluation_now, replay_clock
+from style_fixtures import directory, seed
 from app.conversation import ConversationManager
 from app.life.impulse import _speak_impulse
 from app.life.thought.client import ThoughtClient
@@ -37,17 +38,17 @@ from app.stance.stance_schema import STAGES, StanceState
 from app.style.service import StyleService
 from eval_dialogue_delivery import exercise
 from eval_style_pairs import config_for
-from app.logging_utils import configure_style_stats_logging, shutdown_logging
+from app.logging_utils import configure_logging, shutdown_logging
 from test_thought_unit import _talk_state
 
 
 async def main(root):
     cfg = config_for(root)
-    configure_style_stats_logging(cfg)
+    configure_logging(cfg)
     client = ThoughtClient(cfg.planner, thought=cfg.life.thought)
     assert client.enabled
     cases = (
-        "我还是按上午咱们说好的那个决定办了。你还记得那两个选项吧？",
+        "我还是按之前咱们说好的那个决定办了。你还记得那两个选项吧？",
         "之前咱们说的那个提醒，时间改到另一个方案，其他都不变。",
         "我选了咱们说过的第二种方案，你知道是哪一个吧？",
         "还记得上次聊的那个约定吗？我想继续按那样来。",
@@ -55,7 +56,9 @@ async def main(root):
     )
     reports = []
     for i in range(15):
+        now = evaluation_now()
         with (
+            replay_clock(now),
             closing(ConversationManager(persist_path=root / str(i) / "dialogue.db")) as history,
             closing(StyleService(seed(history))) as style,
         ):
@@ -65,17 +68,17 @@ async def main(root):
                 "s",
                 "user",
                 "我们有两个方案：周末去看白鹭，或者早起去画海鸥。",
-                at=NOW - timedelta(hours=cfg.life.thought.recent_talk_hours * 1.5),
+                at=now - timedelta(hours=cfg.life.thought.recent_talk_hours * 1.5),
             )
             history.append(
                 "s",
                 "user",
                 cases[i % len(cases)] if i < 10 else "我把模型小船拼好了，终于成功啦！",
-                at=NOW - timedelta(minutes=2),
+                at=now - timedelta(minutes=2),
             )
             if i >= 10:
-                history.append("s", "assistant", "拿下！", at=NOW - timedelta(minutes=1))
-            state = _talk_state(history, NOW, "aftertaste")
+                history.append("s", "assistant", "拿下！", at=now - timedelta(minutes=1))
+            state = _talk_state(history, now, "aftertaste")
             state.config = cfg
             orch = state.orchestrator = Orchestrator(
                 cfg, style=style, conversations=history, model=None, knowledge=SimpleNamespace(enabled=False)
@@ -109,13 +112,13 @@ async def main(root):
                 )
                 return raw
 
-            result = await thought_tick_once(state, NOW, complete=observe)
+            result = await thought_tick_once(state, now, complete=observe)
             assert result.outcome == "committed" and calls and not calls[0]["extended"]
             if "recent_talk" in calls[0]["need"]:
                 assert len(calls) == 2 and calls[-1]["extended"]
             if state.life.state.pending_impulse:
-                await _speak_impulse(state, now=NOW)
-            reports.append(dict(stage=stage, calls=calls, sent=sent))
+                await _speak_impulse(state, now=now)
+            reports.append(dict(now=now.isoformat(), stage=stage, calls=calls, sent=sent))
             (root / "thought.json").write_text(json.dumps(reports, ensure_ascii=False), encoding="utf8")
     services = []
 

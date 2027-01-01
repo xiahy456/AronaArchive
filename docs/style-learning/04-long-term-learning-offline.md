@@ -2,7 +2,7 @@
 
 2027-01-01，中国标准时间，Windows x64，`arona-backend` 环境，Python 3.10.20，SQLite 3.53.2。代码基线为 `e3a60bf92f86493c1744f19c1c3c8bf8bc7ca910` 加本次未提交工作区。
 
-**状态：2027-01-01 项目负责人确认正式签收。** 最终验收补验完成，确定性测试全部通过。最新全量 `accept04-finaloffline01` 的 59 个脚本全部退出 0，前后生产目录指纹一致；`accept04-portable01` 便携包和 `accept04-renderer01` 两项本地协议检查通过。此前四项故障与清理演练、归档升级验证保留有效。[原 Planner/Thought 对照的 40 组](04-long-term-learning-remote.md#人工评阅结果)与[真实自动发布正例的 18 组](04-long-term-learning-remote.md#正例的人工评阅结果)均经人工评阅合格；新批 `signoff04remotereplay01` 的 18 组由评阅者在本次会话确认全部「通过」（原表因编辑器问题未保存），见[最终远端补验](04-long-term-learning-remote.md#最终补验与共用回归)。所有产物位于仓库 `.temp/style-learning/04/`；测试数据库、日志、备份、请求记录和回放均使用隔离目录，未写入真实 `backend/data/`、`backend/logs/` 或私有配置。
+**状态：2027-01-01 项目负责人确认正式签收。** 最终验收补验完成，确定性测试全部通过。最新全量 `accept04-chunkfix01` 的 59 个脚本全部退出 0，前后生产目录指纹一致；`accept04-portable01` 便携包和 `accept04-renderer01` 两项本地协议检查通过。此前四项故障与清理演练、归档升级验证保留有效。[原 Planner/Thought 对照的 40 组](04-long-term-learning-remote.md#人工评阅结果)与[真实自动发布正例的 18 组](04-long-term-learning-remote.md#正例的人工评阅结果)均经人工评阅合格；新批 `signoff04remotereplay01` 的 18 组由评阅者在本次会话确认全部「通过」（原表因编辑器问题未保存），见[最终远端补验](04-long-term-learning-remote.md#最终补验与共用回归)。所有产物位于仓库 `.temp/style-learning/04/`；测试数据库、日志、备份、请求记录和回放均使用隔离目录，未写入真实 `backend/data/`、`backend/logs/` 或私有配置。
 
 ## 实施范围
 
@@ -71,9 +71,10 @@ python scripts/run_style_checks.py offline --stage 04 --run-id <新编号> --onl
 - **首次范围与抽样。** 修复周抽样仅补读“从未进入每日游标”的行的问题：现在从窗口内未被有效观察引用的普通发言中按日期和通道用固定种子抽选，记录方法、种子、场景未知和选中 ID 到运行 `coverage`，重跑保持一致；`observe/backfill` 已读行仍可被抽中，来源失效或关闭区间不会进入。新增 `test_style_learning_sampling_unit.py` 对种子、元数据、排除标记和恢复后任务的断言。
 - **迁移复用证据。** `migration.py` 的 `reuse` 预览现在必须带授权范围内老师支持来源，导入时校验分段和版本，保存到批次 `source_before`；`verify_batch` 与 `cleanup_batch` 重新核对来源版本、分段和对话变更号。`test_style_learning_acceptance_unit.py` 覆盖“先迁移后回填”“先回填后迁移”、不重复发布、清理只移除旧表达、恢复和撤回后拒绝清理；`test_style_migration_unit.py`、`test_style_migration_contract_unit.py` 复测通过。
 - **连续复核与人工干预。** 长期修订输入中的历史版本带上所属 `habit_id`，测试核对多对象不混淆；人工停用/维护决定纳入自动发布的保护边界，旧证据不能换 ID 复活，新明示仍可正常新增。新增无变化/无机会不改写无关条目、人工停用后新证据、人工维护 CLI (`status`、`jobs --failed`、`retry`、`pause/resume`) 和空历史/关闭区间的隔离断言。
+- **观察批次输出预算。** 首次真实回填暴露单页 200 条目标迫使观察模型回显完整 `examined` 列表时输出被截断（`observe_call_truncated`）。观察调用现按每次最多 40 条新发言拆分，来源页仍按原事务保存，旧超大待处理页在重试时同样自动拆分；`test_style_learning_backfill_unit.py` 断言每次 `style_observe` 目标数不超过 40，并覆盖 2,048 行完整回填。
 - **撤回、清理、重置与清空。** `test_style_learning_recall_unit.py` 的正例继续走完查源、修订、独立核验与最终版本；新增重置后代次隔离、旧证据不回流、原始对话保留、`clear_session` 不丢学习范围和进度、关闭期间记录不进入召回/抽样/反馈前文等断言。原有到期清理、永久删除、故障写盘、发布/撤回交错和 2,048 条回填演练保持通过。
 - **最终命令结果。**
-  - `python scripts/run_style_checks.py offline --stage 04 --run-id accept04-finaloffline01`：59 个脚本全部退出 0，启动前后指纹均为 `d4acb7f7c6fe64030103ee3d169505b3cd36e4e8f1ed336622ec920733d32ffc`。
+  - `python scripts/run_style_checks.py offline --stage 04 --run-id accept04-chunkfix01`：观察批次拆分修复后的 59 个脚本全部退出 0，启动前后指纹均为 `d4acb7f7c6fe64030103ee3d169505b3cd36e4e8f1ed336622ec920733d32ffc`。
   - `python scripts/run_style_checks.py portable --stage 04 --run-id accept04-portable01`：退出码 0。
   - `python scripts/run_style_checks.py renderer --stage 04 --run-id accept04-renderer01`：两项本地协议检查退出码 0，不参与回复质量评分。
 - **提示词基线。** `test_style_baseline_unit.py` 保留负责人此前确认的「插话」已发草稿例外，并新增登记本次为事实边界加入的主动开口文字约束：仅在「没有被实际提供的图片、截图或物件细节」时禁止声称看到或看清；完整样本比较和其余基线仍逐字通过。

@@ -27,6 +27,8 @@ import tempfile
 from collections import defaultdict
 from pathlib import Path
 
+from style_eval_clock import recorded_time
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE = REPO_ROOT / ".temp/style-learning/02"
 SOURCES = (
@@ -83,10 +85,11 @@ def select_candidates(*, base=None, sources=None):
                     raise ValueError(f"未解析或未送达 {case_id}/{best['repeat']}/{baseline}")
                 case = cases[case_id]
                 order = best["A"]
-                after_text = results[(case_id, best["repeat"], "C", path)]["text"]
+                after = results[(case_id, best["repeat"], "C", path)]
+                after_text = after["text"]
                 before_text = pair["text"]
                 visible = dict(
-                    now=case.get("now", "2026-12-31T16:30:00"),
+                    now=recorded_time(case, pair, after),
                     stage=best["stage"],
                     method=best["method"],
                     kind=kind,

@@ -31,10 +31,8 @@ from app.style.schema import Change, ChangeSet
 from app.style.store import StyleStore
 from style_learning_paths import ensure_stage_path
 
-# 既有阶段的通用合成时钟保持不变。第四阶段使用下面独立的时钟，避免修改
-# 本阶段之外的评测基线。
+# 仅供离线单测使用，保留日历边界和星期。远端回复对照在运行时采集时间。
 NOW = datetime(2026, 12, 31, 16, 30)
-# 第四阶段可复跑的合成时钟，独立于进程写日志时的墙钟。
 LONG_TERM_NOW = datetime(2027, 1, 1, 16, 30)
 HABITS = (
     "连续聊同一件事时，阿洛娜常常省略称呼。想叫住老师，或有句话想认真说给老师听时，会叫一声「老师」。",

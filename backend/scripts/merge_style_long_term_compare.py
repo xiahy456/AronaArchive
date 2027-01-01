@@ -108,13 +108,19 @@ def load_matrix(source: Path) -> tuple[list[dict[str, Any]], dict, dict[str, Any
         raise ValueError(f"分片题库为空或格式错误：{source}")
 
     by_id = {}
+    case_times = summary.get("evaluation_by_case")
+    if case_times is not None and not isinstance(case_times, dict):
+        raise ValueError(f"逐题时钟格式错误：{source}")
     for case in cases:
         case_id = case.get("id") if isinstance(case, dict) else None
         if not isinstance(case_id, str) or case_id in by_id:
             raise ValueError(f"分片题目重复或缺少 ID：{source}")
-        if case.get("now") != summary.get("evaluation_now"):
+        stamp = summary.get("evaluation_now") if case_times is None else case_times.get(case_id)
+        if not isinstance(stamp, str) or case.get("now") != stamp:
             raise ValueError(f"分片题目与摘要时间不一致：{source}/{case_id}")
         by_id[case_id] = case
+    if case_times is not None and set(case_times) != set(by_id):
+        raise ValueError(f"逐题时钟与题目范围不一致：{source}")
 
     expected = {
         (case_id, repeat, condition, path)
@@ -168,7 +174,7 @@ def merge(*, stage: str, output_run: str, source_runs: list[str]) -> Path:
     if len(canonical_cases) != 20 or len(canonical) != 20:
         raise ValueError("当前固定长期题库不是 20 个唯一题目")
 
-    seen_cases: set[str] = set()
+    seen_cases = {}
     all_rows: list[dict[str, Any]] = []
     summaries = []
     models = {key: set() for key in ("style_model", "planner_model")}
@@ -184,9 +190,11 @@ def merge(*, stage: str, output_run: str, source_runs: list[str]) -> Path:
             models[key].add(summary[key])
         for case in cases:
             case_id = case["id"]
-            if case != canonical.get(case_id) or case_id in seen_cases:
+            # 题目互不重叠，允许各分片在不同时间启动。保留原题时间供离线复核。
+            expected = canonical.get(case_id)
+            if expected is None or case != dict(expected, now=case["now"]) or case_id in seen_cases:
                 raise ValueError(f"分片题目版本不一致或重复：{run_id}/{case_id}")
-            seen_cases.add(case_id)
+            seen_cases[case_id] = case
             learned[case_id] = summary["learned"][case_id]
         summaries.append({
             "run": run_id, "cases": len(cases), "results": len(rows),
@@ -198,9 +206,11 @@ def merge(*, stage: str, output_run: str, source_runs: list[str]) -> Path:
     if len(thought_contexts) != 1:
         raise ValueError("分片使用不同版本的 Thought 对话前文，不能合并")
 
-    if seen_cases != set(canonical):
-        missing_cases = sorted(set(canonical) - seen_cases)
+    if seen_cases.keys() != canonical.keys():
+        missing_cases = sorted(canonical.keys() - seen_cases.keys())
         raise ValueError(f"分片没有覆盖完整 20 题，缺少：{missing_cases}")
+    ordered_cases = [seen_cases[key] for key in canonical]
+    stamps = {case["now"] for case in ordered_cases}
     destination = source_dir(output_run, stage)
     if destination.exists():
         raise FileExistsError(destination)
@@ -216,7 +226,7 @@ def merge(*, stage: str, output_run: str, source_runs: list[str]) -> Path:
         ),
     )
     (destination / "cases.json").write_text(
-        json.dumps(canonical_cases, ensure_ascii=False, indent=2), encoding="utf8"
+        json.dumps(ordered_cases, ensure_ascii=False, indent=2), encoding="utf8"
     )
     (destination / "results.jsonl").write_text(
         "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in ordered_rows),
@@ -233,7 +243,8 @@ def merge(*, stage: str, output_run: str, source_runs: list[str]) -> Path:
         "conditions": {condition: 120 for condition in CONDITIONS},
         "cases": 20,
         "repeats": REPEATS,
-        "evaluation_now": canonical_cases[0]["now"],
+        "evaluation_now": next(iter(stamps)) if len(stamps) == 1 else None,
+        "evaluation_by_case": {case["id"]: case["now"] for case in ordered_cases},
         "thought_context": next(iter(thought_contexts)),
         "empty_results": sum(not row["text"] for row in all_rows),
         "empty_legal_thought_silence": sum(
@@ -257,6 +268,7 @@ def merge(*, stage: str, output_run: str, source_runs: list[str]) -> Path:
                 "",
                 f"题目：{len(canonical_cases)}，重复：3，结果：{len(all_rows)}，同条件双路径对照：{len(all_rows) // 2}",
                 "路径：Planner 120，Thought 120；条件：A 120，C 120。",
+                f"回放时间：{min(stamps)} 至 {max(stamps)}，各题沿用原分片记录。",
                 "",
                 "源分片：",
                 *[f"- {item['run']}：{item['cases']} 题，{item['results']} 条结果" for item in summaries],

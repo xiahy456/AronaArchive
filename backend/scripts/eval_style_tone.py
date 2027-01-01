@@ -28,21 +28,19 @@ import argparse
 import asyncio
 import contextvars
 import json
-import logging
 import time
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 
+from style_eval_clock import evaluation_now, replay_clock
 from style_fixtures import directory
 from app.config import load_config
+from app.logging_utils import configure_logging, shutdown_logging
 from app.planner.client import PlannerClient
-from app.planner.prompts import build_planner_user_message
 from app.style.inject import render
 
-NOW = datetime(2026, 12, 31, 16, 30)
 IRRELEVANT_HABIT = (
     "老师检查天文望远镜的赤道仪校准记录时，阿洛娜会把校准步骤叫作「对星」，"
     "也喜欢听他聊当晚的观测计划，陪他一起把记录整理好。"
@@ -52,7 +50,7 @@ SAMPLES = [
     # 日常对话（5 direct / 5 message）
     dict(id="D01", category="日常对话", channel="direct", text="阿洛娜，我回来了。今天外面好冷啊。",
          habit="老师回到家时，阿洛娜的欢迎总是带着暖意，也很自然地惦记着他冷不冷。"),
-    dict(id="D02", category="日常对话", channel="message", text="下午好……昨晚没睡好，今天一直没什么精神。",
+    dict(id="D02", category="日常对话", channel="message", text="阿洛娜……昨晚没睡好，今天一直没什么精神。",
          habit="老师说没睡好、没精神时，阿洛娜会真心惦记他的状态，语气里也带着想让他舒服一点的关心。"),
     dict(id="D03", category="日常对话", channel="direct", text="今天把拖了好几天的报告交上去了，终于松了一口气。",
          habit="老师分享工作进展时，阿洛娜会由衷替他高兴，也对他接下来怎么放松挺好奇的。"),
@@ -66,7 +64,7 @@ SAMPLES = [
          habit="老师分享自己做的饭时，阿洛娜会真心夸一句，也容易忍不住好奇他吃得开不开心、想多听他说说。"),
     dict(id="D08", category="日常对话", channel="message", text="周末天气好像不错，要不要出去走走？",
          habit="老师问周末要不要出门时，阿洛娜会自然流露自己的向往，也乐意给出一点轻松的主意。"),
-    dict(id="D09", category="日常对话", channel="direct", text="下午好，阿洛娜。今天醒得特别早。",
+    dict(id="D09", category="日常对话", channel="direct", text="你好呀，阿洛娜。今天醒得特别早。",
          habit="老师跟阿洛娜打招呼时，她会用轻快的声音应一声，也愿意顺口分享一点今天的小期待。"),
     dict(id="D10", category="日常对话", channel="message", text="我快到家了，路上有点堵。",
          habit="老师说快到家时，阿洛娜会像等着他回来一样应一声，也忍不住叮嘱他路上慢一点、平安到家最重要。"),
@@ -118,11 +116,6 @@ _REASONING_CAPTURE = contextvars.ContextVar("tone_reasoning_capture", default=No
 _ORIGINAL_POST = None
 
 
-def _capture_exchange(*_args, **_kwargs):
-    """Keep log_llm_exchange from writing any real exchange in this script."""
-    return ""
-
-
 async def _capture_post(self, url, *args, **kwargs):
     """Call the real API and retain synthetic-test reasoning content per task."""
     response = await _ORIGINAL_POST(self, url, *args, **kwargs)
@@ -137,7 +130,9 @@ async def _capture_post(self, url, *args, **kwargs):
 
 
 async def run(root: Path):
-    cfg = load_config()
+    cfg = load_config().model_copy(deep=True)
+    cfg.logging.dir = str(root / "logs")
+    configure_logging(cfg)
     assert cfg.planner.enabled and cfg.planner.api_key, "需要本机 config.yaml 的 planner 配置"
     assert len(SAMPLES) == 30
     assert sum(s["channel"] == "direct" for s in SAMPLES) == 15
@@ -209,17 +204,15 @@ async def run(root: Path):
     jobs = [(s, c) for s in SAMPLES for c in CONDITIONS]
     global _ORIGINAL_POST
     _ORIGINAL_POST = httpx.AsyncClient.post
-    with (
-        patch("app.planner.client.log_llm_exchange", _capture_exchange),
-        patch.object(httpx.AsyncClient, "post", _capture_post),
-    ):
+    now = evaluation_now()
+    with replay_clock(now), patch.object(httpx.AsyncClient, "post", _capture_post):
         raw = await asyncio.gather(*(one(s, c) for s, c in jobs))
     by_key = {(s["id"], c): r for (s, c), r in zip(jobs, raw, strict=True)}
     output = {
         "meta": {
             "started_at": started,
             "elapsed_sec": round(time.time() - started, 3),
-            "now": NOW.isoformat(),
+            "now": now.isoformat(),
             "model": cfg.planner.model,
             "temperature": cfg.planner.temperature,
             "max_tokens": cfg.planner.max_tokens,
@@ -263,13 +256,10 @@ def main():
     if root.exists():
         raise SystemExit(f"运行目录已存在：{root}")
     root.mkdir(parents=True)
-    # 不写真实日志文件；真实 planner 配置只读使用。
-    logging.disable(logging.CRITICAL)
-    with patch(
-        "app.planner.client.build_planner_user_message",
-        lambda **kw: build_planner_user_message(now=NOW, **kw),
-    ):
+    try:
         raise SystemExit(asyncio.run(run(root)))
+    finally:
+        shutdown_logging()
 
 
 if __name__ == "__main__":

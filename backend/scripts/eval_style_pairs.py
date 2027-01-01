@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""固定时钟的真实 Planner 对照，收集隔离接收端最终台词，不记录推理内容。"""
+"""以本轮运行时间对照真实 Planner，收集隔离接收端最终台词。"""
 
 from __future__ import annotations
 
@@ -25,18 +25,19 @@ import json
 import random
 from collections import defaultdict
 from contextlib import ExitStack, closing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
-from style_fixtures import NOW, ROOT, cases, directory, seed, holdout
+from style_eval_clock import evaluation_now, replay_clock
+from style_fixtures import ROOT, cases, directory, seed, holdout
 from app.config import BACKEND_DIR, load_config
 from app.conversation import ConversationManager
-from app.logging_utils import configure_style_stats_logging, reset_trace, shutdown_logging
+from app.logging_utils import configure_logging, reset_trace, shutdown_logging
 from app.memory_v2 import MemoryV2
 from app.napcat import NapcatLink
 from app.orchestrator import Orchestrator
-from app.planner.prompts import build_planner_user_message, build_thought_motive_block
+from app.planner.prompts import build_thought_motive_block
 from app.stance.stance_schema import STAGES, StanceState
 from app.style.service import StyleService
 from app.style.store import StyleStore
@@ -76,7 +77,7 @@ async def generate(root, case, condition, stage, config, *, contents_override=No
         stack.callback(memory.db.close)
         if condition in ("B", "BC"):
             result = memory.states.apply_ops(
-                [dict(active=1, key="preference", value=case["state"])], NOW.timestamp()
+                [dict(active=1, key="preference", value=case["state"])], datetime.fromisoformat(case["now"]).timestamp()
             )
             assert result["added"] and case["state"] in memory.state_block()
         orch = Orchestrator(
@@ -203,11 +204,11 @@ def rescore(root):
 
 
 async def main(root, *, extra=False):
-    # 对照组只保留 Style 运行统计，不启用完整明细，避免归档模型私有字段。
-    configure_style_stats_logging(config_for(root))
+    configure_logging(config_for(root))
+    now = evaluation_now()
     rng = random.Random(20261231)
     jobs = []
-    dataset = list(holdout() if extra else cases())
+    dataset = [dict(case, now=now.isoformat()) for case in (holdout() if extra else cases())]
     for i, case in enumerate(dataset):
         for repeat in range(3):
             for cond in ("A", "C") if extra else ("A", "B", "C", "D", "BC"):
@@ -224,15 +225,14 @@ async def main(root, *, extra=False):
         with (root / "results.jsonl").open("a", encoding="utf8") as f:
             print(
                 json.dumps(
-                    dict(id=case["id"], repeat=repeat, condition=cond, stage=stage, **result), ensure_ascii=False
+                    dict(id=case["id"], now=case["now"], repeat=repeat, condition=cond, stage=stage, **result),
+                    ensure_ascii=False,
                 ),
                 file=f,
             )
         return result["parsed"]
 
-    with patch(
-        "app.planner.client.build_planner_user_message", lambda **kw: build_planner_user_message(now=NOW, **kw)
-    ):
+    with replay_clock(now):
         if not await one(0, jobs[0]):
             raise RuntimeError("首个用例重试后仍失败，暂缓批量请求")
         await asyncio.gather(*(one(i, job) for i, job in enumerate(jobs[1:], 1)))

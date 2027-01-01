@@ -1317,18 +1317,66 @@ async def observe_period(store, history, client, *, kind: str, period_key: str,
         return {"run": run["id"], "observations": 0, "pending": True, "empty": False}
     if claimed["state"] == "done":
         return {"run": run["id"], "observations": 0, "done": True, "empty": False}
-    observations = await _observe(store, client, material, job, batch or run["id"], max_tokens)
+    observations, materials = await _observe_batched(
+        store, history, client, targets=material["targets"], job=job,
+        batch=batch or run["id"], max_tokens=max_tokens,
+        start=run["window_start"], end=run["window_end"], high=high,
+        min_seq=store.learning_min_seq(kind), context_start=None, context_end=None,
+        model_segment="s1",
+    )
     with store.learning_result(job["id"], source_change):
         count = _save_observations(store, run["id"], f"obs:{run['id']}:0", observations)
         if not material["targets"]:
-            store.record_learning_object("observations", object_id=f"empty:{run['id']}", run_id=run["id"],
-                                         status="empty", payload={"examined": [], "scenes": material["segments"], "observations": []})
+            store.record_learning_object(
+                "observations", object_id=f"empty:{run['id']}", run_id=run["id"],
+                status="empty", payload={"examined": [], "scenes": materials[0]["segments"], "observations": []},
+            )
         store.finish_learning_job(job["id"], result={"observations": count})
         store.update_learning_run(run["id"], state="done", cursor=str(high), coverage=json.dumps({"observations": count}))
         store.update_learning_progress(kind if kind in {"observe", "weekly", "monthly"} else "observe",
                                        completed=high, discovered=high, target_high=high,
                                        state="done", last_success_period=period_key)
     return {"run": run["id"], "observations": count, "empty": not material["targets"]}
+
+
+OBSERVE_TARGET_BATCH = 40
+
+
+def _target_chunks(targets: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    if not targets:
+        return [[]]
+    return [
+        targets[index:index + OBSERVE_TARGET_BATCH]
+        for index in range(0, len(targets), OBSERVE_TARGET_BATCH)
+    ]
+
+
+async def _observe_batched(store, history, client, *, targets, job, batch, max_tokens,
+                           start, end, high, min_seq, context_start, context_end,
+                           model_segment):
+    """按最多 40 条新发言拆分观察输入，逐批校验后合并结果。
+
+    观察输出要求原样回显 examined 与每条场景。历史回填的一页最多有 200 条，
+    将整个页塞进一次调用会让输出预算被长列表耗尽；拆分后仍使用同一固定
+    来源页、同一事务提交，批次失败不会留下半份观察。
+    """
+    observations = []
+    materials = []
+    chunks = _target_chunks(targets)
+    for index, chunk in enumerate(chunks):
+        segment_name = model_segment if len(chunks) == 1 else f"{model_segment}-b{index + 1}"
+        material = observation_material(
+            history, start=start, end=end, high=high, targets=chunk,
+            segments=[{"segment": segment_name, "targets": chunk}], min_seq=min_seq,
+            context_start=context_start,
+            context_end=context_end,
+            excluded_ranges=store.learning_exclusion_ranges(),
+        )
+        materials.append(material)
+        observations.extend(
+            await _observe(store, client, material, job, batch or job["run_id"], max_tokens)
+        )
+    return observations, materials
 
 
 async def _observe(store, client, material, job, batch, max_tokens):
@@ -1396,27 +1444,30 @@ async def observe_segment(store, history, client, *, run: dict[str, Any], segmen
     context_start = start
     if kind == "observe" and start is not None and end is not None:
         context_start = float(start) - (float(end) - float(start))
-    material = observation_material(
-        history, start=start if start is not None else -62135596800.0,
-        end=end if end is not None else 253402300799.0, high=high, targets=targets,
-        segments=[{"segment": model_segment, "targets": targets}], min_seq=store.learning_min_seq(kind),
+    observations, materials = await _observe_batched(
+        store, history, client, targets=targets, job=job, batch=batch or run_id,
+        max_tokens=max_tokens,
+        start=start if start is not None else -62135596800.0,
+        end=end if end is not None else 253402300799.0, high=high,
+        min_seq=store.learning_min_seq(kind),
         context_start=context_start if start is not None else None,
         context_end=end if end is not None else None,
-        excluded_ranges=store.learning_exclusion_ranges(),
+        model_segment=model_segment,
     )
-    observations = await _observe(store, client, material, job, batch or run_id, max_tokens)
     with store.learning_result(job["id"], source_change):
         count = _save_observations(store, run_id, f"obs:{segment_id}", observations, segment_id=segment_id)
-        if not material["targets"]:
-            store.record_learning_object("observations", object_id=f"empty:{segment_id}", run_id=run_id,
-                                         segment_id=segment_id, status="empty",
-                                         payload={"examined": [], "scenes": material["segments"], "observations": []})
+        if not targets:
+            store.record_learning_object(
+                "observations", object_id=f"empty:{segment_id}", run_id=run_id,
+                segment_id=segment_id, status="empty",
+                payload={"examined": [], "scenes": materials[0]["segments"], "observations": []},
+            )
         store.finish_learning_page(
             job["id"], segment_id=segment_id, run_id=run_id, stream=kind,
             cursor=int(segment.get("page_end", segment.get("end_seq", 0))),
-            result={"empty": not material["targets"], "observations": count, "period": period_key},
+            result={"empty": not targets, "observations": count, "period": period_key},
         )
-    return {"empty": not material["targets"], "observations": count}
+    return {"empty": not targets, "observations": count}
 
 
 SAMPLE_SEED = 20270101

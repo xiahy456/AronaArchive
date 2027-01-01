@@ -51,12 +51,13 @@ from app.style.store import StyleStore
 from app.stance.stance_schema import STAGES, StanceState
 from eval_dialogue_delivery import Receiver
 from eval_style_pairs import config_for, generate, open_replay_store
-from style_fixtures import LONG_TERM_NOW as NOW, LONG_TERM_THOUGHT_REPLIES, cases
+from style_eval_clock import evaluation_now, replay_clock
+from style_fixtures import LONG_TERM_THOUGHT_REPLIES, cases
 from style_learning_paths import ensure_stage_path, stage_location
 from test_thought_unit import _talk_state
 
 
-def selected_cases(*, full=False):
+def selected_cases(*, full=False, now=None):
     result = []
     counts = {}
     for case in cases():
@@ -68,7 +69,8 @@ def selected_cases(*, full=False):
             "称呼", "分享", "庆祝", "默契"
         )):
             break
-    result = [dict(case, now=NOW.isoformat()) for case in result]
+    stamp = (now or evaluation_now()).isoformat()
+    result = [dict(case, now=stamp) for case in result]
     if full:
         return result
     limit = int(os.environ.get("ARONA_LT_COMPARE_CASES", "0") or 0)
@@ -85,22 +87,6 @@ def selected_cases(*, full=False):
     else:
         end = None
     return result[start:end]
-
-
-@contextmanager
-def replay_clock(now: datetime):
-    """仅在隔离评测中固定取材、模型时间及对话提交时间，同步保留真实日志时戳。"""
-    class ReplayDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return now if tz is None else now.astimezone(tz)
-
-    with (
-        patch("app.query_time.datetime", ReplayDateTime),
-        patch("app.conversation.datetime", ReplayDateTime),
-        patch("app.orchestrator.datetime", ReplayDateTime),
-    ):
-        yield
 
 
 @contextmanager
@@ -394,7 +380,6 @@ async def run(root: Path) -> int:
             case["id"]: STAGES[index % len(STAGES)]
             for index, case in enumerate(selected_cases(full=True))
         }
-        (root / "cases.json").write_text(json.dumps(all_cases, ensure_ascii=False, indent=2), encoding="utf8")
         results = []
         learning_run = os.environ.get("ARONA_LT_COMPARE_LEARNING_RUN")
         if learning_run:
@@ -403,6 +388,11 @@ async def run(root: Path) -> int:
             learned = {}
             for case in all_cases:
                 learned[case["id"]] = await learn_topic(root / "learning" / case["id"], config, case)
+        # 学习可能耗时很久，在开始回放时才为本分片确定共同的生成时间。
+        stamp = evaluation_now().isoformat()
+        for case in all_cases:
+            case["now"] = stamp
+        (root / "cases.json").write_text(json.dumps(all_cases, ensure_ascii=False, indent=2), encoding="utf8")
         rng = random.Random(20270101)
         repeats = int(os.environ.get("ARONA_LT_COMPARE_REPEATS", "3") or 3)
         if not all_cases or repeats <= 0:
@@ -442,7 +432,7 @@ async def run(root: Path) -> int:
         summary.update({
             "status": "ok", "pairs": len(results) // 2,
             "results": len(results), "repeats": repeats, "learned": learned,
-            "evaluation_now": NOW.isoformat(),
+            "evaluation_now": stamp,
             "thought_context": "scene_reply_v1",
             "learning_source_run": learning_run,
             "style_model": config.style.model, "planner_model": config.planner.model,

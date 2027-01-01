@@ -26,7 +26,7 @@ import shutil
 import tempfile
 import uuid
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -35,15 +35,39 @@ import eval_style_blind as blind
 from build_style_path_review import build as build_path_review
 from build_style_review import KINDS, METHODS, STAGES, _choose
 from eval_style_blind import reveal
-from merge_style_long_term_compare import CONDITIONS, PATHS, load_matrix, source_dir
+from merge_style_long_term_compare import CONDITIONS, PATHS, load_matrix, merge, source_dir
+from style_eval_clock import evaluation_now, recorded_time, replay_clock
 from style_learning_paths import stage_base
-from style_fixtures import LONG_TERM_NOW, LONG_TERM_THOUGHT_REPLIES
+from style_fixtures import LONG_TERM_THOUGHT_REPLIES
 from eval_style_long_term_compare import selected_cases
 
 
 class StyleReview(unittest.TestCase):
-    def test_long_term_evaluation_clock_is_on_processing_day(self):
-        self.assertEqual(LONG_TERM_NOW.isoformat(), "2027-01-01T16:30:00")
+    def test_remote_clock_is_sampled_at_runtime(self):
+        from app.query_time import format_extract_now
+
+        for instant in (datetime(2027, 2, 1, 9, 17, 8), datetime(2027, 2, 2, 0, 1, 9)):
+            with patch("style_eval_clock.datetime", wraps=datetime) as clock:
+                clock.now.return_value = instant.replace(microsecond=789)
+                self.assertEqual(evaluation_now(), instant)
+                batch = selected_cases(full=True)
+                self.assertEqual({c["now"] for c in batch}, {instant.isoformat()})
+            with replay_clock(instant):
+                self.assertEqual(format_extract_now(), format_extract_now(instant))
+
+    def test_review_uses_recorded_time_and_rejects_mixed_clocks(self):
+        case = {"id": "time", "now": "2027-02-20T08:11:42"}
+        missing = {"id": "time"}
+        with patch.dict(os.environ, {"ARONA_STYLE_LEGACY_NOW": "2026-12-31T16:30:00"}):
+            self.assertEqual(recorded_time(case, case), case["now"])
+            self.assertEqual(recorded_time(missing, missing), "2026-12-31T16:30:00")
+            with self.assertRaises(ValueError):
+                recorded_time(case, missing)
+            with self.assertRaises(ValueError):
+                recorded_time(case, case, {"now": "2027-02-20T09:00:00"})
+        with patch.dict(os.environ, {"ARONA_STYLE_LEGACY_NOW": ""}):
+            with self.assertRaises(ValueError):
+                recorded_time(missing, missing)
 
     def test_long_term_thought_context_covers_every_question(self):
         questions = {case["question"] for case in selected_cases(full=True)}
@@ -82,7 +106,8 @@ class StyleReview(unittest.TestCase):
             run = Path(temporary)
             source = source_dir(run.name)
             source.mkdir(parents=True)
-            case = selected_cases(full=True)[0]
+            now = datetime(2027, 2, 2, 0, 1, 9)
+            case = selected_cases(full=True, now=now)[0]
             case_id = case["id"]
             (source / "cases.json").write_text(json.dumps([case]), encoding="utf8")
             summary = dict(phase="04", status="ok", repeats=2, results=8, evaluation_now=case["now"],
@@ -99,14 +124,14 @@ class StyleReview(unittest.TestCase):
                         row = dict(
                             id=case_id, repeat=repeat, condition=condition, path=path,
                             stage="朋友", version=0, now=case["now"], method=case["method"], parsed=True,
-                            sent_at=(LONG_TERM_NOW - timedelta(minutes=2 * is_thought)).isoformat(),
+                            sent_at=(now - timedelta(minutes=2 * is_thought)).isoformat(),
                             delivery_status="delivered" if delivered else "no_urge", text=delivered,
                             deliveries=[[case["method"], delivered]] if delivered else [], llm_calls={path: 1},
                         )
                         if is_thought:
                             row.update(
                                 output=dict(call_id=f"thought-{tag}", thought=f"思绪 {tag}", speak=speak),
-                                prior_reply=dict(at=(LONG_TERM_NOW - timedelta(minutes=1)).isoformat(), text="上一句"),
+                                prior_reply=dict(at=(now - timedelta(minutes=1)).isoformat(), text="上一句"),
                                 attempts=[dict(outcome="committed", spoken=speak, impulse_offered=speak, urge_speak=speak)],
                             )
                         else:
@@ -127,6 +152,8 @@ class StyleReview(unittest.TestCase):
             self.assertIn("### B · Thought", first)
             self.assertIn("草稿 A-0。", first)
             self.assertIn("思绪 A-0", first)
+            self.assertIn("2027-02-02T00:01:09", first)
+            self.assertIn("2027-02-01T23:59:09", first)
             self.assertIn("`speak`：`false`", first)
             self.assertIn("草稿 C-0。", second)
             self.assertIn("思绪 C-0", second)
@@ -141,6 +168,52 @@ class StyleReview(unittest.TestCase):
             write_rows()
             with self.assertRaisesRegex(ValueError, "不能计为主动沉默"):
                 load_matrix(source)
+
+    def test_merge_preserves_each_shards_clock(self):
+        base = stage_base("04")
+        base.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="merge-time-", dir=base) as tmp:
+            def location(run_id, stage="04"):
+                return Path(tmp) / run_id
+
+            stamps = {}
+            for index, run_id in enumerate(("early", "late")):
+                now = datetime(2027, 3, 4 + index, 9 + index, 21)
+                cases = selected_cases(full=True, now=now)[index::2]
+                source = location(run_id)
+                source.mkdir()
+                rows = []
+                for case in cases:
+                    stamps[case["id"]] = case["now"]
+                    for repeat in range(3):
+                        for condition in CONDITIONS:
+                            for path in PATHS:
+                                thought = path == "thought"
+                                rows.append(dict(
+                                    id=case["id"], repeat=repeat, condition=condition, path=path,
+                                    stage="朋友", method=case["method"], version=0, now=case["now"],
+                                    sent_at=(now - timedelta(minutes=2 * thought)).isoformat(),
+                                    parsed=True, text="回复", deliveries=[[case["method"], "回复"]],
+                                    prior_reply=dict(at=(now - timedelta(minutes=1)).isoformat(), text="上一句"),
+                                    output=dict(call_id="id", thought="想法", speak=True, draft="回复"),
+                                    llm_calls={path: 1}, delivery_status="delivered",
+                                ))
+                summary = dict(phase="04", status="ok", results=len(rows), repeats=3, planner_model="p",
+                               style_model="s", learned={case["id"]: {} for case in cases}, evaluation_now=now.isoformat())
+                (source / "cases.json").write_text(json.dumps(cases), encoding="utf8")
+                (source / "summary.json").write_text(json.dumps(summary), encoding="utf8")
+                (source / "results.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf8")
+            with patch("merge_style_long_term_compare.source_dir", location):
+                dest = merge(stage="04", output_run="merged", source_runs=["late", "early"])
+            cases, rows, summary = load_matrix(dest)
+            self.assertEqual(len(rows), 240)
+            self.assertEqual({c["id"]: c["now"] for c in cases}, stamps)
+            self.assertEqual(summary["evaluation_by_case"], stamps)
+            self.assertIsNone(summary["evaluation_now"])
+            summary["evaluation_by_case"][cases[0]["id"]] = "2027-03-04T22:30:00"
+            (dest / "summary.json").write_text(json.dumps(summary), encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "摘要时间不一致"):
+                load_matrix(dest)
 
     def test_fixed_size_and_coverage(self):
         candidates = []

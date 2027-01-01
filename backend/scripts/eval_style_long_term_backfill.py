@@ -39,7 +39,7 @@ from app.style.loop import StyleLearner
 from app.style.long_term import LongTermError
 from app.style.long_term_loop import StyleLongTermWorker
 from app.style.store import StyleStore
-from style_fixtures import LONG_TERM_NOW
+from style_eval_clock import evaluation_now
 from style_learning_paths import ensure_stage_path
 
 
@@ -105,7 +105,7 @@ async def run(root: Path) -> int:
             return 2
         summary.update(
             style_model=cfg.style.model, style_thinking=cfg.style.thinking,
-            planner_model=cfg.planner.model, evaluation_now=LONG_TERM_NOW.isoformat(),
+            planner_model=cfg.planner.model,
         )
         cfg.logging.dir = str(root / "logs")
         configure_logging(cfg)
@@ -144,7 +144,7 @@ async def run(root: Path) -> int:
             learner = StyleLearner(store, history, cfg.style, client=style_client)
             summary["feedback_jobs"] = await learner.run_until_idle(max_jobs=20)
             worker = StyleLongTermWorker(
-                store, history, cfg.style, client=style_client, clock=lambda: LONG_TERM_NOW,
+                store, history, cfg.style, client=style_client, clock=lambda: CORRECTION + timedelta(days=1),
             )
             await run_backfill(store, history, style_client, cfg.style, worker)
             summary["feedback_jobs_after"] = await learner.run_until_idle(max_jobs=20)
@@ -168,11 +168,12 @@ async def run(root: Path) -> int:
                 summary.update(status="not_passed", reason="回填未完成、未发布或旧要求仍生效")
                 return 1
             copy_libraries(root, root / "checkpoints" / "final")
+            summary["evaluation_now"] = evaluation_now().isoformat()
             case = {
                 "id": "backfill-correction", "topic": "称呼", "kind": "适用",
                 "method": "message", "question": "阿洛娜，我刚到家，陪我聊两句吧。",
                 "prior_reply": "回来啦，先歇一会儿吧。",
-                "now": LONG_TERM_NOW.isoformat(), "stage": "挚友",
+                "now": summary["evaluation_now"], "stage": "挚友",
             }
             contents = summary["published"]["contents"]
             replays = []
@@ -185,7 +186,7 @@ async def run(root: Path) -> int:
                     target, case, "C" if contents else "A", "挚友", path, cfg,
                     contents=contents, style_store_path=target / "style.db",
                 )
-                row = {"path": path, **result}
+                row = {"path": path, "now": case["now"], **result}
                 replays.append(row)
                 output = result["output"] or {}
                 if (not result["verified_calls"][path] or not result["parsed"]

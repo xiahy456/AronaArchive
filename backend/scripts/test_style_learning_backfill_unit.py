@@ -54,6 +54,7 @@ class HistoricalClient:
         p = json.loads(user)
         if task == "style_observe":
             seqs = [row["seq"] for row in p["targets"]]
+            assert 0 < len(seqs) <= 40, "单次观察最多携带 40 条新发言，避免回显列表耗尽输出预算"
             assert max(row["seq"] for row in p["messages"]) <= 2048
             if self.interrupt and seqs[0] == 401:
                 self.entered.set()
@@ -66,7 +67,8 @@ class HistoricalClient:
                                        "possible": None, "alternative": None, "refs": [{"seq": seqs[0], "revision": 1,
                                        "part": None, "kind": "support", "for_seq": None, "quote": source["text"]}]}]}
         elif task == "style_induce":
-            assert len(p["items"]) == 11
+            # 11 个来源页按每批最多 40 条目标拆为 52 次观察并分别落库。
+            assert len(p["items"]) == 52
             value = {"examined": [row["id"] for row in p["items"]], "findings": [{"id": "old", "content": OLD,
                      "scope": "旧时的报平安", "alternative": None, "groups": [[p["refs"][0]["id"]]],
                      "counter": [], "context": []}]}

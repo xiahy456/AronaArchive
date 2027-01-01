@@ -24,12 +24,12 @@ import json
 import random
 from contextlib import closing
 from datetime import timedelta
-from unittest.mock import patch
 
-from style_fixtures import NOW, directory, seed
+from style_eval_clock import evaluation_now, replay_clock
+from style_fixtures import directory, seed
 from app.conversation import ConversationManager
+from app.logging_utils import configure_logging, shutdown_logging
 from app.planner.client import PlannerClient
-from app.planner.prompts import build_planner_user_message
 from app.style.store import StyleStore
 from eval_dialogue_replay import cases
 from eval_style_pairs import config_for
@@ -37,22 +37,24 @@ from eval_style_pairs import config_for
 
 async def run(root):
     cfg = config_for(root)
+    configure_logging(cfg)
+    now = evaluation_now()
     planner = PlannerClient(cfg.planner, renderer_enabled=False)
     assert planner.enabled
     conditions = {}
     for inside in (True, False):
         path = root / str(inside) / "dialogue.db"
         with closing(ConversationManager(1, 6, path)) as h:
-            h.append("s", "user", "我给小机器人取名叫棉铃。", at=NOW - timedelta(hours=1 if inside else 9))
-            h.append("s", "user", "我在桌前收拾东西。", at=NOW - timedelta(minutes=20))
-            h.append("s", "assistant", "辛苦啦！", at=NOW - timedelta(minutes=10))
+            h.append("s", "user", "我给小机器人取名叫棉铃。", at=now - timedelta(hours=1 if inside else 9))
+            h.append("s", "user", "我在桌前收拾东西。", at=now - timedelta(minutes=20))
+            h.append("s", "assistant", "辛苦啦！", at=now - timedelta(minutes=10))
             with closing(seed(h)) as style:
                 expected = style.snapshot()
         with (
             closing(ConversationManager(1, 6, path)) as h,
             closing(StyleStore(path.with_name("style.db"), path, db_id=h.db_id)) as style,
         ):
-            history = h.get_planner_history(now=NOW)
+            history = h.get_planner_history(now=now)
             assert ("棉铃" in str(history)) == inside and style.snapshot() == expected
             conditions[inside] = history, expected.block
     jobs = [
@@ -78,11 +80,9 @@ async def run(root):
                 style_block=block if styled else "",
             )
         assert card is not None
-        return dict(i=i, repeat=repeat, inside=inside, styled=styled, text=card.text, question=prompt)
+        return dict(i=i, repeat=repeat, inside=inside, styled=styled, text=card.text, question=prompt, now=now.isoformat())
 
-    with patch(
-        "app.planner.client.build_planner_user_message", lambda **kw: build_planner_user_message(now=NOW, **kw)
-    ):
+    with replay_clock(now):
         rows = await asyncio.gather(*(one(*args) for args in jobs))
     (root / "replay.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf8")
     for inside in (True, False):
@@ -102,4 +102,7 @@ async def run(root):
 
 
 if __name__ == "__main__":
-    asyncio.run(run(directory()))
+    try:
+        asyncio.run(run(directory()))
+    finally:
+        shutdown_logging()

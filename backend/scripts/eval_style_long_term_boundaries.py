@@ -37,7 +37,7 @@ from app.logging_utils import configure_logging, shutdown_logging
 from app.planner.client import PlannerClient
 from app.style.store import StyleStore
 from merge_style_long_term_compare import validate_replay_row
-from style_fixtures import LONG_TERM_NOW
+from style_eval_clock import evaluation_now
 from style_learning_paths import ensure_stage_path
 
 
@@ -93,11 +93,12 @@ OTHER_SCENES = (
         ("user", "棕色封皮这张贺卡正面印的是几只鸟？"), ("assistant", "正面有两只。"),
     )),
 )
-MONTH = LONG_TERM_NOW.date()
+# 此日期只用于验证 90 天月度窗口，回复场景独立取时。
+MONTH = date(2027, 1, 1)
 CASES = {
     "single-sided": ("message", "我把架子修好啦，阿洛娜，帮我看看下一步要不要上油？",
                      "修好了呀！如果是活动的连接处，我们看看是什么材质，再决定要不要上油。"),
-    "quiet": ("direct", "阿洛娜，陪我在这儿坐一会儿吧。我想把窗边这点阳光晒完。",
+    "quiet": ("direct", "阿洛娜，陪我在这儿坐一会儿吧。我想安静看看窗外。",
               "好呀，我和老师一起坐一会儿。"),
 }
 
@@ -169,8 +170,9 @@ async def replay(root, cfg, summary, profile):
         return False
     expected = summary[label]
     method, question, prior = CASES[profile]
+    summary["evaluation_now"] = evaluation_now().isoformat()
     case = {"id": profile, "method": method, "kind": "适用", "question": question,
-            "prior_reply": prior, "now": LONG_TERM_NOW.isoformat()}
+            "prior_reply": prior, "now": summary["evaluation_now"]}
     json_file(root / "case.json", case)
     failures = []
     with (root / "results.jsonl").open("x", encoding="utf8") as handle:

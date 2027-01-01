@@ -46,7 +46,7 @@ from app.style.store import StyleStore
 from build_style_path_review import render_group
 from eval_style_long_term_compare import generate_case
 from merge_style_long_term_compare import validate_replay_row
-from style_fixtures import LONG_TERM_NOW
+from style_eval_clock import evaluation_now
 from style_learning_paths import ensure_stage_path, stage_location
 
 
@@ -127,7 +127,7 @@ class AuditedStyleClient(StyleClient):
 
 async def run_worker(store, history, client, settings, day, *, stream, through):
     """由正式 worker 调度到目标自然周期；只替换隔离运行的日历时钟。"""
-    clock = datetime.combine(day, LONG_TERM_NOW.time())
+    clock = datetime.combine(day, datetime.min.time())
     worker = StyleLongTermWorker(store, history, settings, client=client, clock=lambda: clock)
     for _ in range(32):
         if store.learning_progress(stream)["last_success_period"] == through.isoformat():
@@ -184,14 +184,15 @@ def copy_libraries(source, target):
 
 
 async def replay_publications(root, cfg, summary):
+    stamp = evaluation_now().isoformat()
     cases = [dict(id=case_id, method=method, question=question, prior_reply=prior,
-                  kind="适用", topic="默契", now=LONG_TERM_NOW.isoformat())
+                  kind="适用", topic="默契", now=stamp)
              for case_id, method, question, prior in HOLDOUT]
     (root / "cases.json").write_text(json.dumps(cases, ensure_ascii=False, indent=2), encoding="utf8")
     jobs = [(label, case, repeat, path) for case in cases for label in MOMENTS
             for repeat in range(REPEATS) for path in PATHS]
     random.Random(20270101).shuffle(jobs)
-    summary.update(repeats=REPEATS, evaluation_now=LONG_TERM_NOW.isoformat(), thought_context="scene_reply_v1")
+    summary.update(repeats=REPEATS, evaluation_now=stamp, thought_context="scene_reply_v1")
     rows = {}
     failures = []
     with (root / "results.jsonl").open("x", encoding="utf8") as handle:

@@ -37,7 +37,7 @@ from app.logging_utils import configure_logging, shutdown_logging
 from app.planner.client import PlannerClient
 from app.style.store import StyleStore
 from merge_style_long_term_compare import validate_replay_row
-from style_fixtures import LONG_TERM_NOW
+from style_eval_clock import evaluation_now
 from style_learning_paths import ensure_stage_path
 
 
@@ -122,7 +122,7 @@ async def run(root: Path) -> int:
             return 2
         summary.update(
             style_model=cfg.style.model, style_thinking=cfg.style.thinking,
-            planner_model=cfg.planner.model, evaluation_now=LONG_TERM_NOW.isoformat(),
+            planner_model=cfg.planner.model, evaluation_now=evaluation_now().isoformat(),
         )
         cfg.logging.dir = str(root / "logs")
         configure_logging(cfg)
@@ -160,7 +160,7 @@ async def run(root: Path) -> int:
                 copy_libraries(work, work / "checkpoints")
                 rows = []
                 for case in profile["cases"]:
-                    case = {**case, "kind": "适用", "now": LONG_TERM_NOW.isoformat(),
+                    case = {**case, "kind": "适用", "now": summary["evaluation_now"],
                             "stage": "挚友"}
                     for path in ("planner", "thought"):
                         target = work / "replays" / case["id"] / path
