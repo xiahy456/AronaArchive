@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <em>Version: 2.3.0</em>
+  <em>Version: 2.5.0</em>
 </p>
 
 <p align="center">
